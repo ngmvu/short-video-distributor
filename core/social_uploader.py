@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import requests
-from google.auth.exceptions import GoogleAuthError
+from google.auth.exceptions import GoogleAuthError, RefreshError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
@@ -161,7 +161,17 @@ def _youtube_upload(
         str(token_file), scopes=[YOUTUBE_SCOPE]
     )
     if credentials.expired and credentials.refresh_token:
-        credentials.refresh(Request())
+        try:
+            credentials.refresh(Request())
+        except RefreshError as exc:
+            if "invalid_grant" in str(exc):
+                raise GoogleAuthError(
+                    f"Token YouTube ({token_file.name}) đã hết hạn hoặc bị thu hồi (invalid_grant). "
+                    "Chạy lại: python scripts/authorize_youtube.py trên máy này để đăng nhập kênh. "
+                    "Nếu cứ ~7 ngày lại bị: vào Google Cloud Console → OAuth consent screen → "
+                    "Publish app (chuyển từ Testing sang In production)."
+                ) from exc
+            raise
         token_file.write_text(credentials.to_json(), encoding="utf-8")
     if not credentials.valid:
         raise GoogleAuthError("YouTube credentials are invalid or expired.")
