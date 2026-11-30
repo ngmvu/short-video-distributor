@@ -101,6 +101,15 @@ class AgentDraftTests(unittest.TestCase):
             p.stop()
         self.tmp.cleanup()
 
+    def test_menu_button_opens_paste_mode(self) -> None:
+        from core.tele import approval_bot
+
+        message = SimpleNamespace(chat_id=8, text="🤖 Agent", reply_text=AsyncMock())
+        self.assertEqual(approval_bot.MENU_BUTTON_ACTIONS["🤖 Agent"], "agent_prompt")
+        asyncio.run(approval_bot._run_menu_action(message, "agent_prompt"))
+        self.assertTrue(agent_bot.is_waiting(8))
+        self.assertIn("Flow Agent", message.reply_text.await_args.args[0])
+
     def test_paste_then_change_count_keeps_the_usual_create_buttons(self) -> None:
         message = SimpleNamespace(chat_id=7, text="/agent", reply_text=AsyncMock())
         asyncio.run(agent_bot.handle_command(message, []))

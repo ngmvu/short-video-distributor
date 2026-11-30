@@ -135,6 +135,11 @@ async def handle_command(message: Any, args: list[str]) -> None:
         cancel(message.chat_id)
         await send_draft(message, body)
         return
+    await start_mode(message)
+
+
+async def start_mode(message: Any) -> None:
+    """Menu "🤖 Agent" / bare /agent: the next message is the transcript or idea."""
     _waiting.add(str(message.chat_id))
     await message.reply_text(
         PROMPT, parse_mode=ParseMode.HTML,

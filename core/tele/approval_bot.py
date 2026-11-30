@@ -1265,7 +1265,7 @@ async def _send_choice_menu(message: Any) -> None:
 # Persistent bottom keyboard (like other bots). Button text -> menu action.
 MENU_BUTTONS: tuple[tuple[tuple[str, str], ...], ...] = (
     (("✍️ Ý tưởng mới", "prompt_theme"), ("💡 Gợi ý chủ đề", "suggest_topics")),
-    (("🎬 Dán kịch bản", "paste_script"), ("⚡ Prompt Flow", "direct_prompt")),
+    (("🎬 Dán kịch bản", "paste_script"), ("⚡ Prompt Flow", "direct_prompt"), ("🤖 Agent", "agent_prompt")),
     (("📋 Hàng đợi", "view_queue"), ("🗓 Lịch đăng", "publish_schedule"), ("🧠 Kho ý tưởng", "idea_bank")),
     (("⚙️ Cấu hình", "flow_settings"), ("👤 Tài khoản Flow", "flow_accounts"), ("🖥 Server", "server_control")),
     (("📥 Import video", "import_video"), ("🧽 Xóa logo ✦", "remove_watermark")),
@@ -1286,7 +1286,7 @@ def main_menu_keyboard() -> ReplyKeyboardMarkup:
 
 
 # Bump when MENU_BUTTONS changes so the new bottom keyboard is pushed once automatically.
-MENU_KEYBOARD_VERSION = "10"
+MENU_KEYBOARD_VERSION = "11"
 MENU_VERSION_FILE = STORAGE_DIR / "telegram_menu_version.txt"
 
 
@@ -1383,6 +1383,9 @@ async def _run_menu_action(message: Any, action: str) -> None:
         return
     if action == "publish_schedule":
         await schedule_bot.send_menu(message)
+        return
+    if action == "agent_prompt":
+        await agent_bot.start_mode(message)
         return
     if action == "idea_bank":
         await idea_bank_bot.send_menu(message)
