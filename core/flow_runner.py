@@ -1187,8 +1187,26 @@ def _scene_duration_seconds(scene: dict[str, Any], fallback: int = 8) -> int:
 
 
 def _generation_mode_for_idea(idea: dict[str, Any], configured_mode: str) -> str:
-    """Use the configured Flow generation mode for all prompt sources."""
+    """Use the configured Flow generation mode, except simple Agent ideas (/agent) which always
+    go to the Agent tab."""
+    if str(idea.get("agent_prompt") or "").strip():
+        return "agent"
     return configured_mode
+
+
+def simple_agent_prompt(idea: dict[str, Any], scene_numbers: list[int] | None = None) -> str:
+    """One short Agent-tab prompt (/agent): "Tạo N đoạn để ghép thành một video" + the user's text.
+
+    The @khi / @nguoi characters are attached as ingredient chips, not typed. When a previous
+    account already rendered some parts, only the missing ones are asked for."""
+    total = len([s for s in idea.get("scenes", []) if isinstance(s, dict)]) or 1
+    numbers = scene_numbers or list(range(1, total + 1))
+    if len(numbers) >= total:
+        head = f"Tạo {total} đoạn để ghép thành một video"
+    else:
+        missing = ", ".join(f"đoạn {n}" for n in numbers)
+        head = f"Tạo {len(numbers)} đoạn còn thiếu ({missing} trong tổng {total} đoạn) để ghép thành một video"
+    return f"{head}\n{str(idea.get('agent_prompt') or '').strip()}"
 
 
 def _use_agent_tab_for_idea(idea: dict[str, Any], configured_value: str) -> bool:
@@ -1915,8 +1933,13 @@ async def _generate_agent_multi_scene_clips(
             if saved_path is not None:
                 scene_to_path[matched_scene] = saved_path
 
-    # Fallback for any scene not downloaded via Scene Builder
-    for tile_info in ready_new_tiles:
+    # Fallback for any scene not downloaded via Scene Builder. The grid lists the newest clip
+    # first; a simple /agent idea has no per-scene prompt to match, so walk the tiles oldest-first
+    # to keep the order the Agent rendered them in (đoạn 1, 2, 3…).
+    fallback_tiles = (
+        list(reversed(ready_new_tiles)) if str(idea.get("agent_prompt") or "").strip() else ready_new_tiles
+    )
+    for tile_info in fallback_tiles:
         scene_num = _match_prompt_to_scene_number(
             str(tile_info.get("label") or ""), scenes, set()
         )
@@ -2075,7 +2098,11 @@ async def generate_video_clips(item_id: str, idea: dict[str, Any]) -> list[Path]
                     sub_idea["_force_scene_numbering"] = len(scenes) > 1
                     # Rebuild prompt for only the missing scenes
                     sub_idea.pop("full_script_text", None)
-                    script_text = format_flow_agent_prompt(sub_idea)
+                    script_text = (
+                        simple_agent_prompt(idea, missing_scene_nums)
+                        if str(idea.get("agent_prompt") or "").strip()
+                        else format_flow_agent_prompt(sub_idea)
+                    )
                     expected_count = len(sub_scenes)
                     LOGGER.info(
                         "▶ [Profile: %s] Gửi %d Scene (%s) cho Flow Agent cho '%s' [headless=%s]...",

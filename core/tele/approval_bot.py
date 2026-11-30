@@ -34,6 +34,7 @@ from telegram.helpers import escape_markdown
 from core import server_control
 from core.config import ROOT_DIR, STORAGE_DIR, get_setting
 from core.tele import (
+    agent_bot,
     flow_settings_bot,
     idea_bank_bot,
     import_bot,
@@ -191,6 +192,7 @@ TELEGRAM_BOT_COMMANDS = [
     BotCommand("thoai", "Bóc lời thoại từ link video TikTok"),
     BotCommand("lich", "Lịch tự đăng YouTube: giờ đăng, Gemini viết ý tưởng theo skill"),
     BotCommand("y", "Kho ý tưởng: /y <ý tưởng hoặc link video hot> cho lịch đăng"),
+    BotCommand("agent", "Flow Agent: dán lời thoại → 1 prompt tạo N đoạn, tải & ghép"),
     BotCommand("import", "Import video từ Telegram → xóa logo / đăng MXH"),
     BotCommand("xoalogo", "Xóa logo ✦ Gemini/Veo khỏi video, không cắt khung"),
     BotCommand("chelogo", "Che logo ✦ bằng nhãn dán khỉ & chú (vừa đủ che logo)"),
@@ -1330,6 +1332,7 @@ async def _run_menu_action(message: Any, action: str) -> None:
     import_bot.cancel(chat_id)
     schedule_bot.cancel(chat_id)
     idea_bank_bot.cancel(chat_id)
+    agent_bot.cancel(chat_id)
     session = _get_session(chat_id)
 
     if action == "prompt_theme":
@@ -1662,6 +1665,7 @@ async def handle_cancel_command(
     import_bot.cancel(message.chat_id)
     schedule_bot.cancel(message.chat_id)
     idea_bank_bot.cancel(message.chat_id)
+    agent_bot.cancel(message.chat_id)
     await message.reply_text(
         "👌 Đã hủy thao tác đang chờ. Gõ /menu để mở lại bảng chọn.",
         parse_mode=ParseMode.MARKDOWN,
@@ -1729,6 +1733,8 @@ async def handle_text_message(
 
     # Kho ý tưởng first: in its add mode a pasted link is an idea, not a /thoai transcription.
     if text not in MENU_BUTTON_ACTIONS and await idea_bank_bot.handle_text(message, text):
+        return
+    if text not in MENU_BUTTON_ACTIONS and await agent_bot.handle_text(message, text):
         return
     if text not in MENU_BUTTON_ACTIONS and await transcribe_bot.handle_text(message, text):
         return
@@ -1924,6 +1930,26 @@ async def handle_schedule_command(update: Update, context: ContextTypes.DEFAULT_
     await schedule_bot.send_menu(message)
 
 
+async def handle_agent_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.message
+    if message is None or not _is_authorized_chat(message.chat_id):
+        return
+    _reset_session(message.chat_id)
+    transcribe_bot.cancel(message.chat_id)
+    idea_bank_bot.cancel(message.chat_id)
+    await agent_bot.handle_command(message, list(context.args or []))
+
+
+async def handle_agent_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if query is None or query.message is None:
+        return
+    if not _is_authorized_chat(query.message.chat_id):
+        await query.answer("Bạn không có quyền sử dụng nút này.", show_alert=True)
+        return
+    await agent_bot.handle_callback(query)
+
+
 async def handle_idea_bank_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.message
     if message is None or not _is_authorized_chat(message.chat_id):
@@ -2058,6 +2084,10 @@ def register_approval_handler(application: Any) -> None:
     application.add_handler(CommandHandler(import_bot.COMMANDS, handle_import_command))
     application.add_handler(CommandHandler(schedule_bot.COMMANDS, handle_schedule_command))
     application.add_handler(CommandHandler(idea_bank_bot.COMMANDS, handle_idea_bank_command))
+    application.add_handler(CommandHandler(agent_bot.COMMANDS, handle_agent_command))
+    application.add_handler(
+        CallbackQueryHandler(handle_agent_callback, pattern=rf"^{agent_bot.CALLBACK_PREFIX}")
+    )
     application.add_handler(
         CallbackQueryHandler(handle_idea_bank_callback, pattern=rf"^{idea_bank_bot.CALLBACK_PREFIX}")
     )
