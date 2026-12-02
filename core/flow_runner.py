@@ -492,6 +492,14 @@ async def _paste_into_flow_prompt_and_submit(
     LOGGER.info("Đã gửi prompt cho Google Flow.")
 
 
+async def _wait_before_prompt(profile_name: str) -> None:
+    """Fixed pause between opening the project and typing the prompt (FLOW_PROMPT_WAIT)."""
+    seconds = flow_ui.prompt_wait_seconds()
+    if seconds > 0:
+        LOGGER.info("[Profile: %s] Chờ %ds trước khi gõ prompt...", profile_name, seconds)
+        await asyncio.sleep(seconds)
+
+
 async def _ensure_enough_credits(page: Any, profile_name: str) -> None:
     """Read the account credits; raise FlowCreditExhaustedError below FLOW_MIN_CREDITS so the
     caller switches to the next profile (scenes already downloaded are kept)."""
@@ -1547,6 +1555,7 @@ async def _generate_one_clip(
         project_url_override=project_url_override,
     )
     await _ensure_enough_credits(page, profile_name)
+    await _wait_before_prompt(profile_name)
 
     if use_agent_tab:
         await _ensure_agent_tab_open(page, selectors)
@@ -1626,6 +1635,7 @@ async def _generate_agent_multi_scene_clips(
         project_url_override=project_url_override,
     )
     await _ensure_enough_credits(page, profile_name)
+    await _wait_before_prompt(profile_name)
 
     await _ensure_agent_tab_open(page, selectors)
 

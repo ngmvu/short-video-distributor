@@ -37,6 +37,7 @@ FLOW_SETTING_DEFAULTS: dict[str, str] = {
     "FLOW_PROFILES": "d",                 # account profile order (comma separated)
     "FLOW_MIN_CREDITS": "20",             # switch to the next profile when credits drop below this (0 = off)
     "FLOW_FREE_MAX_CREDITS": "60",        # accounts with fewer credits count as free and run first (0 = off)
+    "FLOW_PROMPT_WAIT": "45",             # seconds to wait after opening the project, before typing the prompt
 }
 
 FLOW_SETTING_CHOICES: dict[str, list[str]] = {
@@ -51,6 +52,7 @@ FLOW_SETTING_CHOICES: dict[str, list[str]] = {
     "FLOW_ATTACH_VOICE": ["true", "false"],
     "FLOW_MIN_CREDITS": ["20", "30", "50", "100", "0"],
     "FLOW_FREE_MAX_CREDITS": ["60", "100", "200", "0"],
+    "FLOW_PROMPT_WAIT": ["45", "60", "30", "0"],
 }
 
 # (key, label, help, {value: display label}) — shared by the dashboard page and Telegram /flow.
@@ -77,6 +79,9 @@ FLOW_SETTINGS_FORM: tuple[tuple[str, str, str, dict[str, str]], ...] = (
      "Tài khoản còn ít credit hơn mức này (hoặc hồi credit hằng ngày) được coi là miễn phí và chạy TRƯỚC; "
      "lỗi / hết credit thì chuyển sang tài khoản miễn phí khác, cuối cùng mới tới tài khoản nhiều credit.",
      {"60": "60 credit", "100": "100 credit", "200": "200 credit", "0": "Tắt (chỉ theo hồi hằng ngày)"}),
+    ("FLOW_PROMPT_WAIT", "Chờ trước khi gõ prompt",
+     "Mở project Flow xong, chờ chừng này rồi mới chỉnh cài đặt và gõ prompt (áp dụng cho mỗi cảnh).",
+     {"45": "45 giây", "60": "60 giây", "30": "30 giây", "0": "Không chờ"}),
 )
 
 
@@ -465,6 +470,11 @@ CREDITS_FILE_NAME = "flow_credits.json"
 def min_credits() -> int:
     raw = flow_setting("FLOW_MIN_CREDITS")
     return int(raw) if raw.isdigit() else 20
+
+
+def prompt_wait_seconds() -> int:
+    raw = flow_setting("FLOW_PROMPT_WAIT")
+    return min(int(raw), 300) if raw.isdigit() else 45
 
 
 def free_max_credits() -> int:

@@ -109,6 +109,21 @@ class FlowCreditsTests(unittest.TestCase):
         self.assertEqual(tier(empty_daily_refreshed), flow_ui.TIER_DAILY)
         self.assertTrue(flow_ui.is_daily_plan({"reset_text": "Credits refresh daily at 5:54 PM"}))
 
+    def test_waits_before_typing_the_prompt(self) -> None:
+        import asyncio
+
+        from core import flow_runner as fr
+
+        for raw, expected in (("45", 45), ("60", 60), ("abc", 45), ("9999", 300)):
+            with patch.object(flow_ui, "flow_setting", return_value=raw), \
+                    patch.object(fr.asyncio, "sleep") as sleep:
+                asyncio.run(fr._wait_before_prompt("d"))
+            sleep.assert_awaited_once_with(expected)
+        with patch.object(flow_ui, "flow_setting", return_value="0"), \
+                patch.object(fr.asyncio, "sleep") as sleep:
+            asyncio.run(fr._wait_before_prompt("d"))
+        sleep.assert_not_awaited()
+
     def test_accounts_under_60_credits_count_as_free_and_run_first(self) -> None:
         """/account: e 50 · c 675 · a 300 · b 53 · d 50 · default 53 · f 5 (monthly reset texts)."""
         import time
