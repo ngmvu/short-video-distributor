@@ -2004,6 +2004,8 @@ async def generate_video_clips(item_id: str, idea: dict[str, Any]) -> list[Path]
     global _active_profile_name
     ensure_storage()
     _last_scene_failures[item_id] = []
+    account_runs: list[dict[str, Any]] = []
+    _last_account_runs[item_id] = account_runs
 
     profiles = list_flow_profiles()
     if not profiles or not profiles[0].auth_file.is_file():
@@ -2048,6 +2050,11 @@ async def generate_video_clips(item_id: str, idea: dict[str, Any]) -> list[Path]
                 idea.get("title", item_id),
             )
 
+            account_run: dict[str, Any] = {
+                "profile": profile.name, "requested": missing_scene_nums,
+                "done": [], "kind": "", "error": "",
+            }
+            account_runs.append(account_run)
             browser = None
             context = None
             page = None
@@ -2220,6 +2227,7 @@ async def generate_video_clips(item_id: str, idea: dict[str, Any]) -> list[Path]
                             clip.name,
                         )
             except FlowPolicyViolationError as exc:
+                account_run["kind"], account_run["error"] = _account_failure(exc)
                 # "Failed video generation / might violate our policies" is also what Flow shows
                 # when an account is out of credits. Try the remaining accounts before cancelling.
                 if not has_next_profile:
@@ -2237,6 +2245,7 @@ async def generate_video_clips(item_id: str, idea: dict[str, Any]) -> list[Path]
             except Exception as exc:  # noqa: BLE001 - any account/UI issue -> try the next account
                 # Credits, auth, "unusual activity" failed tiles, Playwright timeouts, overlays...:
                 # keep the scenes already downloaded and let the next profile render the rest.
+                account_run["kind"], account_run["error"] = _account_failure(exc)
                 last_error = exc
                 if page is not None:
                     try:
@@ -2266,6 +2275,9 @@ async def generate_video_clips(item_id: str, idea: dict[str, Any]) -> list[Path]
                 if not completed_scene_clips:
                     raise
             finally:
+                account_run["done"] = [n for n in missing_scene_nums if n in completed_scene_clips]
+                if not account_run["kind"] and len(account_run["done"]) < len(missing_scene_nums):
+                    account_run["kind"] = "incomplete"  # the Agent stopped early without an error
                 if browser is not None:
                     await browser.close()
                 elif context is not None:
@@ -2288,6 +2300,31 @@ async def generate_video_clips(item_id: str, idea: dict[str, Any]) -> list[Path]
 
 _last_generated_clips: dict[str, list[Path]] = {}
 _last_scene_failures: dict[str, list[dict[str, Any]]] = {}
+_last_account_runs: dict[str, list[dict[str, Any]]] = {}
+
+
+def _account_failure(exc: Exception) -> tuple[str, str]:
+    """(kind, first line of the message) of the error that stopped one account."""
+    if isinstance(exc, FlowAuthError):
+        kind = "auth"
+    elif isinstance(exc, FlowCreditExhaustedError):
+        kind = "credit"
+    elif isinstance(exc, FlowPolicyViolationError):
+        kind = "policy"
+    elif isinstance(exc, FlowGenerationFailedError):
+        kind = "generation"
+    elif isinstance(exc, PlaywrightTimeoutError):
+        kind = "timeout"
+    else:
+        kind = "other"
+    lines = str(exc).strip().splitlines()
+    return kind, (lines[0] if lines else type(exc).__name__)[:200]
+
+
+def pop_account_runs_for_item(item_id: str) -> list[dict[str, Any]]:
+    """What each Flow account did in the item's last run (once): profile, requested / done scene
+    numbers, kind ("" = ok) and error. Empty when no account was tried."""
+    return _last_account_runs.pop(item_id, [])
 
 
 def get_scene_clips_for_item(

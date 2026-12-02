@@ -27,6 +27,7 @@ from core.flow_runner import (
     generate_video,
     get_scene_failures_for_item,
     get_scene_clips_for_item,
+    pop_account_runs_for_item,
     read_approved_queue,
 )
 from core.gemini.idea_generator import _normalize_social_posts, generate_ideas
@@ -42,7 +43,7 @@ from core.storage import (
     save_video_social_metadata,
     write_json_atomic,
 )
-from core.tele.notifier import send_final_report, send_video_to_telegram
+from core.tele.notifier import format_account_report, send_final_report, send_video_to_telegram
 
 LOGGER = logging.getLogger("short_video_distributor")
 WORKFLOW_STATUS_FILE = STORAGE_DIR / "workflow_status.json"
@@ -96,7 +97,10 @@ async def _process_one(
         except Exception:
             pass
 
-    video_path = await generate_video(item_id, idea)
+    try:
+        video_path = await generate_video(item_id, idea)
+    finally:  # also when every account failed
+        await _report_flow_accounts(item, bot)
     scene_clips = get_scene_clips_for_item(item_id, video_path)
     scene_failures = get_scene_failures_for_item(item_id)
     failure_kwargs = {"scene_failures": scene_failures} if scene_failures else {}
@@ -202,6 +206,22 @@ async def _process_one(
             **failure_kwargs,
         )
     LOGGER.info("Processed approved video %s at %s.", item_id, video_path)
+
+
+async def _report_flow_accounts(item: dict[str, Any], bot: Bot | None) -> None:
+    """Tell Telegram which Flow accounts failed in the run that just ended. Never raises."""
+    runs = pop_account_runs_for_item(item["id"])
+    if not runs or bot is None:
+        return
+    title = str(item.get("idea", {}).get("title") or item["id"])
+    try:
+        await bot.send_message(
+            chat_id=get_setting("TELEGRAM_CHAT_ID"),
+            text=format_account_report(title, runs),
+            parse_mode=ParseMode.HTML,
+        )
+    except Exception:  # noqa: BLE001 - a report must not hide the video or the real error
+        LOGGER.warning("Không gửi được báo cáo tài khoản Flow lên Telegram.", exc_info=True)
 
 
 async def _publish_scheduled_item(item: dict[str, Any], video_path: Path, bot: Bot | None) -> None:

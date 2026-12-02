@@ -297,6 +297,25 @@ class ProfileFailoverTests(unittest.TestCase):
         self.assertEqual(calls, [("d", 1), ("d", 2), ("a", 2), ("a", 3)])
         self.assertEqual([c.read_bytes().decode() for c in clips], ["d-1", "a-2", "a-3"])
 
+    def test_each_account_result_is_recorded_for_the_report(self) -> None:
+        from core import flow_runner as fr
+
+        self._run({("d", 2): fr.FlowGenerationFailedError("unusual activity")})
+        runs = fr.pop_account_runs_for_item("item1")
+        self.assertEqual(
+            [(r["profile"], r["requested"], r["done"], r["kind"]) for r in runs],
+            [("d", [1, 2, 3], [1], "generation"), ("a", [2, 3], [2, 3], "")],
+        )
+        self.assertEqual(fr.pop_account_runs_for_item("item1"), [])  # reported once
+
+        with self.assertRaises(fr.FlowCreditExhaustedError):  # every account failed
+            self._run({
+                ("d", 1): fr.FlowAuthError("het phien"),
+                ("a", 1): fr.FlowCreditExhaustedError("con 5 credit"),
+            })
+        runs = fr.pop_account_runs_for_item("item1")
+        self.assertEqual([(r["kind"], r["error"]) for r in runs], [("auth", "het phien"), ("credit", "con 5 credit")])
+
     def test_any_playwright_error_switches_account(self) -> None:
         from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 

@@ -73,6 +73,37 @@ def _scene_number_for_clip(clip: Path, fallback: int) -> int:
     return int(match.group(1)) if match else fallback
 
 
+_ACCOUNT_FAILURE_LABELS = {
+    "auth": "🔑 Hết phiên / không mở được project — cần đăng nhập lại",
+    "credit": "💳 Hết credit",
+    "policy": "🚫 Flow từ chối prompt (nội dung, hoặc tài khoản hết credit)",
+    "generation": "❌ Flow báo tạo video thất bại (có thể do unusual activity)",
+    "timeout": "⏱ Trang Flow không phản hồi kịp",
+    "incomplete": "⚠️ Agent dừng sớm, thiếu cảnh",
+    "other": "❌ Lỗi khác",
+}
+
+
+def format_account_report(title: str, runs: list[dict[str, Any]]) -> str:
+    """HTML report of one Flow run: which accounts failed (and why), which ones made the video."""
+    failed = [run for run in runs if run.get("kind")]
+    head = f"❗ {len(failed)}/{len(runs)} tài khoản lỗi" if failed else "không có tài khoản lỗi"
+    lines = [f"👤 <b>Tài khoản Flow: {head}</b>", f"🎬 {html.escape(title[:150])}"]
+    for run in runs:
+        done, requested = run.get("done") or [], run.get("requested") or []
+        made = f"tạo được {len(done)}/{len(requested)} video"
+        name = html.escape(str(run.get("profile") or "?"))
+        kind = run.get("kind")
+        if not kind:
+            lines.append(f"✅ <b>{name}</b>: {made}")
+            continue
+        label = _ACCOUNT_FAILURE_LABELS.get(str(kind), _ACCOUNT_FAILURE_LABELS["other"])
+        lines.append(f"• <b>{name}</b>: {label} · {made}")
+        if run.get("error") and kind not in {"generation", "policy"}:  # those labels say it all
+            lines.append(f"   <i>{html.escape(str(run['error']))}</i>")
+    return "\n".join(lines)[:3900]
+
+
 async def _send_scene_failure_notice(
     failures: list[dict[str, Any]], bot: Bot | None
 ) -> None:
