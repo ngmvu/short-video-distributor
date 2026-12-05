@@ -202,6 +202,20 @@ def trend_text(title: str) -> str:
     )
 
 
+def refill_from_social(limit: int = 1) -> int:
+    """Harvest up to `limit` monkey-comedy situations from YouTube/TikTok/Facebook via voice transcription."""
+    from core import social_harvester
+
+    if not social_harvester.is_enabled():
+        return 0
+    try:
+        entries = social_harvester.harvest_ideas_from_social(limit=limit)
+        return len(entries)
+    except Exception as exc:  # noqa: BLE001
+        LOGGER.warning("Không lấy được ý tưởng hài khỉ từ MXH (YT/TikTok/FB): %s", exc)
+        return 0
+
+
 def refill_from_trends(limit: int = 1) -> int:
     """Add up to `limit` Google Trends topics that fit the channel and are not in the bank yet."""
     from core.trend_radar import TrendRadarError, get_trend_signals
@@ -225,13 +239,17 @@ def refill_from_trends(limit: int = 1) -> int:
 def choose_topic(publish_at: datetime, config_topic: str = "") -> dict[str, Any]:
     """The topic for one /lich slot: {"topic", "source", "label", "entry_id"}.
 
-    Pure read (plus a trend refill when the bank is empty) — call mark_used(entry_id)
-    once the ideas were actually generated so a Gemini failure does not burn the idea.
+    Pure read (plus a social-harvester refill when the bank is empty; falls back to Google Trends
+    only if no social video could be harvested) — call mark_used(entry_id) once the ideas were
+    actually generated so a Gemini failure does not burn the idea.
     """
     config_topic = (config_topic or "").strip()
     if config_topic:
         return {"topic": config_topic, "source": "config", "label": "🏷 Chủ đề cố định", "entry_id": None}
     pending = unused()
+    if not pending:
+        refill_from_social(1)
+        pending = unused()
     if not pending:
         refill_from_trends(1)
         pending = unused()

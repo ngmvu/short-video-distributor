@@ -75,6 +75,7 @@ def config_text(config: dict[str, Any], now: datetime | None = None) -> str:
         f"🧽 Logo ✦ trước khi đăng: <b>{ps.LOGO_MODE_LABELS[ps.logo_mode(config)]}</b>"
         + (" (che bằng nhãn dán khỉ & chú)" if ps.logo_mode(config) == "sticker" else ""),
         f"🎬 Ghép outro mời đăng ký vào cuối: <b>{'Có' if config.get('append_outro') else 'Không'}</b>",
+        f"📘 Đăng thêm Facebook Reels (Playwright): <b>{'Có' if config.get('facebook_enabled', True) else 'Không'}</b>",
         f"🤖 Không duyệt sau <b>{_auto_label(config.get('auto_approve_minutes'))}</b> → "
         "tự duyệt ý tưởng Gemini chấm điểm cao nhất"
         if int(config.get("auto_approve_minutes") or 0) > 0
@@ -116,6 +117,8 @@ def config_markup(config: dict[str, Any]) -> InlineKeyboardMarkup:
                                  callback_data=f"{p}auto"),
             InlineKeyboardButton(f"🎬 Outro: {'Có' if config.get('append_outro') else 'Không'}",
                                  callback_data=f"{p}outro"),
+            InlineKeyboardButton(f"📘 FB: {'Có' if config.get('facebook_enabled', True) else 'Không'}",
+                                 callback_data=f"{p}fb"),
             InlineKeyboardButton("🏷 Chủ đề", callback_data=f"{p}topic"),
         ],
         [
@@ -228,6 +231,11 @@ async def handle_callback(query: Any) -> None:
         return
     if action == "outro":
         ps.update_config(append_outro=not config.get("append_outro"))
+        await query.answer()
+        await _refresh(query)
+        return
+    if action == "fb":
+        ps.update_config(facebook_enabled=not config.get("facebook_enabled", True))
         await query.answer()
         await _refresh(query)
         return

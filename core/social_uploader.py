@@ -284,7 +284,7 @@ def _tiktok_upload(video_path: Path, title: str, description: str) -> dict[str, 
     }
 
 
-def _facebook_upload(
+def _facebook_api_upload(
     video_path: Path, title: str, description: str
 ) -> dict[str, Any]:
     page_id = get_setting("FB_PAGE_ID")
@@ -355,6 +355,25 @@ def _facebook_upload(
             "message": f"Published (video ID: {video_id}); permalink lookup failed: {error}",
         }
     return {"success": True, "id": video_id, "url": permalink}
+
+
+def _facebook_upload_method() -> str:
+    try:
+        raw = get_setting("FB_UPLOAD_METHOD", "playwright").strip().lower()
+    except (KeyError, ValueError):
+        raw = "playwright"
+    return "api" if raw == "api" else "playwright"
+
+
+def _facebook_upload(
+    video_path: Path, title: str, description: str
+) -> dict[str, Any]:
+    """Upload Facebook Reel via Playwright by default (or Graph API when FB_UPLOAD_METHOD=api)."""
+    if _facebook_upload_method() == "api":
+        return _facebook_api_upload(video_path, title, description)
+    from core.facebook_uploader import upload_facebook_reel_playwright
+
+    return upload_facebook_reel_playwright(video_path, title=title, description=description)
 
 
 def _attempt_upload(uploader: Any, *args: Any) -> dict[str, Any]:

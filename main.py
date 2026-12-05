@@ -237,6 +237,9 @@ async def _publish_scheduled_item(item: dict[str, Any], video_path: Path, bot: B
     except Exception as exc:  # noqa: BLE001
         LOGGER.exception("Đăng YouTube theo lịch thất bại cho %s.", item["id"])
         status = {"success": False, "error": str(exc)}
+    report_statuses: dict[str, Any] = {"youtube": status}
+    if isinstance(status.get("facebook"), dict):
+        report_statuses["facebook"] = status["facebook"]
     await asyncio.to_thread(
         save_publish_report,
         {
@@ -247,7 +250,7 @@ async def _publish_scheduled_item(item: dict[str, Any], video_path: Path, bot: B
             "published_at": datetime.now(timezone.utc).isoformat(),
             "source": "schedule",
             "schedule": item["schedule"],
-            "statuses": {"youtube": status},
+            "statuses": report_statuses,
         },
     )
     if status.get("success"):
@@ -259,6 +262,13 @@ async def _publish_scheduled_item(item: dict[str, Any], video_path: Path, bot: B
     else:
         reason = status.get("error") or status.get("message") or "không rõ lỗi"
         text = f"🗓 <b>YouTube</b> — {escape(title)}\n❌ Đăng theo lịch {slot} thất bại: {escape(str(reason)[:400])}"
+    fb_status = status.get("facebook")
+    if isinstance(fb_status, dict):
+        if fb_status.get("success"):
+            text += f"\n\n📘 <b>Facebook Reels (Playwright)</b>: ✅ Đã đăng.\n{escape(str(fb_status.get('url') or ''))}"
+        else:
+            fb_err = fb_status.get("error") or fb_status.get("message") or "không rõ lỗi"
+            text += f"\n\n📘 <b>Facebook Reels (Playwright)</b>: ❌ Thất bại: {escape(str(fb_err)[:300])}"
     if bot is None:
         return
     try:

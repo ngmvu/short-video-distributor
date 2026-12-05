@@ -42,6 +42,7 @@ DEFAULTS: dict[str, Any] = {
     "remove_logo": True,  # legacy on/off; logo_mode wins when present
     "logo_mode": "",  # "remove" (xóa ✦) | "sticker" (che bằng nhãn dán) | "none" (giữ nguyên)
     "append_outro": True,
+    "facebook_enabled": True,  # also publish Facebook Reels via Playwright alongside YouTube API
     "auto_approve_minutes": 60,
     "generated": {},
     "batches": {},
@@ -214,9 +215,12 @@ def pick_best(drafts: list[dict[str, Any]]) -> dict[str, Any] | None:
 def schedule_for(publish_at: datetime, config: dict[str, Any] | None = None) -> dict[str, Any]:
     """The "schedule" block stored on a draft / queue item."""
     config = config or load_config()
+    platforms = ["youtube"]
+    if config.get("facebook_enabled", True):
+        platforms.append("facebook")
     return {
         "publish_at": publish_at.astimezone().isoformat(timespec="seconds"),
-        "platforms": ["youtube"],
+        "platforms": platforms,
         "remove_logo": logo_mode(config) != "none",
         "logo_mode": logo_mode(config),
         "append_outro": bool(config.get("append_outro", True)),
@@ -279,28 +283,40 @@ def add_outro(video_path: Path, schedule: dict[str, Any]) -> tuple[Path, bool]:
 
 
 def publish_scheduled(item: dict[str, Any], video_path: Path) -> dict[str, Any]:
-    """Upload a rendered scheduled item to YouTube (publishAt = its slot). Returns the status."""
+    """Upload a rendered scheduled item to YouTube (API, publishAt = slot) and Facebook (Playwright)."""
     from core.social_uploader import publish_to_social, parse_hashtags
 
     schedule = item.get("schedule") or {}
     idea = item.get("idea") or {}
-    post = (idea.get("social_posts") or {}).get("youtube") or {}
+    social_posts = idea.get("social_posts") or {}
+    yt_post = social_posts.get("youtube") or {}
+    fb_post = social_posts.get("facebook") or {}
+    platforms = [str(p).lower() for p in (schedule.get("platforms") or ["youtube"])]
     publish_at = youtube_publish_at(schedule)
     final_path, with_outro = add_outro(prepare_video(Path(video_path), schedule), schedule)
+    yt_enabled = "youtube" in platforms
+    fb_enabled = "facebook" in platforms
     configs = {
         "youtube": {
-            "enabled": True,
-            "title": str(post.get("title") or idea.get("title") or final_path.stem),
-            "caption": str(post.get("caption") or ""),
-            "hashtags": parse_hashtags(str(post.get("hashtags") or "")),
+            "enabled": yt_enabled,
+            "title": str(yt_post.get("title") or idea.get("title") or final_path.stem),
+            "caption": str(yt_post.get("caption") or ""),
+            "hashtags": parse_hashtags(str(yt_post.get("hashtags") or "")),
             "publish_at": publish_at,
         },
         "tiktok": {"enabled": False},
-        "facebook": {"enabled": False},
+        "facebook": {
+            "enabled": fb_enabled,
+            "title": str(fb_post.get("title") or idea.get("title") or final_path.stem),
+            "caption": str(fb_post.get("caption") or yt_post.get("caption") or ""),
+            "hashtags": parse_hashtags(str(fb_post.get("hashtags") or yt_post.get("hashtags") or "")),
+        },
     }
     statuses = publish_to_social(str(final_path), title=str(idea.get("title") or ""), platform_configs=configs)
     status = dict(statuses.get("youtube") or {})
     status["video"] = final_path.name
     status["outro"] = with_outro
     status["publish_at"] = publish_at.isoformat() if publish_at else None
+    if fb_enabled:
+        status["facebook"] = dict(statuses.get("facebook") or {})
     return status

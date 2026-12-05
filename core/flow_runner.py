@@ -233,12 +233,17 @@ def list_flow_profiles() -> list[FlowProfile]:
 
 
 def describe_profile_order(profiles: list[FlowProfile]) -> str:
-    """'g (miễn phí (hồi hằng ngày)) → a (trả phí)' for logs and Telegram."""
+    """'g (miễn phí · 40 cr) → a (nhiều credit · 300 cr)' for logs and Telegram."""
     credits = flow_ui.load_profile_credits()
-    return " → ".join(
-        f"{prof.name} ({flow_ui.TIER_LABELS[flow_ui.profile_tier(credits.get(prof.name))]})"
-        for prof in profiles
-    )
+    parts: list[str] = []
+    for prof in profiles:
+        info = credits.get(prof.name)
+        label = flow_ui.TIER_LABELS[flow_ui.profile_tier(info)]
+        if info and info.get("credits") is not None:
+            parts.append(f"{prof.name} ({label} · {int(info['credits'])} cr)")
+        else:
+            parts.append(f"{prof.name} ({label})")
+    return " → ".join(parts)
 
 
 async def _count_policy_block_messages(page: Any) -> int:

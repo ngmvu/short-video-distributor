@@ -23,3 +23,7 @@ __pycache__/
 scratch/
 # yt-dlp cookies (secret)
 cookies*.txt
+storage/facebook_profile/
+storage/facebook_auth.json
+storage/social_sources.json
+storage/social_sources.json.lock

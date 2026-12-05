@@ -34,5 +34,30 @@ class YouTubeTokenTests(unittest.TestCase):
             self.assertEqual(json.loads(token.read_text(encoding="utf-8"))["token"], "old")  # file untouched
 
 
+class FacebookPlaywrightUploadTests(unittest.TestCase):
+    def test_facebook_upload_defaults_to_playwright(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp) / "v.mp4"
+            video.write_bytes(b"video-bytes")
+            with patch.object(su, "get_setting", return_value="playwright"), \
+                    patch("core.facebook_uploader.upload_facebook_reel_playwright",
+                          return_value={"success": True, "method": "playwright", "url": "https://facebook.com/reel/1"}) as pw:
+                result = su._facebook_upload(video, "Khỉ bán vàng", "Mô tả #haihuoc")
+            pw.assert_called_once_with(video, title="Khỉ bán vàng", description="Mô tả #haihuoc")
+            self.assertTrue(result["success"])
+            self.assertEqual(result["method"], "playwright")
+
+    def test_facebook_upload_uses_graph_api_when_configured(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp) / "v.mp4"
+            video.write_bytes(b"video-bytes")
+            with patch.object(su, "get_setting", return_value="api"), \
+                    patch.object(su, "_facebook_api_upload",
+                                 return_value={"success": True, "id": "123"}) as api_up:
+                result = su._facebook_upload(video, "Title", "Desc")
+            api_up.assert_called_once_with(video, "Title", "Desc")
+            self.assertTrue(result["success"])
+
+
 if __name__ == "__main__":
     unittest.main()

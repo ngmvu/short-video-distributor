@@ -45,6 +45,7 @@ class StorageIsolation(unittest.TestCase):
             patch.object(ps, "STORAGE_DIR", root),
             patch.object(idea_bank, "BANK_FILE", root / "idea_bank.json"),
             patch.object(idea_bank, "STORAGE_DIR", root),
+            patch.object(idea_bank, "refill_from_social", return_value=0),
             patch.object(idea_bank, "refill_from_trends", return_value=0),
             patch.object(storage, "DRAFTS_FILE", self.drafts),
             patch.object(storage, "APPROVED_QUEUE_FILE", self.queue),

@@ -50,8 +50,8 @@ def menu_text(note: str = "") -> str:
     lines = [
         f"🧠 <b>Kho ý tưởng</b> — <b>{counts['total']}</b> ý chưa dùng "
         f"(✍️ {counts['user']} · 🔗 {counts['link']} · 📈 {counts['trend']})",
-        "Tới giờ, 🗓 Lịch đăng lấy ý đầu danh sách. Hết kho thì lấy 1 trend, "
-        "rồi tới chủ đề theo thứ trong tuần.",
+        "Tới giờ, 🗓 Lịch đăng lấy ý đầu danh sách. Hết kho thì tự quét video hài khỉ "
+        "(YouTube/TikTok/Facebook: Kỳ Tuổi Khỉ, Bố Khỉ…) rồi tách voice rút tình huống.",
     ]
     if pending:
         lines.append("")
@@ -84,7 +84,7 @@ def menu_markup() -> InlineKeyboardMarkup:
     rows += [
         [
             InlineKeyboardButton("➕ Thêm ý / dán link", callback_data=f"{p}add"),
-            InlineKeyboardButton("📈 Lấy 3 trend", callback_data=f"{p}trend"),
+            InlineKeyboardButton("🐒 Quét 3 ý hài khỉ", callback_data=f"{p}social"),
         ],
         [InlineKeyboardButton("✅ Xong", callback_data=f"{p}close")],
     ]
@@ -199,10 +199,56 @@ async def _run_link_job(message: Any, links: list[str]) -> None:
         LOGGER.exception("Không gửi được kết quả kho ý tưởng lên Telegram.")
 
 
+async def _run_social_harvest_job(message: Any, limit: int = 3) -> None:
+    from core import social_harvester
+
+    async with _link_lock:
+        try:
+            entries = await asyncio.to_thread(social_harvester.harvest_ideas_from_social, limit)
+            if entries:
+                lines = [
+                    f"✅ <b>{html.escape(_short(str(e.get('meta', {}).get('title') or 'Video'), 70))}</b> "
+                    f"({html.escape(str(e.get('meta', {}).get('platform') or 'social'))})\n"
+                    f"   → <i>{html.escape(_short(e['text'], 220))}</i>"
+                    for e in entries
+                ]
+                text = f"🐒 <b>Đã tách voice & rút {len(entries)} ý hài khỉ mới</b>\n" + "\n".join(lines)
+            else:
+                text = "🐒 Chưa tìm thấy video hài khỉ mới nào (hoặc đã có hết trong kho)."
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.exception("Quét ý tưởng hài khỉ từ MXH thất bại.")
+            text = f"❌ Quét ý tưởng hài khỉ thất bại: {html.escape(str(exc)[:300])}"
+    try:
+        await message.reply_text(
+            text[:3900], parse_mode=ParseMode.HTML, disable_web_page_preview=True,
+            reply_markup=_add_mode_markup(),
+        )
+    except Exception:  # noqa: BLE001
+        LOGGER.exception("Không gửi được kết quả quét hài khỉ lên Telegram.")
+
+
 # ---------------------------------------------------------------- entry points
 
 async def handle_command(message: Any, args: list[str]) -> None:
-    """/y [ý tưởng | link] — with text: add it; without: show the bank."""
+    """/y [ý tưởng | link | nguon <url>] — with text: add it; without: show the bank."""
+    if args and args[0].lower() in {"nguon", "nguồn", "source"}:
+        from core import social_harvester
+
+        if len(args) >= 2:
+            url = args[1].strip()
+            _, created = social_harvester.add_source(url)
+            msg = f"✅ Đã thêm nguồn quét hài khỉ: <code>{html.escape(url)}</code>" if created else "ℹ️ Nguồn này đã có sẵn."
+            await message.reply_text(msg, parse_mode=ParseMode.HTML)
+            return
+        sources = social_harvester.load_sources()
+        listing = "\n".join(f"• <code>{html.escape(s)}</code>" for s in sources)
+        await message.reply_text(
+            f"🐒 <b>Nguồn video hài khỉ (YT/TikTok/FB)</b>:\n{listing}\n\n"
+            "Thêm nguồn mới: <code>/y nguon https://www.facebook.com/.../reels/</code>",
+            parse_mode=ParseMode.HTML,
+            disable_web_page_preview=True,
+        )
+        return
     text = " ".join(args).strip()
     if text:
         await add_text(message, text)
@@ -236,6 +282,16 @@ async def handle_callback(query: Any) -> None:
         removed = bank.remove(arg)
         await query.answer("Đã xóa" if removed else "Ý này không còn trong kho")
         await _refresh(query)
+        return
+    if action == "social":
+        await query.answer("🐒 Đang quét video hài khỉ & tách voice…")
+        queued = " Đang có lượt khác chạy, sẽ chạy ngay sau." if _link_lock.locked() else ""
+        await query.message.reply_text(
+            f"⏳ Đang quét 3 video hài khỉ từ YouTube/TikTok/Facebook (Kỳ Tuổi Khỉ, Bố Khỉ…) rồi tách voice rút tình huống…{queued}"
+        )
+        task = asyncio.create_task(_run_social_harvest_job(query.message, 3))
+        _background_tasks.add(task)
+        task.add_done_callback(_background_tasks.discard)
         return
     if action == "trend":
         await query.answer("📈 Đang lấy trend…")

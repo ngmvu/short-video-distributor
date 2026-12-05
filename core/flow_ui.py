@@ -710,13 +710,27 @@ def profile_tier(
     return TIER_PAID
 
 
-def profile_sort_key(info: dict[str, Any] | None) -> tuple[int, float]:
-    """Tier first; among free accounts the one whose credits refresh soonest runs first
-    (its leftover credits are lost at the refresh anyway)."""
+def profile_sort_key(info: dict[str, Any] | None) -> tuple[int, float, int]:
+    """Priority order:
+    1. Free / low-credit accounts (< FLOW_FREE_MAX_CREDITS or daily refresh): soonest refresh first,
+       then fewest credits first.
+    2. Unknown credits.
+    3. High-credit accounts (>= FLOW_FREE_MAX_CREDITS): fewest credits first so smaller balances
+       are spent before large balances.
+    4. Exhausted accounts (< FLOW_MIN_CREDITS and not yet refreshed): last.
+    """
     tier = profile_tier(info)
+    credits = int(info["credits"]) if info and info.get("credits") is not None else 10**9
     reset_at = (info or {}).get("reset_at")
-    soonest = float(reset_at) if tier == TIER_DAILY and reset_at else float("inf")
-    return tier, soonest
+    if tier == TIER_DAILY:
+        soonest = float(reset_at) if reset_at else float("inf")
+        return tier, soonest, credits
+    if tier == TIER_PAID:
+        return tier, float(credits), credits
+    if tier == TIER_EXHAUSTED:
+        soonest = float(reset_at) if reset_at else float("inf")
+        return tier, soonest, credits
+    return tier, float("inf"), credits
 
 
 def estimate_scene_seconds(scene: dict[str, Any]) -> int:

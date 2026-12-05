@@ -146,8 +146,27 @@ class FlowCreditsTests(unittest.TestCase):
             self.assertEqual(
                 flow_ui.profile_tier({"credits": 50, "reset_text": "x"}, free_max=0), flow_ui.TIER_PAID
             )
-        # free (< 60, soonest refresh first) → many credits → out of credits
+        # free (< 60, soonest refresh first) → many credits (lowest credits first) → out of credits
         self.assertEqual(order, ["e", "b", "default", "d", "a", "c", "f"])
+
+    def test_paid_accounts_run_lowest_credits_first_regardless_of_configured_order(self) -> None:
+        import time
+
+        now = time.time()
+        credits = {
+            "big": {"credits": 1000, "reset_at": now + 86400 * 10, "reset_text": "Resets Dec 20"},
+            "mid": {"credits": 300, "reset_at": now + 86400 * 20, "reset_text": "Resets Dec 25"},
+            "small_paid": {"credits": 80, "reset_at": now + 86400 * 15, "reset_text": "Resets Dec 22"},
+            "free_low": {"credits": 35, "reset_at": None, "reset_text": ""},
+            "free_high": {"credits": 55, "reset_at": None, "reset_text": ""},
+            "empty": {"credits": 5, "reset_at": now + 3600, "reset_text": "Resets soon"},
+        }
+        with patch.object(flow_ui, "flow_setting", side_effect=lambda k: flow_ui.FLOW_SETTING_DEFAULTS[k]):
+            order = sorted(
+                ["big", "mid", "small_paid", "free_high", "free_low", "empty"],
+                key=lambda name: flow_ui.profile_sort_key(credits[name]),
+            )
+        self.assertEqual(order, ["free_low", "free_high", "small_paid", "mid", "big", "empty"])
 
     def test_list_flow_profiles_orders_by_tier_keeping_configured_order(self) -> None:
         import tempfile
