@@ -293,6 +293,8 @@ async def announce_restart(bot: Bot) -> None:
     if marker.get("stopped") is not None:
         text += f", dừng {int(marker['stopped'])} tiến trình cũ"
     text += ").\nDashboard/bot giờ chạy ngầm, log ở <code>storage/dashboard.log</code>."
+    if marker.get("note"):
+        text += f"\n{marker['note']}"
     try:
         await bot.send_message(chat_id=marker["chat_id"], text=text, parse_mode=ParseMode.HTML)
     except Exception:

@@ -4,7 +4,7 @@ import asyncio
 import json
 import tempfile
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -13,6 +13,15 @@ from core import idea_bank
 from core import publish_schedule as ps
 from core.gemini import idea_generator
 from core.tele import approval_bot, schedule_bot
+
+# Slot dates near today: the schedule prunes generated/batch records older than 14 days,
+# so fixed calendar dates would start failing two weeks later.
+_DAY = datetime.now().date() + timedelta(days=1)
+
+
+def _at(hour: int, minute: int = 0, days: int = 0) -> datetime:
+    return datetime.combine(_DAY + timedelta(days=days), time(hour, minute))
+
 
 
 def _run(coro):
@@ -90,14 +99,14 @@ class ScheduleConfigTests(StorageIsolation):
         ps.update_config(enabled=True, slots=["19:00", "11:30"], lead_hours=3)
         config = ps.load_config()
         self.assertEqual(config["slots"], ["11:30", "19:00"])
-        self.assertEqual(ps.due_posts(config, datetime(2026, 11, 21, 15, 59)), [])
-        due = ps.due_posts(config, datetime(2026, 11, 21, 16, 0))
-        self.assertEqual(due, [datetime(2026, 11, 21, 19, 0)])
+        self.assertEqual(ps.due_posts(config, _at(15, 59)), [])
+        due = ps.due_posts(config, _at(16, 0))
+        self.assertEqual(due, [_at(19, 0)])
         ps.mark_generated(due[0])
-        self.assertEqual(ps.due_posts(ps.load_config(), datetime(2026, 11, 21, 16, 5)), [])
+        self.assertEqual(ps.due_posts(ps.load_config(), _at(16, 5)), [])
         # disabled -> nothing
         ps.update_config(enabled=False)
-        self.assertEqual(ps.due_posts(ps.load_config(), datetime(2026, 11, 22, 16, 0)), [])
+        self.assertEqual(ps.due_posts(ps.load_config(), _at(16, 0, days=1)), [])
 
     def test_youtube_publish_at_is_none_when_the_slot_passed(self) -> None:
         now = datetime(2026, 11, 21, 12, 0, tzinfo=timezone.utc)
@@ -150,12 +159,12 @@ class ScheduleBotTests(StorageIsolation):
     def test_tick_sends_ideas_with_schedule_then_manual_approval_queues_it(self) -> None:
         ps.update_config(enabled=True, slots=["19:00"], lead_hours=3, ideas_per_slot=2)
         bot = self._bot()
-        self._generate(bot, datetime(2026, 11, 21, 16, 0))
+        self._generate(bot, _at(16, 0))
 
         self.assertEqual(bot.send_message.await_count, 2)
         drafts = json.loads(self.drafts.read_text(encoding="utf-8"))
         self.assertEqual([d["source"] for d in drafts], ["schedule", "schedule"])
-        self.assertTrue(drafts[0]["schedule"]["publish_at"].startswith("2026-11-21T19:00"))
+        self.assertTrue(drafts[0]["schedule"]["publish_at"].startswith(f"{_DAY.isoformat()}T19:00"))
         markup = bot.send_message.await_args_list[0].kwargs["reply_markup"]
         ok = markup.inline_keyboard[0][0]
         self.assertTrue(ok.text.startswith("🗓 Duyệt → đăng 19:00"))
@@ -185,10 +194,10 @@ class ScheduleBotTests(StorageIsolation):
         with patch("core.gemini.idea_generator.generate_skill_ideas",
                    return_value=[_idea("Ý A", 8)]) as generate:
             async def scenario() -> None:
-                await schedule_bot.tick(bot, datetime(2026, 11, 21, 16, 0))
+                await schedule_bot.tick(bot, _at(16, 0))
                 await asyncio.gather(*schedule_bot._background_tasks)
                 # 🔄 Thêm ý khác for the same slot → same topic, no second bank idea burned
-                await schedule_bot.generate_for_slot(bot, datetime(2026, 11, 21, 19, 0), count=1)
+                await schedule_bot.generate_for_slot(bot, _at(19, 0), count=1)
 
             _run(scenario())
         topics = [c.args[0] for c in generate.call_args_list]
@@ -231,7 +240,7 @@ class ScheduleBotTests(StorageIsolation):
     def test_unapproved_slot_auto_approves_best_idea_after_an_hour(self) -> None:
         ps.update_config(enabled=True, slots=["19:00"], lead_hours=3, auto_approve_minutes=60)
         bot = self._bot()
-        self._generate(bot, datetime(2026, 11, 21, 16, 0))
+        self._generate(bot, _at(16, 0))
         sent_at = datetime.fromisoformat(next(iter(ps.load_config()["batches"].values()))["sent_at"])
 
         with patch.object(approval_bot, "_auto_start_video_worker_if_needed") as start:
@@ -246,7 +255,7 @@ class ScheduleBotTests(StorageIsolation):
     def test_auto_approve_off_never_approves(self) -> None:
         ps.update_config(enabled=True, slots=["19:00"], lead_hours=3, auto_approve_minutes=0)
         bot = self._bot()
-        self._generate(bot, datetime(2026, 11, 21, 16, 0))
+        self._generate(bot, _at(16, 0))
         with patch.object(approval_bot, "_auto_start_video_worker_if_needed"):
             self.assertEqual(_run(schedule_bot.auto_approve_overdue(bot, datetime.now() + timedelta(days=1))), 0)
 

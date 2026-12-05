@@ -292,15 +292,36 @@ def _popen_detached(cmd: list[str], log_path: Path, env: dict[str, str] | None =
     raise RuntimeError("unreachable")
 
 
-def request_restart(chat_id: str | int, self_pid: int | None = None) -> list[str]:
-    """Spawn the detached restart helper. Returns the command that will be relaunched."""
+def deploy_relaunch_command(procs: list[ProcInfo]) -> list[str]:
+    """What an auto-deploy restarts: the dashboard when it runs (it starts the listener), else the
+    running listener's own command, else the dashboard (the normal way to start the server)."""
+    items = project_processes(procs)
+    dashboard = [python_executable(), str(ROOT_DIR / "web_app.py")]
+    if any(item.role == ROLE_DASHBOARD for item in items):
+        return dashboard
+    listener = next((item for item in collapse_launchers(items) if item.role == ROLE_LISTENER), None)
+    if listener is not None:
+        import shlex
+
+        parts = [part.strip('"') for part in shlex.split(listener.proc.cmd, posix=False)]
+        script = next((i for i, part in enumerate(parts) if part.lower().endswith("main.py")), None)
+        if script is not None:
+            return [python_executable(), str(ROOT_DIR / "main.py"), *parts[script + 1:]]
+    return dashboard
+
+
+def request_restart(
+    chat_id: str | int, self_pid: int | None = None, relaunch: list[str] | None = None, note: str = ""
+) -> list[str]:
+    """Spawn the detached restart helper. Returns the command that will be relaunched.
+    `note` (HTML) is added to the "server restarted" Telegram message."""
     self_pid = self_pid or os.getpid()
-    procs = list_processes()
-    relaunch = relaunch_command(procs, self_pid)
+    if relaunch is None:
+        relaunch = relaunch_command(list_processes(), self_pid)
     RESTART_MARKER_FILE.parent.mkdir(parents=True, exist_ok=True)
     RESTART_MARKER_FILE.write_text(
         json.dumps(
-            {"chat_id": str(chat_id), "requested_at": int(time.time()), "relaunch": relaunch},
+            {"chat_id": str(chat_id), "requested_at": int(time.time()), "relaunch": relaunch, "note": note},
             ensure_ascii=False,
         ),
         encoding="utf-8",

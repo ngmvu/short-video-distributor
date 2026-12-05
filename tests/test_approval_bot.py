@@ -304,10 +304,13 @@ class TelegramInteractiveBotTests(unittest.TestCase):
             for row in kwargs["reply_markup"].inline_keyboard
             for button in row
         ]
-        self.assertEqual(len(buttons), 2)
-        self.assertTrue(all(button.callback_data.startswith("queue_run:") for button in buttons))
-        self.assertTrue(any("Câu chuyện một" in button.text for button in buttons))
-        self.assertTrue(any("Câu chuyện hai" in button.text for button in buttons))
+        run_buttons = [b for b in buttons if b.callback_data.startswith("queue_run:")]
+        self.assertEqual(len(run_buttons), 2)
+        self.assertTrue(any("Câu chuyện một" in button.text for button in run_buttons))
+        self.assertTrue(any("Câu chuyện hai" in button.text for button in run_buttons))
+        # each item also gets its own 🗑 delete button, plus one "delete all"
+        self.assertEqual(sum(b.callback_data.startswith("queue_del:") for b in buttons), 2)
+        self.assertEqual(sum(b.callback_data == "queue_clear:ask" for b in buttons), 1)
 
     def test_queue_run_callback_promotes_selected_item_and_starts_worker(self) -> None:
         from unittest.mock import AsyncMock, Mock, patch
