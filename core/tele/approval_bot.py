@@ -40,6 +40,7 @@ from core.tele import (
     import_bot,
     log_bot,
     schedule_bot,
+    skill_bot,
     system_bot,
     transcribe_bot,
     watermark_bot,
@@ -191,8 +192,9 @@ TELEGRAM_BOT_COMMANDS = [
     BotCommand("flow", "Xem / đổi cấu hình Google Flow"),
     BotCommand("thoai", "Bóc lời thoại từ link video TikTok"),
     BotCommand("lich", "Lịch tự đăng YouTube: giờ đăng, Gemini viết ý tưởng theo skill"),
-    BotCommand("y", "Kho ý tưởng: /y <ý tưởng hoặc link video hot> cho lịch đăng"),
+    BotCommand("y", "Kho ý tưởng: /y <ý/link> · /y nguon <link kênh> · /y quet 3"),
     BotCommand("agent", "Flow Agent: dán lời thoại → 1 prompt tạo N đoạn, tải & ghép"),
+    BotCommand("skill", "Skill viết kịch bản: xem phiên bản, import SKILL.md mới"),
     BotCommand("import", "Import video từ Telegram → xóa logo / đăng MXH"),
     BotCommand("xoalogo", "Xóa logo ✦ Gemini/Veo khỏi video, không cắt khung"),
     BotCommand("chelogo", "Che logo ✦ bằng nhãn dán khỉ & chú (vừa đủ che logo)"),
@@ -1264,11 +1266,11 @@ async def _send_choice_menu(message: Any) -> None:
 
 # Persistent bottom keyboard (like other bots). Button text -> menu action.
 MENU_BUTTONS: tuple[tuple[tuple[str, str], ...], ...] = (
-    (("✍️ Ý tưởng mới", "prompt_theme"), ("💡 Gợi ý chủ đề", "suggest_topics")),
+    (("✍️ Ý tưởng mới", "prompt_theme"), ("💡 Gợi ý chủ đề", "suggest_topics"), ("🐒 Quét hài khỉ", "social_sources")),
     (("🎬 Dán kịch bản", "paste_script"), ("⚡ Prompt Flow", "direct_prompt"), ("🤖 Agent", "agent_prompt")),
     (("📋 Hàng đợi", "view_queue"), ("🗓 Lịch đăng", "publish_schedule"), ("🧠 Kho ý tưởng", "idea_bank")),
     (("⚙️ Cấu hình", "flow_settings"), ("👤 Tài khoản Flow", "flow_accounts"), ("🖥 Server", "server_control")),
-    (("📥 Import video", "import_video"), ("🧽 Xóa logo ✦", "remove_watermark")),
+    (("📥 Import video", "import_video"), ("🧽 Xóa logo ✦", "remove_watermark"), ("🧾 Skill", "skill")),
     (("🎵 Bóc thoại TikTok", "tiktok_transcribe"), ("📜 Log", "view_logs"), ("❌ Hủy", "cancel")),
 )
 MENU_BUTTON_ACTIONS: dict[str, str] = {
@@ -1286,7 +1288,7 @@ def main_menu_keyboard() -> ReplyKeyboardMarkup:
 
 
 # Bump when MENU_BUTTONS changes so the new bottom keyboard is pushed once automatically.
-MENU_KEYBOARD_VERSION = "11"
+MENU_KEYBOARD_VERSION = "13"
 MENU_VERSION_FILE = STORAGE_DIR / "telegram_menu_version.txt"
 
 
@@ -1333,6 +1335,7 @@ async def _run_menu_action(message: Any, action: str) -> None:
     schedule_bot.cancel(chat_id)
     idea_bank_bot.cancel(chat_id)
     agent_bot.cancel(chat_id)
+    skill_bot.cancel(chat_id)
     session = _get_session(chat_id)
 
     if action == "prompt_theme":
@@ -1384,11 +1387,17 @@ async def _run_menu_action(message: Any, action: str) -> None:
     if action == "publish_schedule":
         await schedule_bot.send_menu(message)
         return
+    if action == "skill":
+        await skill_bot.send_menu(message)
+        return
     if action == "agent_prompt":
         await agent_bot.start_mode(message)
         return
     if action == "idea_bank":
         await idea_bank_bot.send_menu(message)
+        return
+    if action == "social_sources":
+        await idea_bank_bot.send_sources(message)
         return
     if action == "import_video":
         await import_bot.start_mode(message)
@@ -1669,6 +1678,7 @@ async def handle_cancel_command(
     schedule_bot.cancel(message.chat_id)
     idea_bank_bot.cancel(message.chat_id)
     agent_bot.cancel(message.chat_id)
+    skill_bot.cancel(message.chat_id)
     await message.reply_text(
         "👌 Đã hủy thao tác đang chờ. Gõ /menu để mở lại bảng chọn.",
         parse_mode=ParseMode.MARKDOWN,
@@ -1734,6 +1744,9 @@ async def handle_text_message(
     text = message.text.strip()
     session = _get_session(chat_id)
 
+    # Skill import first: in that mode every message is part of the pasted SKILL.md.
+    if text not in MENU_BUTTON_ACTIONS and await skill_bot.handle_text(message, text):
+        return
     # Kho ý tưởng first: in its add mode a pasted link is an idea, not a /thoai transcription.
     if text not in MENU_BUTTON_ACTIONS and await idea_bank_bot.handle_text(message, text):
         return
@@ -1933,6 +1946,32 @@ async def handle_schedule_command(update: Update, context: ContextTypes.DEFAULT_
     await schedule_bot.send_menu(message)
 
 
+async def handle_skill_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.message
+    if message is None or not _is_authorized_chat(message.chat_id):
+        return
+    _reset_session(message.chat_id)
+    await skill_bot.handle_command(message, list(context.args or []))
+
+
+async def handle_skill_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if query is None or query.message is None:
+        return
+    if not _is_authorized_chat(query.message.chat_id):
+        await query.answer("Bạn không có quyền sử dụng nút này.", show_alert=True)
+        return
+    await skill_bot.handle_callback(query)
+
+
+async def handle_skill_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """A .md / .txt file: a SKILL.md to import (in /skill import mode or captioned /skill)."""
+    message = update.message
+    if message is None or not _is_authorized_chat(message.chat_id):
+        return
+    await skill_bot.handle_document(message)
+
+
 async def handle_agent_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.message
     if message is None or not _is_authorized_chat(message.chat_id):
@@ -2088,6 +2127,16 @@ def register_approval_handler(application: Any) -> None:
     application.add_handler(CommandHandler(schedule_bot.COMMANDS, handle_schedule_command))
     application.add_handler(CommandHandler(idea_bank_bot.COMMANDS, handle_idea_bank_command))
     application.add_handler(CommandHandler(agent_bot.COMMANDS, handle_agent_command))
+    application.add_handler(CommandHandler(skill_bot.COMMANDS, handle_skill_command))
+    application.add_handler(
+        CallbackQueryHandler(handle_skill_callback, pattern=rf"^{skill_bot.CALLBACK_PREFIX}")
+    )
+    application.add_handler(
+        MessageHandler(
+            filters.Document.FileExtension("md") | filters.Document.FileExtension("txt"),
+            handle_skill_document,
+        )
+    )
     application.add_handler(
         CallbackQueryHandler(handle_agent_callback, pattern=rf"^{agent_bot.CALLBACK_PREFIX}")
     )

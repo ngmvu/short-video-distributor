@@ -237,6 +237,18 @@ class ScheduleBotTests(StorageIsolation):
 
 
 class SkillIdeaGeneratorTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # Always the repo SKILL.md (v16.6), even on a machine where a skill was imported via /skill.
+        from core import skill_store
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self._override = patch.object(skill_store, "OVERRIDE_SKILL", Path(self._tmp.name) / "none.md")
+        self._override.start()
+
+    def tearDown(self) -> None:
+        self._override.stop()
+        self._tmp.cleanup()
+
     TWO = [{"speaker": "@nguoi", "text": "Giảm 70% mà không mua thì phí!"},
            {"speaker": "@khi", "text": "Không mua là tiết kiệm 100% đấy chú!"}]
 

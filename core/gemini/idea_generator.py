@@ -18,7 +18,12 @@ SKILL_FILE_PATH = ROOT_DIR / "video-hai-two-shot-creator" / "SKILL.md"
 
 
 def _load_skill_instructions() -> str:
-    """Load SKILL.md (video-hai-two-shot-creator) instructions from project."""
+    """The active SKILL.md: one imported from Telegram (/skill), else the repo copy."""
+    from core import skill_store
+
+    imported = skill_store.load_skill()
+    if imported:
+        return imported
     for candidate in (
         SKILL_FILE_PATH,
         ROOT_DIR / "SKILL.md",
@@ -1297,7 +1302,8 @@ def _speaker_label(tag: str, khi_tag: str) -> tuple[str, str, str]:
 
 
 def build_dialogue_block(
-    lines: list[dict[str, str]], khi_tag: str = "@khi", nguoi_tag: str = "@nguoi"
+    lines: list[dict[str, str]], khi_tag: str = "@khi", nguoi_tag: str = "@nguoi",
+    khi_voice: str = "high-pitched lively voice",
 ) -> str:
     """The DIALOGUE section (SKILL v16.6 mục 6 format), written by code from `lines` so Veo
     cannot swap who says what:
@@ -1310,7 +1316,7 @@ def build_dialogue_block(
         _, speaker, label = _speaker_label(line["speaker"], khi_tag)
         listener_tag = nguoi_tag if line["speaker"] == khi_tag else khi_tag
         listener = _speaker_label(listener_tag, khi_tag)[1]
-        voice = " with a high-pitched lively voice" if line["speaker"] == khi_tag else ""
+        voice = f" with a {khi_voice}" if line["speaker"] == khi_tag else ""
         out.append(
             f'[{window}]: {speaker} speaks{voice}: {label}: "{line["text"]}" '
             f"while {listener[0].lower()}{listener[1:]} listens."
@@ -1425,29 +1431,45 @@ Chỉ trả về JSON (không markdown) dạng list:
         prompt, temperature=0.9,
         validate=lambda data: _validate_skill_ideas(data, ideas_count, (char1_tag, char2_tag)),
     )
+    from core import skill_store
+
     voices = {char1_tag: char1_voice, char2_tag: char2_voice}
+    khi_voice = skill_store.khi_voice_phrase(skill)  # e.g. v16.9.4: "medium-to-low pitch, ..."
+    outro = skill_store.youtube_outro(skill)  # line every YouTube description must end with
+    version = skill_store.skill_version(skill)
     for idea in ideas:
+        # Solo modes (độc thoại / làm thơ): @nguoi never speaks nor appears in a prompt, so
+        # only @khi is attached in Flow — otherwise Flow would add the man to every scene.
+        with_nguoi = any(
+            char2_tag in [line["speaker"] for line in scene["lines"]]
+            or char2_tag.lower() in str(scene.get("prompt") or "").lower()
+            for scene in idea["scenes"]
+        )
         idea["character_1"] = {"ingredient": char1_tag}
-        idea["character_2"] = {"ingredient": char2_tag}
+        if with_nguoi:
+            idea["character_2"] = {"ingredient": char2_tag}
+        else:
+            idea.pop("character_2", None)
         for scene in idea["scenes"]:
             lines = scene["lines"]
             speakers = [line["speaker"] for line in lines]
             other = char1_tag if speakers[0] == char2_tag else char2_tag
             scene["speakers"] = speakers
             scene["dialogue"] = " | ".join(f'{line["speaker"]}: "{line["text"]}"' for line in lines)
-            scene["first_frame"] = f"{speakers[0]} + {other}"
+            scene["first_frame"] = f"{speakers[0]} + {other}" if with_nguoi else speakers[0]
             # One voice ingredient would make both lines sound alike, so two-speaker scenes carry
             # no voice asset; the voices are described in the CHARACTER LOCK instead.
             scene["voice"] = voices[speakers[0]] if len(speakers) == 1 else ""
             scene["prompt"] = apply_dialogue_block(
-                _clean_scene_prompt(scene["prompt"]), build_dialogue_block(lines, char1_tag, char2_tag)
+                _clean_scene_prompt(scene["prompt"]),
+                build_dialogue_block(lines, char1_tag, char2_tag, khi_voice),
             )
             scene["duration"] = f"{SKILL_SCENE_SECONDS}s"
             scene.setdefault("type", "dialogue")
         idea["scenes"][-1]["type"] = "punchline"
         idea["duration_seconds"] = SKILL_SCENE_SECONDS * len(idea["scenes"])
         idea["total_duration_label"] = f"~{idea['duration_seconds']} giây ({len(idea['scenes'])} cảnh × 10s)"
-        idea["skill"] = "video-hai-two-shot-creator v16.6"
+        idea["skill"] = f"video-hai-two-shot-creator {version}".strip()
         try:
             idea["viral_score"] = max(0.0, min(10.0, float(idea.get("viral_score"))))
         except (TypeError, ValueError):
@@ -1462,9 +1484,11 @@ Chỉ trả về JSON (không markdown) dạng list:
             platform: {"title": idea["title"], "caption": caption, "hashtags": hashtags}
             for platform in ("tiktok", "facebook")
         }
+        youtube_caption = caption.replace(outro, "").strip() if outro else caption
         posts["youtube"] = {
             "title": youtube_title,
-            "caption": "\n\n".join(part for part in (caption, bait) if part),
+            # the skill's required closing line (v16.9.2+) stays last, after the comment bait
+            "caption": "\n\n".join(part for part in (youtube_caption, bait, outro) if part),
             "hashtags": hashtags if "#shorts" in hashtags.lower() else f"{hashtags} #Shorts".strip(),
         }
         idea["social_posts"] = _normalize_social_posts(
