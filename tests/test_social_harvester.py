@@ -86,6 +86,91 @@ class SocialHarvesterTests(unittest.TestCase):
         self.assertIn("lich:scan", buttons)
         self.assertIn("lich:show", buttons)
 
+        # ✖️ by source key (current buttons)
+        key = social_harvester.source_key("https://www.facebook.com/bokhi/reels/")
+        asyncio.run(idea_bank_bot.handle_callback(query(f"srcdel:{key}")))
+        self.assertNotIn("https://www.facebook.com/bokhi/reels/", social_harvester.custom_sources())
+
+    def test_sources_can_be_turned_off_including_defaults_but_not_all(self) -> None:
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from core.tele import idea_bank_bot
+
+        message = SimpleNamespace(chat_id=9, reply_text=AsyncMock())
+
+        def press(data: str) -> SimpleNamespace:
+            q = SimpleNamespace(data=f"kho:{data}", message=message, answer=AsyncMock(), edit_message_text=AsyncMock())
+            asyncio.run(idea_bank_bot.handle_callback(q))
+            return q
+
+        sources = social_harvester.load_sources()
+        default = sources[0]
+        press(f"srcon:{social_harvester.source_key(default)}")  # turn a default source off
+        self.assertNotIn(default, social_harvester.active_sources())
+        self.assertIn("⬜ 1.", idea_bank_bot.sources_text())
+        with patch("core.link_transcriber._yt_dlp") as ydl:
+            ydl.return_value.YoutubeDL.return_value.__enter__.return_value.extract_info.return_value = {"entries": []}
+            social_harvester.discover_video_links()
+            read = [c.args[0] for c in ydl.return_value.YoutubeDL.return_value.__enter__.return_value.extract_info.call_args_list]
+        self.assertNotIn(default, read)  # a scan skips turned-off sources
+        self.assertEqual(len(read), len(sources) - 1)
+        press(f"srcon:{social_harvester.source_key(default)}")  # back on
+        self.assertIn(default, social_harvester.active_sources())
+
+        for source in sources[1:]:
+            social_harvester.set_source_enabled(source, False)
+        refused = press(f"srcon:{social_harvester.source_key(default)}")  # the last one stays on
+        self.assertTrue(refused.answer.call_args.kwargs.get("show_alert"))
+        self.assertEqual(social_harvester.active_sources(), [default])
+
+    def test_scanned_videos_are_not_scanned_again(self) -> None:
+        def video(n: int) -> social_harvester.DiscoveredVideo:
+            return social_harvester.DiscoveredVideo(
+                platform="youtube", url=f"https://www.youtube.com/shorts/v{n}", video_id=f"v{n}",
+                title=f"Khỉ tấu hài {n}", source="ytsearch30:khỉ", relevance_score=50,
+            )
+
+        def ok(url: str, **_: object) -> TranscriptResult:
+            return TranscriptResult(video=VideoInfo("youtube", url, video_id=url[-2:], title="Khỉ"),
+                                    segments=[{"text": f"lời {url[-2:]}"}])
+
+        bad = TranscriptResult(video=VideoInfo("youtube", "u", title=""), segments=[], error="403")
+        situations = {"lời v1": "", "lời v2": "Khỉ chọc chú chuyện tiền điện"}  # v1: not funny
+        transcripts = {"https://www.youtube.com/shorts/v3": bad}
+        with patch.object(social_harvester, "discover_video_links", return_value=[video(1), video(2), video(3)]), \
+                patch("core.link_transcriber.transcribe_link",
+                      side_effect=lambda url, **kw: transcripts.get(url) or ok(url)), \
+                patch("core.link_transcriber.release_whisper_models"), \
+                patch("core.gemini.idea_generator.extract_situation_from_video",
+                      side_effect=lambda title, text: situations[text]):
+            added = social_harvester.harvest_ideas_from_social(limit=3)
+        self.assertEqual([e["text"] for e in added], ["Khỉ chọc chú chuyện tiền điện"])
+        seen = social_harvester.load_seen()
+        self.assertEqual(
+            {k: v["outcome"] for k, v in seen.items()},
+            {"youtube:v1": "no_comedy", "youtube:v2": "added", "youtube:v3": "error"},
+        )
+        skip = social_harvester.scanned_keys()
+        self.assertIn("youtube:v1", skip)  # rejected → never again
+        self.assertIn("https://www.youtube.com/shorts/v2", skip)
+        self.assertNotIn("youtube:v3", skip)  # one error → retried once more
+        social_harvester.mark_seen(video(3), "error")
+        self.assertIn("youtube:v3", social_harvester.scanned_keys())  # second error → skipped
+
+        # discovery drops what was already processed
+        fake_ydl = MagicMock()
+        fake_ydl.YoutubeDL.return_value.__enter__.return_value.extract_info.return_value = {"entries": [
+            {"id": f"v{n}", "url": f"https://www.youtube.com/shorts/v{n}", "title": f"Khỉ tấu hài {n}"}
+            for n in (1, 2, 3, 4)
+        ]}
+        with patch("core.link_transcriber._yt_dlp", return_value=fake_ydl):
+            found = social_harvester.discover_video_links(["ytsearch30:khỉ"])
+        self.assertEqual([v.video_id for v in found], ["v4"])
+        self.assertEqual(social_harvester.clear_seen(), 3)
+        self.assertEqual(social_harvester.scanned_keys(), set())
+
     def test_channel_names_resolve_to_youtube_tiktok_facebook_sources(self) -> None:
         def probe(url: str, platform: str, count: int = 3) -> int:
             return 0 if url.endswith("/shorts") and "UCnoShorts" in url else 3
@@ -132,6 +217,36 @@ class SocialHarvesterTests(unittest.TestCase):
             with self.assertRaises(ValueError) as caught:
                 social_harvester.resolve_source("fb trangkin")
             self.assertIn("đăng nhập", str(caught.exception))
+
+    def test_whole_pasted_facebook_links_resolve_to_the_page_reels(self) -> None:
+        share = "https://m.facebook.com/bokhi.official?mibextid=x"
+        cases = {
+            "https://www.facebook.com/bokhi?mibextid=ZbWKwL": "https://www.facebook.com/bokhi/reels/",
+            "facebook.com/bokhi": "https://www.facebook.com/bokhi/reels/",
+            "https://web.facebook.com/bokhi/": "https://www.facebook.com/bokhi/reels/",
+            "https://fb.com/bokhi": "https://www.facebook.com/bokhi/reels/",
+            "https://www.facebook.com/profile.php?id=100012345678&mibextid=abc":
+                "https://www.facebook.com/profile.php?id=100012345678&sk=reels_tab",
+            "https://www.facebook.com/people/Bo-Khi-Hai/100083123456789/":
+                "https://www.facebook.com/profile.php?id=100083123456789&sk=reels_tab",
+            "https://www.facebook.com/share/1AbCdEfGh/": "https://www.facebook.com/bokhi.official/reels/",
+        }
+        with patch.object(social_harvester, "_list_facebook_reels", return_value=["1"]), \
+                patch.object(social_harvester, "_resolve_facebook_share", return_value=share):
+            for pasted, expected in cases.items():
+                self.assertEqual(social_harvester.resolve_source(pasted)[0], expected, pasted)
+            self.assertEqual(
+                social_harvester.resolve_source("https://www.facebook.com/profile.php?id=100012345678")[1],
+                "📘 Facebook (ID 100012345678)",
+            )
+            for one_video in ("https://www.facebook.com/reel/123456789012", "https://www.facebook.com/share/r/1XyZ/"):
+                with self.assertRaises(ValueError) as caught:
+                    social_harvester.resolve_source(one_video)
+                self.assertIn("link 1 video", str(caught.exception))
+        with patch.object(social_harvester, "_resolve_facebook_share", return_value=None):
+            with self.assertRaises(ValueError) as caught:
+                social_harvester.resolve_source("https://www.facebook.com/share/1AbCdEfGh/")
+            self.assertIn("copy link", str(caught.exception))
 
     def test_discover_reads_a_facebook_page_reels_tab(self) -> None:
         with patch.object(social_harvester, "_list_facebook_reels", return_value=["111", "222"]):

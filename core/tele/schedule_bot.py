@@ -100,10 +100,12 @@ def config_text(config: dict[str, Any], now: datetime | None = None) -> str:
     from core import skill_store, social_harvester
 
     sources = social_harvester.load_sources()
-    custom = len(social_harvester.custom_sources())
+    active = social_harvester.active_sources()
+    scanned = len(social_harvester.load_seen())
     lines.append(
-        f"📡 Nguồn quét video hài khỉ: <b>{len(sources)}</b> ({custom} bạn thêm) — "
-        + ("🟢 bật" if social_harvester.is_enabled() else "⚪ tắt (SOCIAL_HARVEST_ENABLED)")
+        f"📡 Nguồn quét video hài khỉ: đang bật <b>{len(active)}/{len(sources)}</b>"
+        + (f" · đã quét {scanned} video (không quét lại)" if scanned else "")
+        + " — " + ("🟢 bật" if social_harvester.is_enabled() else "⚪ tắt (SOCIAL_HARVEST_ENABLED)")
     )
     skill_label = f"SKILL {skill_store.skill_version()}".strip() + (" (import /skill)" if skill_store.is_imported() else "")
     lines.append(

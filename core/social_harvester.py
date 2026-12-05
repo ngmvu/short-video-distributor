@@ -132,6 +132,115 @@ def load_sources() -> list[str]:
     return ordered
 
 
+# ---------------------------------------------------------------- which sources are on
+
+def _disabled_file() -> Path:
+    return STORAGE_DIR / "social_sources_disabled.json"
+
+
+def disabled_sources() -> set[str]:
+    saved = read_json(_disabled_file(), [])
+    return {str(s) for s in saved if isinstance(s, str)} if isinstance(saved, list) else set()
+
+
+def set_source_enabled(source: str, enabled: bool) -> None:
+    """Turn one source (yours, a default or an .env one) on / off for scanning."""
+    with _lock():
+        disabled = disabled_sources()
+        (disabled.discard if enabled else disabled.add)(source)
+        write_json_atomic(_disabled_file(), sorted(disabled))
+
+
+def active_sources() -> list[str]:
+    """The sources a scan actually reads (turned-off ones are skipped)."""
+    off = disabled_sources()
+    return [s for s in load_sources() if s not in off]
+
+
+def source_key(source: str) -> str:
+    """Short stable id of a source for Telegram buttons (callback data is limited to 64 bytes)."""
+    import hashlib
+
+    return hashlib.sha1(source.encode("utf-8")).hexdigest()[:10]
+
+
+def find_source(key: str) -> str | None:
+    return next((s for s in load_sources() if source_key(s) == key), None)
+
+
+# ---------------------------------------------------------------- videos already scanned
+
+MAX_ERROR_TRIES = 2  # a download / Gemini error is retried once on a later scan, then skipped
+MAX_SEEN = 5000
+OUTCOME_LABELS = {
+    "added": "đã rút ý vào kho",
+    "duplicate": "trùng ý đã có",
+    "no_comedy": "không có tình huống hài",
+    "empty": "không có lời thoại",
+    "error": "lỗi tải / tách lời",
+}
+
+
+def _seen_file() -> Path:
+    return STORAGE_DIR / "social_seen.json"
+
+
+def _video_key(platform: str, video_id: str, url: str) -> str:
+    return f"{platform}:{video_id}" if video_id else url.strip().rstrip("/")
+
+
+def load_seen() -> dict[str, dict[str, Any]]:
+    saved = read_json(_seen_file(), {})
+    return saved if isinstance(saved, dict) else {}
+
+
+def mark_seen(video: "DiscoveredVideo", outcome: str) -> None:
+    """Remember a processed video so later scans skip it (errors get MAX_ERROR_TRIES tries)."""
+    from datetime import datetime
+
+    key = _video_key(video.platform, video.video_id, video.url)
+    with _lock():
+        seen = load_seen()
+        tries = int((seen.get(key) or {}).get("tries") or 0) + 1
+        seen[key] = {
+            "url": video.url, "title": video.title[:120], "outcome": outcome, "tries": tries,
+            "at": datetime.now().isoformat(timespec="seconds"),
+        }
+        if len(seen) > MAX_SEEN:  # keep the newest records
+            seen = dict(sorted(seen.items(), key=lambda kv: str(kv[1].get("at") or ""))[-MAX_SEEN:])
+        write_json_atomic(_seen_file(), seen)
+
+
+def scanned_keys() -> set[str]:
+    """Keys + URLs of videos a scan must not process again."""
+    keys: set[str] = set()
+    for key, record in load_seen().items():
+        if not isinstance(record, dict):
+            continue
+        if record.get("outcome") == "error" and int(record.get("tries") or 0) < MAX_ERROR_TRIES:
+            continue
+        keys.add(key)
+        if record.get("url"):
+            keys.add(str(record["url"]).strip().rstrip("/"))
+    return keys
+
+
+def seen_stats() -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for record in load_seen().values():
+        if isinstance(record, dict):
+            outcome = str(record.get("outcome") or "")
+            counts[outcome] = counts.get(outcome, 0) + 1
+    return counts
+
+
+def clear_seen() -> int:
+    with _lock():
+        count = len(load_seen())
+        write_json_atomic(_seen_file(), {})
+    return count
+
+
 def add_source(source_url: str) -> tuple[str, bool]:
     """Persist a YouTube / TikTok / Facebook channel, page, or search source."""
     cleaned = (source_url or "").strip()
@@ -203,7 +312,7 @@ def describe_source(source: str) -> str:
     if match:
         return f"▶️ YouTube {match.group(1)}"
     if _detect_platform(source) == "facebook" and _is_facebook_page(source):
-        return f"📘 Facebook {_facebook_slug(source)}"
+        return f"📘 Facebook {_facebook_label(_facebook_slug(source))}"
     return source
 
 
@@ -221,6 +330,54 @@ _YT_CHANNEL_SEARCH = "https://www.youtube.com/results?search_query={query}&sp=Eg
 def _is_facebook_page(url: str) -> bool:
     """A page / profile (scan its reels), not one reel or video."""
     return "facebook.com" in (url or "").lower() and not _FB_SINGLE_RE.search(url)
+
+
+_FB_HOST_RE = re.compile(r"^(?:https?://)?(?:[\w-]+\.)?(?:facebook|fb)\.com(?=/|$)", re.IGNORECASE)
+_FB_VIDEO_SHARE_RE = re.compile(r"facebook\.com/share/(?:v|r|p)/", re.IGNORECASE)
+
+
+def _resolve_facebook_share(url: str) -> str | None:
+    """Where a facebook.com/share/<id>/ link lands (a page / profile), read with a headless
+    browser without logging in; the login wall still carries the target in ?next=."""
+    from urllib.parse import parse_qs, unquote, urlparse
+
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        return None
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                page = browser.new_page(locale="vi-VN")
+                page.goto(url, wait_until="domcontentloaded", timeout=60_000)
+                page.wait_for_timeout(3_000)
+                final = page.url
+            finally:
+                browser.close()
+    except Exception as exc:  # noqa: BLE001
+        LOGGER.info("Không mở được link chia sẻ Facebook %s: %s", url, exc)
+        return None
+    if "login" in urlparse(final).path:
+        target = parse_qs(urlparse(final).query).get("next", [""])[0]
+        final = unquote(target) or final
+    return None if "/share/" in final or "login" in urlparse(final).path else final
+
+
+def normalize_facebook_url(url: str) -> str:
+    """Any pasted Facebook link → https://www.facebook.com/… (no scheme, m./web./fb.com, tracking
+    params, people/<name>/<id>, share links of a page or profile)."""
+    text = url.strip()
+    if not _FB_HOST_RE.match(text):
+        return text
+    text = _FB_HOST_RE.sub("https://www.facebook.com", text, count=1)
+    if "/share/" in text and not _FB_VIDEO_SHARE_RE.search(text):
+        text = _resolve_facebook_share(text) or text
+        text = _FB_HOST_RE.sub("https://www.facebook.com", text, count=1)
+    match = re.search(r"facebook\.com/people/[^/?#]+/(\d+)", text)
+    if match:
+        return f"https://www.facebook.com/profile.php?id={match.group(1)}"
+    return text
 
 
 def _facebook_slug(url_or_name: str) -> str:
@@ -342,7 +499,24 @@ def _youtube_channel(name: str) -> tuple[str, str]:
     raise ValueError(f"Kênh YouTube “{name}” không có video nào đọc được.")
 
 
+def _facebook_label(slug: str) -> str:
+    match = re.match(r"profile\.php\?id=(\d+)", slug)
+    return f"(ID {match.group(1)})" if match else slug
+
+
 def _facebook_page(name: str) -> tuple[str, str]:
+    if _FB_HOST_RE.match(name.strip()):
+        name = normalize_facebook_url(name)
+        if "/share/" in name and not _FB_VIDEO_SHARE_RE.search(name):
+            raise ValueError(
+                "Không mở được link chia sẻ này khi chưa đăng nhập — mở link trên điện thoại / máy tính, "
+                "vào trang của người đó rồi copy link trên thanh địa chỉ (dạng facebook.com/ten-trang)."
+            )
+        if not _is_facebook_page(name):
+            raise ValueError(
+                "Đây là link 1 video / reel, không phải trang — dán link trang của người đó "
+                "(vd facebook.com/ten-trang), hoặc dán link video này vào 🧠 Kho ý tưởng (/y) để rút ý."
+            )
     slug = _facebook_slug(name)
     if not slug or " " in slug:
         raise ValueError(
@@ -351,10 +525,10 @@ def _facebook_page(name: str) -> tuple[str, str]:
     url = _facebook_reels_url(slug)
     if not _list_facebook_reels(url, 3):
         raise ValueError(
-            f"Facebook không cho xem reels của trang “{slug}” khi chưa đăng nhập. "
+            f"Facebook không cho xem reels của trang “{_facebook_label(slug)}” khi chưa đăng nhập. "
             "Thay vào đó, dán link từng reel vào /y để rút ý."
         )
-    return url, f"📘 Facebook {slug}"
+    return url, f"📘 Facebook {_facebook_label(slug)}"
 
 
 def resolve_source(text: str) -> tuple[str, str]:
@@ -363,11 +537,13 @@ def resolve_source(text: str) -> tuple[str, str]:
       yt Kỳ Tuổi Khỉ · yt @kytuoikhi   → that YouTube channel's Shorts
       tt @khihai                       → that TikTok channel
       fb bokhi                         → that Facebook page's Reels (if public)
-      https://…                        → as is (a Facebook page link → its Reels tab)
+      https://…                        → as is (a Facebook page / profile link, any form → its Reels)
       khỉ tấu hài                      → YouTube keyword search
     Blocking (checks the channel online) — call it from a thread.
     """
     cleaned = re.sub(r"\s+", " ", text or "").strip()
+    if _FB_HOST_RE.match(cleaned):  # facebook.com/…, m./web./fb.com, no scheme — the whole pasted link
+        return _facebook_page(cleaned)
     if cleaned.startswith("www."):
         cleaned = "https://" + cleaned
     match = _CHANNEL_RE.match(cleaned)
@@ -471,7 +647,8 @@ def discover_video_links(
     from core.link_transcriber import _base_options, _yt_dlp
 
     yt_dlp = _yt_dlp()
-    source_list = sources if sources is not None else load_sources()
+    source_list = sources if sources is not None else active_sources()
+    already_scanned = scanned_keys()
     seen_u = {u.strip().rstrip("/") for u in (seen_urls or set()) if u}
     seen_i = {i.strip() for i in (seen_ids or set()) if i}
     discovered: list[DiscoveredVideo] = []
@@ -521,6 +698,10 @@ def discover_video_links(
                 continue
             if video_id and video_id in seen_i:
                 continue
+            if norm_url in already_scanned or (
+                video_id and _video_key(_detect_platform(url, source), video_id, url) in already_scanned
+            ):
+                continue  # processed by an earlier scan (added, rejected or failed twice)
             duration = float(entry.get("duration") or 0)
             if duration > MAX_DURATION_SECONDS:
                 continue
@@ -613,17 +794,21 @@ def harvest_ideas_from_social(
             )
             if result.error:
                 LOGGER.warning("Bỏ qua video %s: %s", candidate.url, result.error)
+                mark_seen(candidate, "error")
                 continue
             transcript = " ".join(str(s.get("text", "")).strip() for s in result.segments).strip()
             title = result.video.title or candidate.title
             if not transcript and not title:
+                mark_seen(candidate, "empty")
                 continue
             try:
                 situation = extract_situation_from_video(title, transcript)
             except Exception as exc:  # noqa: BLE001
                 LOGGER.warning("Gemini chưa rút được tình huống từ %s: %s", candidate.url, exc)
+                mark_seen(candidate, "error")
                 continue
             if not situation:
+                mark_seen(candidate, "no_comedy")
                 continue
             entry, created = idea_bank.add(
                 situation,
@@ -639,6 +824,7 @@ def harvest_ideas_from_social(
                     "harvested": True,
                 },
             )
+            mark_seen(candidate, "added" if created else "duplicate")
             if created:
                 added_entries.append(entry)
                 LOGGER.info("Đã rút ý tưởng hài khỉ từ %s: %s", candidate.url, entry["text"][:100])

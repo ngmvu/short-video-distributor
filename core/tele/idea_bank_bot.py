@@ -102,22 +102,29 @@ def menu_markup() -> InlineKeyboardMarkup:
 def sources_text(note: str = "") -> str:
     from core import social_harvester
 
-    custom = social_harvester.custom_sources()
-    fixed = [s for s in social_harvester.load_sources() if s not in custom]
+    custom = set(social_harvester.custom_sources())
+    off = social_harvester.disabled_sources()
+    sources = social_harvester.load_sources()
+    on_count = sum(1 for s in sources if s not in off)
     lines = [
         "📡 <b>Nguồn quét video hài khỉ</b> — tới giờ 🗓 Lịch đăng (hoặc bấm 🐒 Quét & viết ngay), bot tìm "
-        "video mới ở các kênh / từ khóa dưới, tách voice rồi Gemini rút <i>tình huống</i> (không chép lời gốc) "
+        "video mới ở các nguồn <b>đang bật ✅</b>, tách voice rồi Gemini rút <i>tình huống</i> (không chép lời gốc) "
         "và viết kịch bản gửi bạn duyệt.",
         "",
-        "<b>Từ khóa / kênh bạn thêm</b>:" if custom else "<b>Từ khóa / kênh bạn thêm</b>: <i>chưa có</i>",
+        f"<b>Đang bật {on_count}/{len(sources)} nguồn</b> — bấm ✅/⬜ số thứ tự để bật/tắt, ✖️ để xóa nguồn bạn thêm:",
     ]
-    lines += [
-        f"{n}. <code>{html.escape(_short(social_harvester.describe_source(s), 90))}</code>"
-        for n, s in enumerate(custom, 1)
-    ]
-    if fixed:
-        lines.append("\n<b>Mặc định / .env</b> (không xóa ở đây):")
-        lines += [f"• {html.escape(_short(social_harvester.describe_source(s), 90))}" for s in fixed]
+    for n, source in enumerate(sources, 1):
+        mark = "⬜" if source in off else "✅"
+        origin = "" if source in custom else " <i>(mặc định)</i>"
+        lines.append(f"{mark} {n}. {html.escape(_short(social_harvester.describe_source(source), 80))}{origin}")
+    stats = social_harvester.seen_stats()
+    total = sum(stats.values())
+    if total:
+        detail = ", ".join(
+            f"{count} {social_harvester.OUTCOME_LABELS.get(outcome, outcome)}"
+            for outcome, count in sorted(stats.items(), key=lambda kv: -kv[1])
+        )
+        lines.append(f"\n🗂 Đã quét <b>{total}</b> video ({detail}) — lần sau <b>không quét lại</b>.")
     lines.append(
         "\n⌨️ Cú pháp:\n"
         "<code>/y nguon yt Kỳ Tuổi Khỉ</code> — kênh YouTube (gõ tên hoặc @id)\n"
@@ -134,23 +141,38 @@ def sources_markup() -> InlineKeyboardMarkup:
     from core import social_harvester
 
     p = CALLBACK_PREFIX
-    custom = social_harvester.custom_sources()
+    custom = set(social_harvester.custom_sources())
+    off = social_harvester.disabled_sources()
+    sources = social_harvester.load_sources()
     rows: list[list[InlineKeyboardButton]] = []
-    delete_buttons = [
-        InlineKeyboardButton(f"✖️ {n}", callback_data=f"{p}srcdel:{n - 1}") for n in range(1, len(custom) + 1)
+    toggles = [
+        InlineKeyboardButton(
+            f"{'⬜' if s in off else '✅'} {n}", callback_data=f"{p}srcon:{social_harvester.source_key(s)}"
+        )
+        for n, s in enumerate(sources, 1)
     ]
-    for start in range(0, len(delete_buttons), 6):
-        rows.append(delete_buttons[start:start + 6])
+    deletes = [
+        InlineKeyboardButton(f"✖️ {n}", callback_data=f"{p}srcdel:{social_harvester.source_key(s)}")
+        for n, s in enumerate(sources, 1)
+        if s in custom
+    ]
+    for group in (toggles, deletes):
+        for start in range(0, len(group), 5):
+            rows.append(group[start:start + 5])
     rows += [
         [
             InlineKeyboardButton("➕ Thêm từ khóa / kênh", callback_data=f"{p}srcadd"),
             InlineKeyboardButton("🐒 Quét & viết ngay", callback_data="lich:scan"),
         ],
+    ]
+    if social_harvester.load_seen():
+        rows.append([InlineKeyboardButton("♻️ Quét lại cả video đã quét", callback_data=f"{p}srcseen:ask")])
+    rows.append(
         [
             InlineKeyboardButton("🗓 Lịch đăng", callback_data="lich:show"),
             InlineKeyboardButton("✅ Xong", callback_data=f"{p}close"),
-        ],
-    ]
+        ]
+    )
     return InlineKeyboardMarkup(rows)
 
 
@@ -191,7 +213,7 @@ def add_sources(text: str) -> str:
 
 
 async def add_sources_and_show(message: Any, text: str) -> None:
-    if re.search(r"(^|[\n,])\s*(yt|youtube|tt|tiktok|fb|facebook)\b|https?://", text, re.IGNORECASE):
+    if re.search(r"(^|[\n,])\s*(yt|youtube|tt|tiktok|fb|facebook)\b|https?://|(facebook|fb)\.com/", text, re.IGNORECASE):
         await message.reply_text("⏳ Đang kiểm tra kênh có đọc được video không…")
     note = await asyncio.to_thread(add_sources, text)
     await send_sources(message, note)
@@ -423,10 +445,57 @@ async def handle_callback(query: Any) -> None:
         from core import social_harvester
 
         custom = social_harvester.custom_sources()
-        index = int(arg) if arg.isdigit() else -1
-        removed = 0 <= index < len(custom) and social_harvester.remove_source(custom[index])
+        if arg.isdigit():  # buttons of older menus carried the position
+            index = int(arg)
+            source = custom[index] if 0 <= index < len(custom) else None
+        else:
+            source = social_harvester.find_source(arg)
+        removed = bool(source) and source in custom and social_harvester.remove_source(source)
+        if removed:
+            social_harvester.set_source_enabled(source, True)  # forget its on/off state too
         await query.answer("Đã xóa nguồn" if removed else "Nguồn này không còn")
         await _refresh_sources(query)
+        return
+    if action == "srcon":
+        from core import social_harvester
+
+        source = social_harvester.find_source(arg)
+        if source is None:
+            await query.answer("Nguồn này không còn")
+            await _refresh_sources(query)
+            return
+        turn_on = source in social_harvester.disabled_sources()
+        if not turn_on and len(social_harvester.active_sources()) <= 1:
+            await query.answer("Phải bật ít nhất 1 nguồn để quét.", show_alert=True)
+            return
+        social_harvester.set_source_enabled(source, turn_on)
+        await query.answer(("✅ Bật: " if turn_on else "⬜ Tắt: ") + social_harvester.describe_source(source)[:150])
+        await _refresh_sources(query)
+        return
+    if action == "srcseen":
+        from core import social_harvester
+
+        if arg == "ask":
+            await query.answer()
+            await query.message.reply_text(
+                f"♻️ Xóa lịch sử {len(social_harvester.load_seen())} video đã quét? Lần quét sau bot sẽ xét lại "
+                "cả những video từng bị loại (không hài / lỗi). Ý đã có trong 🧠 kho vẫn không bị lấy trùng.",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("✅ Xóa lịch sử", callback_data=f"{CALLBACK_PREFIX}srcseen:yes"),
+                    InlineKeyboardButton("⬅️ Thôi", callback_data=f"{CALLBACK_PREFIX}srcseen:no"),
+                ]]),
+            )
+            return
+        if arg == "yes":
+            count = social_harvester.clear_seen()
+            await query.answer(f"Đã xóa lịch sử {count} video")
+            await query.edit_message_text(f"♻️ Đã xóa lịch sử {count} video đã quét.")
+            return
+        await query.answer("Giữ nguyên")
+        try:
+            await query.edit_message_reply_markup(reply_markup=None)
+        except BadRequest:
+            pass
         return
     if action == "trend":
         await query.answer("📈 Đang lấy trend…")
