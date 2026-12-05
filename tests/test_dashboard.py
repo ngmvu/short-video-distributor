@@ -618,6 +618,8 @@ class DashboardTests(unittest.TestCase):
         csrf_token = self.csrf_token()
 
         with (
+            # the dummy upload has no real frames: treat it as already logo-free
+            patch("core.watermark.ensure_logo_free", side_effect=lambda path, **_: path),
             patch.object(
                 uploader_mod,
                 "_tiktok_upload",
@@ -703,6 +705,7 @@ class DashboardTests(unittest.TestCase):
 
         csrf_token = self.csrf_token()
         with (
+            patch("core.watermark.ensure_logo_free", side_effect=lambda path, **_: path),
             patch.object(
                 uploader_mod,
                 "_tiktok_upload",

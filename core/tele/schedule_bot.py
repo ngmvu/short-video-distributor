@@ -81,8 +81,9 @@ def config_text(config: dict[str, Any], now: datetime | None = None) -> str:
         f"💡 Số ý tưởng mỗi khung: <b>{config.get('ideas_per_slot')}</b> (bạn chọn 1 để duyệt)",
         f"🏷 Chủ đề: <b>{html.escape(config.get('topic') or 'lấy từ 🧠 Kho ý tưởng (/y)')}</b>"
         + ("" if config.get("topic") else f" — còn <b>{idea_bank.stats()['total']}</b> ý chưa dùng"),
-        f"🧽 Logo ✦ trước khi đăng: <b>{ps.LOGO_MODE_LABELS[ps.logo_mode(config)]}</b>"
-        + (" (che bằng nhãn dán khỉ & chú)" if ps.logo_mode(config) == "sticker" else ""),
+        f"🧽 Logo ✦ trước khi đăng (bắt buộc): <b>{ps.LOGO_MODE_LABELS[ps.logo_mode(config)]}</b>"
+        + (" (che bằng nhãn dán khỉ & chú)" if ps.logo_mode(config) == "sticker" else "")
+        + " — không được thì cách kia; vẫn không được thì không đăng",
         _platform_line(config, "youtube"),
         _platform_line(config, "facebook"),
         f"🤖 Không duyệt sau <b>{_auto_label(config.get('auto_approve_minutes'))}</b> → "
@@ -283,7 +284,7 @@ async def handle_callback(query: Any) -> None:
         await _refresh(query)
         return
     if action == "logo":
-        modes = ps.LOGO_MODES  # Xóa → Nhãn dán → Giữ nguyên → Xóa …
+        modes = ps.LOGO_MODES  # Xóa → Nhãn dán → Xóa … (no "keep the logo" option)
         mode = modes[(modes.index(ps.logo_mode(config)) + 1) % len(modes)]
         ps.update_config(logo_mode=mode, remove_logo=mode != "none")
         await query.answer()

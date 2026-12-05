@@ -41,7 +41,7 @@ DEFAULTS: dict[str, Any] = {
     "ideas_per_slot": 2,
     "topic": "",
     "remove_logo": True,  # legacy on/off; logo_mode wins when present
-    "logo_mode": "",  # "remove" (xóa ✦) | "sticker" (che bằng nhãn dán) | "none" (giữ nguyên)
+    "logo_mode": "",  # "remove" (xóa ✦) | "sticker" (che bằng nhãn dán) — hiding the logo is mandatory
     "append_outro": True,  # legacy single switch; youtube_outro / facebook_outro win when present
     "youtube_enabled": True,  # YouTube Shorts via the API, scheduled for the slot
     "facebook_enabled": True,  # Facebook Reels via Playwright
@@ -51,7 +51,7 @@ DEFAULTS: dict[str, Any] = {
     "generated": {},
     "batches": {},
 }
-LOGO_MODES = ("remove", "sticker", "none")
+LOGO_MODES = ("remove", "sticker")
 LOGO_MODE_LABELS = {"remove": "Xóa", "sticker": "Nhãn dán", "none": "Giữ nguyên"}
 PLATFORMS = ("youtube", "facebook")
 PLATFORM_LABELS = {"youtube": "YouTube", "facebook": "Facebook Reels"}
@@ -78,11 +78,9 @@ def platforms_label(schedule_or_config: dict[str, Any]) -> str:
 
 
 def logo_mode(settings: dict[str, Any]) -> str:
-    """logo_mode of a config / schedule block, falling back to the old remove_logo flag."""
+    """How the logo is hidden (mandatory). The old "none" / remove_logo=False now mean "remove"."""
     mode = str(settings.get("logo_mode") or "").strip()
-    if mode in LOGO_MODES:
-        return mode
-    return "remove" if settings.get("remove_logo", True) else "none"
+    return mode if mode in LOGO_MODES else "remove"
 _SLOT_RE = re.compile(r"^\s*([01]?\d|2[0-3])\s*(?:[:hH.]\s*([0-5]\d)?)?\s*$")
 
 
@@ -246,7 +244,7 @@ def schedule_for(publish_at: datetime, config: dict[str, Any] | None = None) -> 
     return {
         "publish_at": publish_at.astimezone().isoformat(timespec="seconds"),
         "platforms": platforms,
-        "remove_logo": logo_mode(config) != "none",
+        "remove_logo": True,
         "logo_mode": logo_mode(config),
         "outro": outro,
         "append_outro": any(outro.values()),  # read by older code / reports
@@ -279,20 +277,12 @@ def youtube_publish_at(schedule: dict[str, Any], now: datetime | None = None) ->
 
 
 def prepare_video(video_path: Path, schedule: dict[str, Any]) -> Path:
-    """Remove the Gemini sparkle — or cover it with the sticker — as the schedule asks;
-    fall back to the original if the logo isn't there."""
-    mode = logo_mode(schedule)
-    if mode == "none":
-        return video_path
-    from core.watermark import WatermarkError, cover_logo_with_sticker, remove_gemini_watermark
+    """The video without the Gemini sparkle — erased or covered with the sticker, as the schedule
+    prefers (the other way, then a forced sticker, as fallbacks). Raises LogoNotRemovedError when
+    nothing worked: the slot is then reported as failed instead of posting the logo."""
+    from core.watermark import ensure_logo_free
 
-    try:
-        if mode == "sticker":
-            return cover_logo_with_sticker(video_path).output
-        return remove_gemini_watermark(video_path).output
-    except WatermarkError as exc:
-        LOGGER.warning("Không %s logo ✦ (%s); đăng bản gốc.", "che" if mode == "sticker" else "xóa", exc)
-        return video_path
+    return ensure_logo_free(video_path, prefer=logo_mode(schedule))
 
 
 def wants_outro(schedule: dict[str, Any], platform: str) -> bool:

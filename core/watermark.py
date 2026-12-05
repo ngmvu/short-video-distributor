@@ -404,3 +404,43 @@ def cover_logo_with_sticker(
     finally:
         tmp.unlink(missing_ok=True)
     return StickerResult(dst, x, y, w, h, logo.x, logo.y, logo.score, info.width, info.height)
+
+
+# ---------------------------------------------------------------- mandatory before publishing
+
+class LogoNotRemovedError(WatermarkError):
+    """Neither removing nor covering the sparkle worked — the video must not be published."""
+
+
+def is_logo_free(path: str | Path) -> bool:
+    """A file this module produced (…-nologo / …-sticker, also with an outro appended after)."""
+    stem = Path(path).stem
+    return NOLOGO_SUFFIX in stem or STICKER_SUFFIX in stem
+
+
+def ensure_logo_free(src: str | Path, prefer: str = "remove") -> Path:
+    """The video to publish, guaranteed without a visible Gemini sparkle ✦.
+
+    Already-clean files are returned as is. Otherwise: the preferred way ("remove" = erase,
+    "sticker" = cover), then the other one, and when the sparkle can't even be located, the
+    sticker is put on its usual spot anyway (covering a corner is better than posting the logo).
+    Raises LogoNotRemovedError when nothing worked.
+    """
+    src = Path(src)
+    if is_logo_free(src):
+        return src
+    steps = [("sticker", False), ("remove", False)] if prefer == "sticker" else [("remove", False), ("sticker", False)]
+    steps.append(("sticker", True))
+    errors: list[str] = []
+    for mode, force in steps:
+        try:
+            if mode == "remove":
+                return remove_gemini_watermark(src).output
+            return cover_logo_with_sticker(src, force=force).output
+        except WatermarkError as exc:
+            label = "xóa" if mode == "remove" else ("che (ép vị trí mặc định)" if force else "che")
+            errors.append(f"{label}: {exc}")
+            LOGGER.warning("Logo ✦ %s thất bại cho %s: %s", label, src.name, exc)
+    raise LogoNotRemovedError(
+        "Không xóa / che được logo ✦ nên CHƯA ĐĂNG (" + "; ".join(errors)[:600] + ")."
+    )

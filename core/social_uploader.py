@@ -403,6 +403,25 @@ def publish_to_social(
     if path.stat().st_size == 0:
         raise ValueError(f"Video file is empty: {path}")
 
+    # Mandatory: nothing is published with the Gemini sparkle ✦ visible.
+    from core.watermark import LogoNotRemovedError, ensure_logo_free
+
+    try:
+        path = ensure_logo_free(path)
+    except LogoNotRemovedError as exc:
+        import logging
+
+        logging.getLogger("short_video_distributor.uploader").error("%s Video: %s", exc, path.name)
+        wanted = [
+            name for name in ("youtube", "tiktok", "facebook")
+            if not platform_configs or (platform_configs.get(name) or {}).get("enabled", True)
+        ]
+        return {
+            name: {"success": False, "error": str(exc)} if name in wanted
+            else {"success": False, "skipped": True, "message": "Bỏ qua (không chọn đăng)"}
+            for name in ("youtube", "tiktok", "facebook")
+        }
+
     default_tags = parse_hashtags(tags or [])
     if not platform_configs:
         tagged_description = _append_tags(description, default_tags)
