@@ -180,8 +180,9 @@ def main() -> int:
     from core.server_control import deploy_relaunch_command, list_processes, request_restart
 
     relaunch = deploy_relaunch_command(list_processes())
-    request_restart(get_setting("TELEGRAM_CHAT_ID") or "", relaunch=relaunch, note=note)
-    log(f"🔄 Đang restart: {' '.join(relaunch[1:])} (bot sẽ nhắn Telegram khi chạy lại xong)")
+    log(f"🔄 Đang restart: {' '.join(relaunch[1:])}…")
+    request_restart(get_setting("TELEGRAM_CHAT_ID") or "", relaunch=relaunch, note=note, inline=True)
+    log("✅ Đã gửi lệnh khởi động lại server (bot sẽ nhắn Telegram khi chạy lại xong).")
     return 0
 
 
