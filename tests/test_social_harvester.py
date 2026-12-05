@@ -81,11 +81,10 @@ class SocialHarvesterTests(unittest.TestCase):
         asyncio.run(idea_bank_bot.handle_callback(query("srcdel:0")))
         self.assertNotIn("ytsearch30:khỉ sợ vợ", social_harvester.custom_sources())
 
-        # /y quet 2 starts a harvest of 2 (capped at MAX_HARVEST)
-        with patch.object(idea_bank_bot, "start_social_harvest", AsyncMock()) as start:
-            asyncio.run(idea_bank_bot.handle_command(message, ["quet", "2"]))
-            asyncio.run(idea_bank_bot.handle_callback(query("social:1")))
-        self.assertEqual([c.args[1] for c in start.await_args_list], [2, 1])
+        # the sources panel hands "scan now" and "back" to 🗓 Lịch đăng
+        buttons = [b.callback_data for row in idea_bank_bot.sources_markup().inline_keyboard for b in row]
+        self.assertIn("lich:scan", buttons)
+        self.assertIn("lich:show", buttons)
 
     def test_channel_names_resolve_to_youtube_tiktok_facebook_sources(self) -> None:
         def probe(url: str, platform: str, count: int = 3) -> int:
@@ -142,40 +141,6 @@ class SocialHarvesterTests(unittest.TestCase):
         )
         self.assertEqual({v.platform for v in found}, {"facebook"})
 
-    def test_daily_auto_scan_runs_once_after_the_set_time_and_reports(self) -> None:
-        import asyncio
-        from types import SimpleNamespace
-        from unittest.mock import AsyncMock
-
-        from core.tele import idea_bank_bot
-
-        self.assertTrue(social_harvester.load_auto()["enabled"])  # on by default, 02:00, 3 ideas
-        message = SimpleNamespace(chat_id=9, reply_text=AsyncMock())
-        asyncio.run(idea_bank_bot.handle_command(message, ["tudong", "on", "06:30", "5"]))
-        self.assertEqual(
-            {k: social_harvester.load_auto()[k] for k in ("enabled", "time", "count")},
-            {"enabled": True, "time": "06:30", "count": 5},
-        )
-
-        bot = SimpleNamespace(send_message=AsyncMock())
-        harvested = [{"text": "Chú bắt khỉ rửa bát", "meta": {"title": "Khỉ rửa bát", "platform": "youtube"}}]
-
-        async def run(now: datetime) -> bool:
-            started = await idea_bank_bot.auto_harvest_tick(bot, now)
-            await asyncio.gather(*list(idea_bank_bot._background_tasks))
-            return started
-
-        with patch.object(social_harvester, "harvest_ideas_from_social", return_value=harvested) as harvest, \
-                patch.object(idea_bank_bot, "get_setting", return_value="123"):
-            self.assertFalse(asyncio.run(run(datetime(2026, 12, 5, 6, 0))))   # before 06:30
-            self.assertTrue(asyncio.run(run(datetime(2026, 12, 5, 6, 31))))
-            self.assertFalse(asyncio.run(run(datetime(2026, 12, 5, 9, 0))))   # once a day
-            asyncio.run(idea_bank_bot.handle_command(message, ["tudong", "off"]))
-            self.assertFalse(asyncio.run(run(datetime(2026, 12, 6, 7, 0))))   # turned off
-        harvest.assert_called_once_with(5)
-        self.assertIn("Chú bắt khỉ rửa bát", bot.send_message.await_args.kwargs["text"])
-        self.assertEqual(bot.send_message.await_args.kwargs["chat_id"], "123")
-
     def test_discover_ranks_monkey_comedy_and_filters_seen_long_sensitive(self) -> None:
         fake_ydl = MagicMock()
         fake_ydl.__enter__.return_value = fake_ydl
@@ -227,10 +192,23 @@ class SocialHarvesterTests(unittest.TestCase):
         self.assertEqual(added[0]["source"], "link")
         self.assertEqual(added[0]["meta"]["platform"], "youtube")
 
-        # choose_topic picks the harvested social idea (not Google Trends)
-        topic = idea_bank.choose_topic(datetime(2026, 12, 5, 19, 0))
-        self.assertEqual(topic["source"], "link")
-        self.assertIn("khỉ đọc thơ bóc mẽ", topic["topic"])
+    def test_slot_topic_order_typed_idea_then_fresh_scan_then_leftovers(self) -> None:
+        when = datetime(2026, 12, 5, 19, 0)
+        old, _ = idea_bank.add("tình huống quét hôm qua", "link", {"url": "https://y.com/1"})
+        mine, _ = idea_bank.add("Ý chú tự gõ", "user")
+        fresh, _ = idea_bank.add("Chú khoe không sợ vợ, khỉ bóc mẽ", "link",
+                                 {"url": "https://y.com/2", "platform": "youtube", "uploader": "Kỳ Tuổi Khỉ"})
+        with patch.object(idea_bank, "refill_from_social", return_value=[fresh]) as scan:
+            self.assertEqual(idea_bank.choose_topic(when)["entry_id"], mine["id"])  # your typed idea first
+            scan.assert_not_called()
+            topic = idea_bank.choose_topic(when, force_scan=True)  # 🐒 Quét & viết ngay
+        self.assertEqual(topic["entry_id"], fresh["id"])
+        self.assertEqual(topic["label"], "🐒 Vừa quét (youtube · Kỳ Tuổi Khỉ)")
+        idea_bank.mark_used(mine["id"], "x")
+        with patch.object(idea_bank, "refill_from_social", return_value=[fresh]):
+            self.assertEqual(idea_bank.choose_topic(when)["entry_id"], fresh["id"])  # no typed idea → scan
+        with patch.object(idea_bank, "refill_from_social", return_value=[]):
+            self.assertEqual(idea_bank.choose_topic(when)["entry_id"], old["id"])  # nothing new → leftover
 
 
 if __name__ == "__main__":

@@ -192,7 +192,7 @@ TELEGRAM_BOT_COMMANDS = [
     BotCommand("flow", "Xem / đổi cấu hình Google Flow"),
     BotCommand("thoai", "Bóc lời thoại từ link video TikTok"),
     BotCommand("lich", "Lịch tự đăng YouTube: giờ đăng, Gemini viết ý tưởng theo skill"),
-    BotCommand("y", "Kho ý tưởng: /y <ý/link> · /y nguon <link kênh> · /y quet 3"),
+    BotCommand("y", "Kho ý tưởng: /y <ý/link> · /y nguon <yt tên kênh | tt @id | fb trang>"),
     BotCommand("agent", "Flow Agent: dán lời thoại → 1 prompt tạo N đoạn, tải & ghép"),
     BotCommand("skill", "Skill viết kịch bản: xem phiên bản, import SKILL.md mới"),
     BotCommand("import", "Import video từ Telegram → xóa logo / đăng MXH"),
@@ -1266,7 +1266,7 @@ async def _send_choice_menu(message: Any) -> None:
 
 # Persistent bottom keyboard (like other bots). Button text -> menu action.
 MENU_BUTTONS: tuple[tuple[tuple[str, str], ...], ...] = (
-    (("✍️ Ý tưởng mới", "prompt_theme"), ("💡 Gợi ý chủ đề", "suggest_topics"), ("🐒 Quét hài khỉ", "social_sources")),
+    (("✍️ Ý tưởng mới", "prompt_theme"), ("💡 Gợi ý chủ đề", "suggest_topics")),
     (("🎬 Dán kịch bản", "paste_script"), ("⚡ Prompt Flow", "direct_prompt"), ("🤖 Agent", "agent_prompt")),
     (("📋 Hàng đợi", "view_queue"), ("🗓 Lịch đăng", "publish_schedule"), ("🧠 Kho ý tưởng", "idea_bank")),
     (("⚙️ Cấu hình", "flow_settings"), ("👤 Tài khoản Flow", "flow_accounts"), ("🖥 Server", "server_control")),
@@ -1288,7 +1288,7 @@ def main_menu_keyboard() -> ReplyKeyboardMarkup:
 
 
 # Bump when MENU_BUTTONS changes so the new bottom keyboard is pushed once automatically.
-MENU_KEYBOARD_VERSION = "13"
+MENU_KEYBOARD_VERSION = "14"
 MENU_VERSION_FILE = STORAGE_DIR / "telegram_menu_version.txt"
 
 
@@ -1395,9 +1395,6 @@ async def _run_menu_action(message: Any, action: str) -> None:
         return
     if action == "idea_bank":
         await idea_bank_bot.send_menu(message)
-        return
-    if action == "social_sources":
-        await idea_bank_bot.send_sources(message)
         return
     if action == "import_video":
         await import_bot.start_mode(message)

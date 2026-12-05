@@ -88,12 +88,21 @@ def config_text(config: dict[str, Any], now: datetime | None = None) -> str:
             f"\n➡️ Lần tới: viết ý tưởng lúc <b>{generate_at:%H:%M %d/%m}</b> cho bài đăng "
             f"<b>{ps.describe_time(publish_at.isoformat())}</b>."
         )
-    from core import skill_store
+    from core import skill_store, social_harvester
 
+    sources = social_harvester.load_sources()
+    custom = len(social_harvester.custom_sources())
+    lines.append(
+        f"📡 Nguồn quét video hài khỉ: <b>{len(sources)}</b> ({custom} bạn thêm) — "
+        + ("🟢 bật" if social_harvester.is_enabled() else "⚪ tắt (SOCIAL_HARVEST_ENABLED)")
+    )
     skill_label = f"SKILL {skill_store.skill_version()}".strip() + (" (import /skill)" if skill_store.is_imported() else "")
     lines.append(
-        f"\nQuy trình: tới giờ → lấy ý từ 🧠 kho (hết kho → trend → chủ đề theo thứ) → Gemini viết theo {skill_label} → bạn bấm 🗓 Duyệt → Flow tạo video → "
-        "xóa logo → ghép outro → tải lên YouTube, hẹn công khai đúng giờ. Duyệt trễ sau giờ đăng thì đăng ngay khi xong."
+        "\nQuy trình: tới giờ → ý bạn tự gõ vào 🧠 kho (nếu có), không thì 🐒 quét video hài khỉ mới từ 📡 nguồn "
+        f"→ tách voice → Gemini rút tình huống & viết theo {skill_label} → gửi Tele, bạn bấm 🗓 Duyệt "
+        "(hoặc tự duyệt) → Flow tạo video → xóa logo → ghép outro → đăng YouTube đúng giờ. "
+        "Duyệt trễ sau giờ đăng thì đăng ngay khi xong.\n"
+        "🐒 <b>Quét & viết ngay</b>: quét luôn bây giờ, gửi kịch bản để duyệt cho khung giờ tới."
     )
     return "\n".join(lines)
 
@@ -125,7 +134,11 @@ def config_markup(config: dict[str, Any]) -> InlineKeyboardMarkup:
             InlineKeyboardButton("🏷 Chủ đề", callback_data=f"{p}topic"),
         ],
         [
-            InlineKeyboardButton("✨ Viết ý tưởng ngay cho khung tới", callback_data=f"{p}now"),
+            InlineKeyboardButton("🐒 Quét & viết ngay", callback_data=f"{p}scan"),
+            InlineKeyboardButton("✨ Viết ngay (từ kho)", callback_data=f"{p}now"),
+        ],
+        [
+            InlineKeyboardButton("📡 Nguồn quét", callback_data="kho:src"),
             InlineKeyboardButton("🧠 Kho ý tưởng", callback_data="kho:list"),
         ],
         [InlineKeyboardButton("✅ Xong", callback_data=f"{p}close")],
@@ -268,6 +281,25 @@ async def handle_callback(query: Any) -> None:
         ps.mark_generated(publish_at)
         _spawn(generate_for_slot(query.get_bot(), publish_at))
         return
+    if action == "scan":
+        upcoming = ps.upcoming_posts(config)
+        if not upcoming:
+            await query.answer("Thêm ít nhất 1 giờ đăng trước đã (kịch bản duyệt xong sẽ đăng vào giờ đó).", show_alert=True)
+            return
+        publish_at = upcoming[0][0]
+        when = ps.describe_time(publish_at.isoformat())
+        await query.answer("🐒 Đang quét video hài khỉ…")
+        await query.message.reply_text(
+            f"🐒 Đang quét video hài khỉ mới từ 📡 nguồn → tách voice → Gemini viết kịch bản cho bài {when}… "
+            "(khoảng 2–5 phút, xong sẽ gửi lên đây để duyệt)"
+        )
+        ps.mark_generated(publish_at)
+        _spawn(generate_for_slot(query.get_bot(), publish_at, force_scan=True))
+        return
+    if action == "show":
+        await query.answer()
+        await send_menu(query.message)
+        return
     if action in {"alt", "retry"}:
         await query.answer("✨ Đang viết thêm ý tưởng…")
         _spawn(generate_for_slot(query.get_bot(), _from_key(arg), count=1 if action == "alt" else None))
@@ -335,8 +367,11 @@ def draft_markup(draft_id: str, publish_at: datetime) -> InlineKeyboardMarkup:
     )
 
 
-async def generate_for_slot(bot: Any, publish_at: datetime, count: int | None = None) -> int:
-    """Gemini (active SKILL) → drafts carrying the slot → Telegram approval messages."""
+async def generate_for_slot(
+    bot: Any, publish_at: datetime, count: int | None = None, force_scan: bool = False
+) -> int:
+    """Topic (your typed idea, else a fresh 🐒 scan of the 📡 sources) → Gemini (active SKILL) →
+    drafts carrying the slot → Telegram approval messages. `force_scan`: always scan first."""
     from core.config import get_setting
     from core.gemini.idea_generator import generate_skill_ideas
     from core.tele.approval_bot import _format_idea
@@ -350,9 +385,11 @@ async def generate_for_slot(bot: Any, publish_at: datetime, count: int | None = 
     count = count or int(config.get("ideas_per_slot") or 1)
     when = ps.describe_time(publish_at.isoformat())
     try:
-        topic = ps.batch_topic(publish_at) or await asyncio.to_thread(
-            idea_bank.choose_topic, publish_at, config.get("topic") or ""
-        )
+        topic = None if force_scan else ps.batch_topic(publish_at)
+        if topic is None:
+            topic = await asyncio.to_thread(
+                idea_bank.choose_topic, publish_at, config.get("topic") or "", force_scan
+            )
         ideas: list[dict[str, Any]] = []
         last_error: Exception | None = None
         for attempt in range(1, GENERATE_ATTEMPTS + 1):

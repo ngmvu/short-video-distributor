@@ -4,8 +4,7 @@
   /y <ý tưởng>          add an idea (a punchline, a situation, anything you heard)
   /y <link TikTok/YT>   transcribe the video, Gemini keeps only the situation, add it
   /y                    show the bank; "➕ Thêm ý" keeps the chat in add mode until ✅ Xong
-  /y nguon [url]        list / add the channels the 🐒 harvester scans (YT/TikTok/FB)
-  /y quet [n]           scan the sources now: transcribe n monkey-comedy videos → n ideas
+  /y nguon [kênh]       list / add the 📡 sources 🗓 Lịch đăng scans (yt <tên> · tt @id · fb <trang> · từ khóa)
 
 Callback data: "kho:<action>[:<arg>]"
 """
@@ -16,7 +15,6 @@ import html
 import logging
 import os
 import re
-from datetime import datetime
 from typing import Any
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
@@ -24,7 +22,6 @@ from telegram.constants import ParseMode
 from telegram.error import BadRequest
 
 from core import idea_bank as bank
-from core.config import get_setting
 
 LOGGER = logging.getLogger("short_video_distributor.idea_bank_bot")
 COMMANDS = ["y", "kho", "kho_y_tuong"]
@@ -58,8 +55,8 @@ def menu_text(note: str = "") -> str:
     lines = [
         f"🧠 <b>Kho ý tưởng</b> — <b>{counts['total']}</b> ý chưa dùng "
         f"(✍️ {counts['user']} · 🔗 {counts['link']} · 📈 {counts['trend']})",
-        "Tới giờ, 🗓 Lịch đăng lấy ý đầu danh sách. Hết kho thì tự quét video hài khỉ "
-        "(YouTube/TikTok/Facebook: Kỳ Tuổi Khỉ, Bố Khỉ…) rồi tách voice rút tình huống.",
+        "Tới giờ, 🗓 Lịch đăng dùng ý ✍️ bạn tự gõ trước; không có thì quét video hài khỉ mới "
+        "từ 📡 nguồn (YouTube/TikTok/Facebook) rồi tách voice rút tình huống.",
     ]
     if pending:
         lines.append("")
@@ -102,28 +99,15 @@ def menu_markup() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 
-def _auto_line(config: dict[str, Any]) -> str:
-    from core import social_harvester
-
-    if not config["enabled"]:
-        return "⏰ Tự quét hằng ngày: <b>TẮT</b>"
-    last = config.get("last_run") or "chưa chạy"
-    return (
-        f"⏰ Tự quét hằng ngày: <b>BẬT</b> lúc <b>{config['time']}</b>, <b>{config['count']}</b> ý "
-        f"(bỏ qua nếu kho còn ≥ {social_harvester.MAX_STOCK} ý từ video) · lần gần nhất: {last}"
-    )
-
-
 def sources_text(note: str = "") -> str:
     from core import social_harvester
 
     custom = social_harvester.custom_sources()
     fixed = [s for s in social_harvester.load_sources() if s not in custom]
     lines = [
-        "🐒 <b>Quét video hài khỉ</b> — không cần link: bot tự tìm video theo từ khóa / kênh dưới, "
-        "tách voice (Whisper) rồi Gemini rút <i>tình huống</i> vào 🧠 Kho ý tưởng (không chép lời gốc).",
-        "",
-        _auto_line(social_harvester.load_auto()),
+        "📡 <b>Nguồn quét video hài khỉ</b> — tới giờ 🗓 Lịch đăng (hoặc bấm 🐒 Quét & viết ngay), bot tìm "
+        "video mới ở các kênh / từ khóa dưới, tách voice rồi Gemini rút <i>tình huống</i> (không chép lời gốc) "
+        "và viết kịch bản gửi bạn duyệt.",
         "",
         "<b>Từ khóa / kênh bạn thêm</b>:" if custom else "<b>Từ khóa / kênh bạn thêm</b>: <i>chưa có</i>",
     ]
@@ -139,9 +123,7 @@ def sources_text(note: str = "") -> str:
         "<code>/y nguon yt Kỳ Tuổi Khỉ</code> — kênh YouTube (gõ tên hoặc @id)\n"
         "<code>/y nguon tt @khihai</code> — kênh TikTok (ID sau @)\n"
         "<code>/y nguon fb bokhi</code> — trang Facebook (tên trong link facebook.com/<i>bokhi</i>)\n"
-        "<code>/y nguon khỉ làm thơ, khỉ sợ vợ</code> — từ khóa (bot tự tìm video trên YouTube)\n"
-        f"<code>/y quet 3</code> — quét ngay 3 ý (tối đa {MAX_HARVEST})\n"
-        "<code>/y tudong on 02:00 3</code> · <code>/y tudong off</code> — bật/tắt tự quét hằng ngày"
+        "<code>/y nguon khỉ làm thơ, khỉ sợ vợ</code> — từ khóa (bot tự tìm video trên YouTube)"
     )
     if note:
         lines.append(f"\n{note}")
@@ -153,7 +135,6 @@ def sources_markup() -> InlineKeyboardMarkup:
 
     p = CALLBACK_PREFIX
     custom = social_harvester.custom_sources()
-    auto = social_harvester.load_auto()
     rows: list[list[InlineKeyboardButton]] = []
     delete_buttons = [
         InlineKeyboardButton(f"✖️ {n}", callback_data=f"{p}srcdel:{n - 1}") for n in range(1, len(custom) + 1)
@@ -162,17 +143,11 @@ def sources_markup() -> InlineKeyboardMarkup:
         rows.append(delete_buttons[start:start + 6])
     rows += [
         [
-            InlineKeyboardButton("⏰ Tự quét: BẬT" if auto["enabled"] else "⏰ Tự quét: TẮT", callback_data=f"{p}auto:toggle"),
-            InlineKeyboardButton(f"🕑 {auto['time']}", callback_data=f"{p}auto:time"),
-            InlineKeyboardButton(f"🔢 {auto['count']} ý/ngày", callback_data=f"{p}auto:count"),
-        ],
-        [
             InlineKeyboardButton("➕ Thêm từ khóa / kênh", callback_data=f"{p}srcadd"),
-            InlineKeyboardButton("🐒 Quét 1 ý", callback_data=f"{p}social:1"),
-            InlineKeyboardButton("🐒 Quét 3 ý", callback_data=f"{p}social:3"),
+            InlineKeyboardButton("🐒 Quét & viết ngay", callback_data="lich:scan"),
         ],
         [
-            InlineKeyboardButton("🧠 Xem kho", callback_data=f"{p}list"),
+            InlineKeyboardButton("🗓 Lịch đăng", callback_data="lich:show"),
             InlineKeyboardButton("✅ Xong", callback_data=f"{p}close"),
         ],
     ]
@@ -222,29 +197,6 @@ async def add_sources_and_show(message: Any, text: str) -> None:
     await send_sources(message, note)
 
 
-def set_auto_from_args(args: list[str]) -> str:
-    """/y tudong [on|off] [HH:MM] [n] → note (HTML)."""
-    from core import social_harvester
-
-    changes: dict[str, Any] = {}
-    for arg in args:
-        low = arg.lower()
-        if low in {"on", "bat", "bật", "1"} and "enabled" not in changes:
-            changes["enabled"] = True
-        elif low in {"off", "tat", "tắt", "0"}:
-            changes["enabled"] = False
-        elif re.match(r"^\d{1,2}[:h]\d{2}$", low):
-            hour, minute = (int(x) for x in re.split(r"[:h]", low))
-            if hour < 24 and minute < 60:
-                changes["time"] = f"{hour:02d}:{minute:02d}"
-        elif low.isdigit():
-            changes["count"] = max(1, min(MAX_HARVEST, int(low)))
-    if not changes:
-        return ""
-    social_harvester.save_auto(**changes)
-    return "✅ Đã lưu cài đặt tự quét."
-
-
 def _harvest_report(entries: list[dict[str, Any]]) -> str:
     if not entries:
         return "🐒 Chưa tìm thấy video hài khỉ mới nào (hoặc đã có hết trong kho)."
@@ -255,47 +207,6 @@ def _harvest_report(entries: list[dict[str, Any]]) -> str:
         for e in entries
     ]
     return f"🐒 <b>Đã tách voice & rút {len(entries)} ý hài khỉ mới</b>\n" + "\n".join(lines)
-
-
-async def auto_harvest_tick(bot: Any, now: datetime | None = None) -> bool:
-    """Called every minute by the bot's scheduler: once a day at the set time, scan the keyword /
-    channel sources with no link needed, and report to the Telegram chat. Returns True if started."""
-    from core import social_harvester
-
-    now = now or datetime.now()
-    config = social_harvester.load_auto()
-    if not social_harvester.auto_due(now, config):
-        return False
-    social_harvester.save_auto(last_run=now.date().isoformat())
-    stock = sum(1 for e in bank.unused() if e.get("source") == "link")
-    if stock >= social_harvester.MAX_STOCK:
-        LOGGER.info("Tự quét hài khỉ: bỏ qua, kho còn %s ý từ video.", stock)
-        return False
-    task = asyncio.create_task(_run_auto_harvest(bot, int(config["count"])))
-    _background_tasks.add(task)
-    task.add_done_callback(_background_tasks.discard)
-    return True
-
-
-async def _run_auto_harvest(bot: Any, limit: int) -> None:
-    from core import social_harvester
-
-    async with _link_lock:
-        try:
-            entries = await asyncio.to_thread(social_harvester.harvest_ideas_from_social, limit)
-            text = "⏰ <b>Tự quét hằng ngày</b>\n" + _harvest_report(entries)
-        except Exception as exc:  # noqa: BLE001
-            LOGGER.exception("Tự quét hài khỉ thất bại.")
-            text = f"⏰ ❌ Tự quét hài khỉ thất bại: {html.escape(str(exc)[:300])}"
-    chat_id = get_setting("TELEGRAM_CHAT_ID")
-    if not chat_id:
-        return
-    try:
-        await bot.send_message(
-            chat_id=chat_id, text=text[:3900], parse_mode=ParseMode.HTML, disable_web_page_preview=True,
-        )
-    except Exception:  # noqa: BLE001
-        LOGGER.exception("Không gửi được kết quả tự quét hài khỉ lên Telegram.")
 
 
 async def start_social_harvest(message: Any, limit: int = 3) -> None:
@@ -448,13 +359,6 @@ async def handle_command(message: Any, args: list[str]) -> None:
         else:
             await send_sources(message)
         return
-    if args and args[0].lower() in {"tudong", "tựđộng", "auto"}:
-        await send_sources(message, set_auto_from_args(args[1:]))
-        return
-    if args and args[0].lower() in {"quet", "quét", "scan"}:
-        count = int(args[1]) if len(args) >= 2 and args[1].isdigit() else 3
-        await start_social_harvest(message, count)
-        return
     text = " ".join(args).strip()
     if text:
         await add_text(message, text)
@@ -496,23 +400,6 @@ async def handle_callback(query: Any) -> None:
     if action == "social":
         await query.answer("🐒 Đang quét video hài khỉ & tách voice…")
         await start_social_harvest(query.message, int(arg) if arg.isdigit() else 3)
-        return
-    if action == "auto":
-        from core import social_harvester
-
-        config = social_harvester.load_auto()
-        if arg == "toggle":
-            social_harvester.save_auto(enabled=not config["enabled"])
-        elif arg == "time":
-            times = social_harvester.AUTO_TIMES
-            nxt = times[(times.index(config["time"]) + 1) % len(times)] if config["time"] in times else times[0]
-            social_harvester.save_auto(time=nxt)
-        elif arg == "count":
-            counts = social_harvester.AUTO_COUNTS
-            nxt = counts[(counts.index(config["count"]) + 1) % len(counts)] if config["count"] in counts else counts[0]
-            social_harvester.save_auto(count=nxt)
-        await query.answer("Đã lưu")
-        await _refresh_sources(query)
         return
     if action == "src":
         await query.answer()

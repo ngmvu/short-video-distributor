@@ -33,12 +33,6 @@ async def _publish_schedule_tick(bot: Any) -> None:
         await schedule_bot.tick(bot)
     except Exception:  # noqa: BLE001
         LOGGER.exception("Lịch đăng tự động: lỗi khi kiểm tra khung giờ.")
-    from core.tele import idea_bank_bot
-
-    try:
-        await idea_bank_bot.auto_harvest_tick(bot)
-    except Exception:  # noqa: BLE001
-        LOGGER.exception("Tự quét hài khỉ hằng ngày: lỗi khi kiểm tra giờ quét.")
 
 
 async def run_telegram_listener(

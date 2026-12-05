@@ -45,7 +45,7 @@ class StorageIsolation(unittest.TestCase):
             patch.object(ps, "STORAGE_DIR", root),
             patch.object(idea_bank, "BANK_FILE", root / "idea_bank.json"),
             patch.object(idea_bank, "STORAGE_DIR", root),
-            patch.object(idea_bank, "refill_from_social", return_value=0),
+            patch.object(idea_bank, "refill_from_social", return_value=[]),
             patch.object(idea_bank, "refill_from_trends", return_value=0),
             patch.object(storage, "DRAFTS_FILE", self.drafts),
             patch.object(storage, "APPROVED_QUEUE_FILE", self.queue),
@@ -195,6 +195,30 @@ class ScheduleBotTests(StorageIsolation):
         self.assertEqual(topics, [mine["text"], mine["text"]])  # the user's idea beats the trend
         self.assertEqual([e["text"] for e in idea_bank.unused()], ["trend ABC"])
         self.assertIn("Kho ý tưởng", bot.send_message.await_args_list[0].kwargs["text"])
+
+    def test_scan_now_button_scans_and_sends_a_script_for_the_next_slot(self) -> None:
+        ps.update_config(enabled=True, slots=["19:00"], lead_hours=3, ideas_per_slot=1)
+        idea_bank.add("Ý chú tự gõ", "user")
+        fresh, _ = idea_bank.add("Khỉ bán vé số chọc chú", "link", {"url": "https://y.com/9", "platform": "tiktok"})
+        bot = self._bot()
+        query = MagicMock()
+        query.data = "lich:scan"
+        query.answer = AsyncMock()
+        query.message.reply_text = AsyncMock()
+        query.get_bot.return_value = bot
+        with patch.object(idea_bank, "refill_from_social", return_value=[fresh]) as scan, \
+                patch("core.gemini.idea_generator.generate_skill_ideas", return_value=[_idea("Ý quét", 8)]) as generate:
+            async def scenario() -> None:
+                await schedule_bot.handle_callback(query)
+                await asyncio.gather(*schedule_bot._background_tasks)
+
+            _run(scenario())
+        scan.assert_called_once_with(1)
+        self.assertEqual(generate.call_args.args[0], fresh["text"])  # the fresh video, not the typed idea
+        sent = bot.send_message.await_args_list[-1].kwargs
+        self.assertIn("Vừa quét", sent["text"])
+        self.assertTrue(sent["reply_markup"].inline_keyboard[0][0].text.startswith("🗓 Duyệt → đăng"))
+        self.assertEqual([e["text"] for e in idea_bank.unused()], ["Ý chú tự gõ"])
 
     def test_empty_bank_falls_back_to_weekday_theme(self) -> None:
         topic = idea_bank.choose_topic(datetime(2026, 11, 25, 19, 0))  # a Wednesday

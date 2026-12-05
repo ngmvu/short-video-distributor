@@ -52,7 +52,7 @@ class IdeaBankTests(unittest.TestCase):
         self.assertEqual([e["source"] for e in idea_bank.unused()], ["trend"])
 
     def test_choose_topic_refills_one_fitting_trend_when_empty(self) -> None:
-        with patch.object(idea_bank, "refill_from_social", return_value=0), \
+        with patch.object(idea_bank, "refill_from_social", return_value=[]), \
                 patch("core.trend_radar.get_trend_signals",
                       return_value=[_signal("Bóng đá U23", 0), _signal("Giá xăng tăng", 25)]):
             topic = idea_bank.choose_topic(__import__("datetime").datetime(2026, 11, 23, 19))

@@ -496,7 +496,7 @@ class TelegramInteractiveBotTests(unittest.TestCase):
         labels = [button.text for row in keyboard.keyboard for button in row]
         self.assertEqual(
             labels,
-            ["✍️ Ý tưởng mới", "💡 Gợi ý chủ đề", "🐒 Quét hài khỉ", "🎬 Dán kịch bản", "⚡ Prompt Flow", "🤖 Agent",
+            ["✍️ Ý tưởng mới", "💡 Gợi ý chủ đề", "🎬 Dán kịch bản", "⚡ Prompt Flow", "🤖 Agent",
              "📋 Hàng đợi", "🗓 Lịch đăng", "🧠 Kho ý tưởng", "⚙️ Cấu hình", "👤 Tài khoản Flow", "🖥 Server",
              "📥 Import video", "🧽 Xóa logo ✦", "🧾 Skill", "🎵 Bóc thoại TikTok", "📜 Log", "❌ Hủy"],
         )

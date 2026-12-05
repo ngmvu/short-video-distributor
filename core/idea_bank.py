@@ -202,18 +202,18 @@ def trend_text(title: str) -> str:
     )
 
 
-def refill_from_social(limit: int = 1) -> int:
-    """Harvest up to `limit` monkey-comedy situations from YouTube/TikTok/Facebook via voice transcription."""
+def refill_from_social(limit: int = 1) -> list[dict[str, Any]]:
+    """Harvest up to `limit` fresh monkey-comedy situations from the 📡 sources (YouTube / TikTok /
+    Facebook, voice → Whisper → Gemini). Returns the new bank entries ([] when nothing new)."""
     from core import social_harvester
 
     if not social_harvester.is_enabled():
-        return 0
+        return []
     try:
-        entries = social_harvester.harvest_ideas_from_social(limit=limit)
-        return len(entries)
+        return social_harvester.harvest_ideas_from_social(limit=limit)
     except Exception as exc:  # noqa: BLE001
         LOGGER.warning("Không lấy được ý tưởng hài khỉ từ MXH (YT/TikTok/FB): %s", exc)
-        return 0
+        return []
 
 
 def refill_from_trends(limit: int = 1) -> int:
@@ -236,31 +236,43 @@ def refill_from_trends(limit: int = 1) -> int:
     return added
 
 
-def choose_topic(publish_at: datetime, config_topic: str = "") -> dict[str, Any]:
-    """The topic for one /lich slot: {"topic", "source", "label", "entry_id"}.
+def _bank_topic(entry: dict[str, Any], label: str = "") -> dict[str, Any]:
+    return {
+        "topic": entry["text"],
+        "source": entry["source"],
+        "label": label or f"🧠 Kho ý tưởng · {SOURCE_LABELS.get(entry['source'], entry['source'])}",
+        "entry_id": entry["id"],
+    }
 
-    Pure read (plus a social-harvester refill when the bank is empty; falls back to Google Trends
-    only if no social video could be harvested) — call mark_used(entry_id) once the ideas were
-    actually generated so a Gemini failure does not burn the idea.
+
+def choose_topic(publish_at: datetime, config_topic: str = "", force_scan: bool = False) -> dict[str, Any]:
+    """The topic for one /lich slot: {"topic", "source", "label", "entry_id"}. In order:
+
+    🏷 fixed topic → ✍️ an idea you typed into the bank → 🐒 scan the 📡 sources NOW for a fresh
+    monkey-comedy video (voice → situation) → leftover bank ideas → 📈 Google Trends → 📅 weekday.
+    `force_scan` (🐒 Quét & viết ngay) skips your typed ideas and always scans first.
+    Call mark_used(entry_id) once the ideas were actually generated so a Gemini failure does not
+    burn the idea. Blocking (the scan downloads + transcribes) — run it in a thread.
     """
     config_topic = (config_topic or "").strip()
     if config_topic:
         return {"topic": config_topic, "source": "config", "label": "🏷 Chủ đề cố định", "entry_id": None}
+    if not force_scan:
+        typed = [e for e in unused() if e["source"] == "user"]
+        if typed:
+            return _bank_topic(typed[0])
+    fresh = refill_from_social(1)
+    if fresh:
+        entry = fresh[0]
+        meta = entry.get("meta") if isinstance(entry.get("meta"), dict) else {}
+        where = " · ".join(str(x) for x in (meta.get("platform"), meta.get("uploader")) if x)
+        return _bank_topic(entry, f"🐒 Vừa quét{f' ({where})' if where else ''}")
     pending = unused()
-    if not pending:
-        refill_from_social(1)
-        pending = unused()
     if not pending:
         refill_from_trends(1)
         pending = unused()
     if pending:
-        entry = pending[0]
-        return {
-            "topic": entry["text"],
-            "source": entry["source"],
-            "label": f"🧠 Kho ý tưởng · {SOURCE_LABELS.get(entry['source'], entry['source'])}",
-            "entry_id": entry["id"],
-        }
+        return _bank_topic(pending[0])
     return {
         "topic": weekday_topic(publish_at),
         "source": "weekday",

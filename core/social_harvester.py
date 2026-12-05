@@ -33,16 +33,11 @@ DEFAULT_SOCIAL_SOURCES: tuple[str, ...] = (
     "ytsearch10:Bố Khỉ tấu hài shorts",
     "ytsearch10:Kỳ Tuổi Khỉ hài shorts",
     "ytsearch10:khỉ biết nói hài hước shorts",
-    # Deep keyword searches: the daily auto-scan skips what is already in the bank and moves down the list.
+    # Deep keyword searches: each scheduled scan skips what is already in the bank and moves down the list.
     "ytsearch30:khỉ tấu hài",
     "ytsearch30:khỉ làm thơ hài",
 )
 
-# Daily auto-scan (no link needed): storage/social_auto.json, changed from Telegram (🐒 Quét hài khỉ).
-AUTO_DEFAULTS: dict[str, Any] = {"enabled": True, "time": "02:00", "count": 3, "last_run": ""}
-AUTO_TIMES = ("02:00", "06:00", "12:00", "22:00")
-AUTO_COUNTS = (1, 3, 5)
-MAX_STOCK = 10  # skip the daily scan while the bank already holds this many unused video ideas
 KEYWORD_SEARCH = "ytsearch30"
 
 _MONKEY_COMEDY_KEYWORDS = (
@@ -409,44 +404,6 @@ def add_resolved_source(text: str) -> tuple[str, str, bool]:
     if label and label != source:
         _save_label(source, label)
     return source, label, created
-
-
-def _auto_file() -> Path:
-    return STORAGE_DIR / "social_auto.json"
-
-
-def load_auto() -> dict[str, Any]:
-    saved = read_json(_auto_file(), None)
-    config = dict(AUTO_DEFAULTS)
-    if isinstance(saved, dict):
-        config.update({k: saved[k] for k in AUTO_DEFAULTS if k in saved})
-    if not re.match(r"^\d{1,2}:\d{2}$", str(config["time"])):
-        config["time"] = AUTO_DEFAULTS["time"]
-    try:
-        config["count"] = max(1, min(5, int(config["count"])))
-    except (TypeError, ValueError):
-        config["count"] = AUTO_DEFAULTS["count"]
-    config["enabled"] = bool(config["enabled"])
-    return config
-
-
-def save_auto(**changes: Any) -> dict[str, Any]:
-    with _lock():
-        config = load_auto()
-        config.update({k: v for k, v in changes.items() if k in AUTO_DEFAULTS})
-        write_json_atomic(_auto_file(), config)
-    return load_auto()
-
-
-def auto_due(now: Any, config: dict[str, Any] | None = None) -> bool:
-    """True once a day: auto-scan on, not run today, and the configured time has passed."""
-    config = config or load_auto()
-    if not config["enabled"] or not is_enabled():
-        return False
-    if config.get("last_run") == now.date().isoformat():
-        return False
-    hour, minute = (int(x) for x in str(config["time"]).split(":"))
-    return (now.hour, now.minute) >= (hour, minute)
 
 
 def _detect_platform(url: str, fallback_source: str = "") -> str:
