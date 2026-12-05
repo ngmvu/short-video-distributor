@@ -140,6 +140,79 @@ class ScheduleConfigTests(StorageIsolation):
         self.assertTrue(status["success"])
         self.assertEqual(status["video"], "clean.mp4")
 
+    def test_schedule_block_carries_platforms_and_per_platform_outro(self) -> None:
+        when = _at(19, 0)
+        default = ps.schedule_for(when)
+        self.assertEqual(default["platforms"], ["youtube", "facebook"])
+        self.assertEqual(default["outro"], {"youtube": True, "facebook": False})  # Reels: no outro by default
+        ps.update_config(youtube_enabled=False, facebook_outro=True)
+        only_fb = ps.schedule_for(when)
+        self.assertEqual(only_fb["platforms"], ["facebook"])
+        self.assertEqual(only_fb["outro"], {"facebook": True})
+        self.assertEqual(ps.platforms_label(only_fb), "Facebook Reels")
+        ps.update_config(youtube_enabled=True, append_outro=False, youtube_outro=None)
+        self.assertFalse(ps.schedule_for(when)["outro"]["youtube"])  # old single switch still respected
+
+    def _publish(self, schedule: dict, results: list[dict]) -> tuple[dict, MagicMock]:
+        item = {"id": "x", "idea": _idea("Khỉ bán vàng", 8), "schedule": {
+            "publish_at": (datetime.now() + timedelta(hours=2)).astimezone().isoformat(), **schedule}}
+        with patch.object(ps, "prepare_video", return_value=Path("clean.mp4")), \
+                patch.object(ps, "add_outro", return_value=(Path("clean-outro.mp4"), True)) as outro, \
+                patch("core.social_uploader.publish_to_social", side_effect=results) as publish:
+            status = ps.publish_scheduled(item, Path("raw.mp4"))
+        self.assertLessEqual(outro.call_count, 1)  # the outro is rendered at most once
+        return status, publish
+
+    def test_youtube_gets_the_outro_and_facebook_the_clean_video(self) -> None:
+        status, publish = self._publish(
+            {"platforms": ["youtube", "facebook"], "outro": {"youtube": True, "facebook": False}},
+            [{"youtube": {"success": True, "url": "yt"}}, {"facebook": {"success": True, "url": "fb"}}],
+        )
+        calls = {call.args[0]: call.kwargs["platform_configs"] for call in publish.call_args_list}
+        self.assertEqual(set(calls), {"clean-outro.mp4", "clean.mp4"})
+        self.assertTrue(calls["clean-outro.mp4"]["youtube"]["enabled"])
+        self.assertFalse(calls["clean-outro.mp4"]["facebook"]["enabled"])
+        self.assertTrue(calls["clean.mp4"]["facebook"]["enabled"])
+        self.assertFalse(calls["clean.mp4"]["youtube"]["enabled"])
+        self.assertTrue(status["success"] and status["outro"])
+        self.assertEqual(status["facebook"], {"success": True, "url": "fb", "outro": False})
+
+    def test_same_video_for_both_platforms_is_one_upload_call(self) -> None:
+        status, publish = self._publish(
+            {"platforms": ["youtube", "facebook"], "outro": {"youtube": True, "facebook": True}},
+            [{"youtube": {"success": True}, "facebook": {"success": True}}],
+        )
+        self.assertEqual(publish.call_count, 1)
+        self.assertEqual(publish.call_args.args[0], "clean-outro.mp4")
+        self.assertTrue(status["facebook"]["outro"])
+
+    def test_report_for_facebook_only_does_not_mention_a_youtube_failure(self) -> None:
+        import main
+
+        item = {"id": "x", "idea": {"title": "Khỉ bán vàng"}, "schedule": {"publish_at": _at(19, 0).isoformat()}}
+        status = {"success": False, "skipped": True, "video": "clean.mp4",
+                  "facebook": {"success": True, "url": "https://fb.com/reel/1", "outro": False}}
+        bot = MagicMock(send_message=AsyncMock())
+        with patch("core.publish_schedule.publish_scheduled", return_value=status), \
+                patch.object(main, "save_publish_report") as report, \
+                patch.object(main, "get_setting", return_value="42"):
+            _run(main._publish_scheduled_item(item, Path("raw.mp4"), bot))
+        text = bot.send_message.call_args.kwargs["text"]
+        self.assertNotIn("YouTube", text)
+        self.assertIn("📘 <b>Facebook Reels</b> (không outro): ✅ Đã đăng.", text)
+        self.assertEqual(set(report.call_args.args[0]["statuses"]), {"facebook"})
+
+    def test_facebook_only_skips_youtube(self) -> None:
+        status, publish = self._publish(
+            {"platforms": ["facebook"], "outro": {"facebook": False}}, [{"facebook": {"success": True}}],
+        )
+        configs = publish.call_args.kwargs["platform_configs"]
+        self.assertFalse(configs["youtube"]["enabled"])
+        self.assertTrue(configs["facebook"]["enabled"])
+        self.assertTrue(status["skipped"])
+        self.assertIsNone(status["publish_at"])
+        self.assertTrue(status["facebook"]["success"])
+
 
 class ScheduleBotTests(StorageIsolation):
     def _bot(self) -> MagicMock:
@@ -155,6 +228,30 @@ class ScheduleBotTests(StorageIsolation):
         with patch("core.gemini.idea_generator.generate_skill_ideas",
                    return_value=[_idea("Ý A", 7.5), _idea("Ý B", 9.0)]):
             _run(scenario())
+
+    def test_menu_toggles_each_platform_and_its_outro_but_keeps_one_on(self) -> None:
+        def press(data: str) -> MagicMock:
+            query = MagicMock()
+            query.data = data
+            query.answer = AsyncMock()
+            query.edit_message_text = AsyncMock()
+            _run(schedule_bot.handle_callback(query))
+            return query
+
+        buttons = [b.callback_data for row in schedule_bot.config_markup(ps.load_config()).inline_keyboard for b in row]
+        for data in ("lich:on_youtube", "lich:outro_youtube", "lich:on_facebook", "lich:outro_facebook"):
+            self.assertIn(data, buttons)
+        press("lich:outro_facebook")
+        press("lich:on_youtube")  # YouTube off, Facebook only
+        config = ps.load_config()
+        self.assertFalse(ps.platform_enabled(config, "youtube"))
+        self.assertTrue(ps.platform_outro(config, "facebook"))
+        refused = press("lich:on_facebook")  # would leave nothing to publish to
+        self.assertTrue(refused.answer.call_args.kwargs.get("show_alert"))
+        self.assertTrue(ps.platform_enabled(ps.load_config(), "facebook"))
+        text = schedule_bot.config_text(ps.load_config())
+        self.assertIn("▶️ YouTube (API, hẹn đúng giờ): <b>Tắt</b>", text)
+        self.assertIn("📘 Facebook Reels (Playwright): <b>Bật</b> · có outro mời đăng ký", text)
 
     def test_tick_sends_ideas_with_schedule_then_manual_approval_queues_it(self) -> None:
         ps.update_config(enabled=True, slots=["19:00"], lead_hours=3, ideas_per_slot=2)

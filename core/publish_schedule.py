@@ -11,7 +11,8 @@ Not approved within auto_approve_minutes (default 60) → the idea Gemini scored
 
 State lives in storage/publish_schedule.json:
   {"enabled", "slots": ["11:30", "19:00"], "lead_hours", "ideas_per_slot", "topic",
-   "remove_logo", "append_outro", "auto_approve_minutes",
+   "remove_logo", "youtube_enabled", "facebook_enabled", "youtube_outro", "facebook_outro",
+   "auto_approve_minutes",
    "generated": {"2026-11-21 19:00": "<iso time ideas were generated>"},
    "batches": {"2026-11-21 19:00": {"sent_at", "publish_at", "draft_ids", "approved"}}}
 """
@@ -41,14 +42,39 @@ DEFAULTS: dict[str, Any] = {
     "topic": "",
     "remove_logo": True,  # legacy on/off; logo_mode wins when present
     "logo_mode": "",  # "remove" (xóa ✦) | "sticker" (che bằng nhãn dán) | "none" (giữ nguyên)
-    "append_outro": True,
-    "facebook_enabled": True,  # also publish Facebook Reels via Playwright alongside YouTube API
+    "append_outro": True,  # legacy single switch; youtube_outro / facebook_outro win when present
+    "youtube_enabled": True,  # YouTube Shorts via the API, scheduled for the slot
+    "facebook_enabled": True,  # Facebook Reels via Playwright
+    "youtube_outro": None,  # None = follow append_outro
+    "facebook_outro": False,  # Reels go out without the subscribe outro by default
     "auto_approve_minutes": 60,
     "generated": {},
     "batches": {},
 }
 LOGO_MODES = ("remove", "sticker", "none")
 LOGO_MODE_LABELS = {"remove": "Xóa", "sticker": "Nhãn dán", "none": "Giữ nguyên"}
+PLATFORMS = ("youtube", "facebook")
+PLATFORM_LABELS = {"youtube": "YouTube", "facebook": "Facebook Reels"}
+
+
+def platform_enabled(config: dict[str, Any], platform: str) -> bool:
+    return bool(config.get(f"{platform}_enabled", True))
+
+
+def platform_outro(config: dict[str, Any], platform: str) -> bool:
+    """Whether `platform` gets the subscribe outro (YouTube falls back to the old append_outro)."""
+    value = config.get(f"{platform}_outro")
+    if value is None:
+        return bool(config.get("append_outro", True)) if platform == "youtube" else False
+    return bool(value)
+
+
+def platforms_label(schedule_or_config: dict[str, Any]) -> str:
+    """'YouTube + Facebook Reels' for a schedule block (platforms list) or a config."""
+    platforms = schedule_or_config.get("platforms")
+    if not isinstance(platforms, list):
+        platforms = [p for p in PLATFORMS if platform_enabled(schedule_or_config, p)]
+    return " + ".join(PLATFORM_LABELS.get(p, p) for p in platforms) or "(chưa chọn nơi đăng)"
 
 
 def logo_mode(settings: dict[str, Any]) -> str:
@@ -215,15 +241,15 @@ def pick_best(drafts: list[dict[str, Any]]) -> dict[str, Any] | None:
 def schedule_for(publish_at: datetime, config: dict[str, Any] | None = None) -> dict[str, Any]:
     """The "schedule" block stored on a draft / queue item."""
     config = config or load_config()
-    platforms = ["youtube"]
-    if config.get("facebook_enabled", True):
-        platforms.append("facebook")
+    platforms = [p for p in PLATFORMS if platform_enabled(config, p)] or ["youtube"]
+    outro = {p: platform_outro(config, p) for p in platforms}
     return {
         "publish_at": publish_at.astimezone().isoformat(timespec="seconds"),
         "platforms": platforms,
         "remove_logo": logo_mode(config) != "none",
         "logo_mode": logo_mode(config),
-        "append_outro": bool(config.get("append_outro", True)),
+        "outro": outro,
+        "append_outro": any(outro.values()),  # read by older code / reports
     }
 
 
@@ -269,6 +295,15 @@ def prepare_video(video_path: Path, schedule: dict[str, Any]) -> Path:
         return video_path
 
 
+def wants_outro(schedule: dict[str, Any], platform: str) -> bool:
+    """Per-platform outro of a schedule block; blocks queued before per-platform outros use
+    their single append_outro flag for every platform (the old behaviour)."""
+    outro = schedule.get("outro")
+    if isinstance(outro, dict):
+        return bool(outro.get(platform, False))
+    return bool(schedule.get("append_outro", True))
+
+
 def add_outro(video_path: Path, schedule: dict[str, Any]) -> tuple[Path, bool]:
     """Append the cleaned subscribe outro (core.outro); on any problem post without it."""
     if not schedule.get("append_outro", True):
@@ -293,9 +328,21 @@ def publish_scheduled(item: dict[str, Any], video_path: Path) -> dict[str, Any]:
     fb_post = social_posts.get("facebook") or {}
     platforms = [str(p).lower() for p in (schedule.get("platforms") or ["youtube"])]
     publish_at = youtube_publish_at(schedule)
-    final_path, with_outro = add_outro(prepare_video(Path(video_path), schedule), schedule)
+    clean_path = prepare_video(Path(video_path), schedule)
     yt_enabled = "youtube" in platforms
     fb_enabled = "facebook" in platforms
+    # One outro render shared by every platform that wants it; the others get the clean video.
+    outro_path: tuple[Path, bool] | None = None
+    paths: dict[str, tuple[Path, bool]] = {}
+    for platform in ("youtube", "facebook"):
+        if platform not in platforms:
+            continue
+        if wants_outro(schedule, platform):
+            outro_path = outro_path or add_outro(clean_path, {"append_outro": True})
+            paths[platform] = outro_path
+        else:
+            paths[platform] = (clean_path, False)
+    final_path = paths.get("youtube", paths.get("facebook", (clean_path, False)))[0]
     configs = {
         "youtube": {
             "enabled": yt_enabled,
@@ -312,11 +359,25 @@ def publish_scheduled(item: dict[str, Any], video_path: Path) -> dict[str, Any]:
             "hashtags": parse_hashtags(str(fb_post.get("hashtags") or yt_post.get("hashtags") or "")),
         },
     }
-    statuses = publish_to_social(str(final_path), title=str(idea.get("title") or ""), platform_configs=configs)
-    status = dict(statuses.get("youtube") or {})
+    statuses: dict[str, dict[str, Any]] = {}
+    # Same file for every platform → one upload call; different files → one call per file.
+    by_file: dict[Path, list[str]] = {}
+    for platform, (path, _) in paths.items():
+        by_file.setdefault(path, []).append(platform)
+    for path, group in by_file.items():
+        group_configs = {
+            name: {**cfg, "enabled": cfg.get("enabled", False) and name in group}
+            for name, cfg in configs.items()
+        }
+        result = publish_to_social(str(path), title=str(idea.get("title") or ""), platform_configs=group_configs)
+        statuses.update({name: result.get(name) or {} for name in group})
+    if yt_enabled:
+        status = dict(statuses.get("youtube") or {})
+    else:
+        status = {"success": False, "skipped": True, "message": "Không đăng YouTube (tắt trong 🗓 Lịch đăng)"}
     status["video"] = final_path.name
-    status["outro"] = with_outro
-    status["publish_at"] = publish_at.isoformat() if publish_at else None
+    status["outro"] = paths.get("youtube", (final_path, False))[1]
+    status["publish_at"] = publish_at.isoformat() if publish_at and yt_enabled else None
     if fb_enabled:
-        status["facebook"] = dict(statuses.get("facebook") or {})
+        status["facebook"] = {**(statuses.get("facebook") or {}), "outro": paths["facebook"][1]}
     return status

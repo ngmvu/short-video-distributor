@@ -237,7 +237,7 @@ async def _publish_scheduled_item(item: dict[str, Any], video_path: Path, bot: B
     except Exception as exc:  # noqa: BLE001
         LOGGER.exception("Đăng YouTube theo lịch thất bại cho %s.", item["id"])
         status = {"success": False, "error": str(exc)}
-    report_statuses: dict[str, Any] = {"youtube": status}
+    report_statuses: dict[str, Any] = {} if status.get("skipped") else {"youtube": status}
     if isinstance(status.get("facebook"), dict):
         report_statuses["facebook"] = status["facebook"]
     await asyncio.to_thread(
@@ -253,10 +253,15 @@ async def _publish_scheduled_item(item: dict[str, Any], video_path: Path, bot: B
             "statuses": report_statuses,
         },
     )
-    if status.get("success"):
+    def outro_note(flag: Any) -> str:
+        return " (có outro)" if flag else " (không outro)"
+
+    if status.get("skipped"):  # YouTube turned off in 🗓 Lịch đăng
+        text = f"🗓 <b>{escape(title)}</b>"
+    elif status.get("success"):
         when = f"công khai lúc {slot}" if status.get("publish_at") else "đã công khai ngay (quá giờ hẹn)"
         text = (
-            f"🗓 <b>YouTube</b> — {escape(title)}\n"
+            f"🗓 <b>YouTube</b>{outro_note(status.get('outro'))} — {escape(title)}\n"
             f"✅ Đã tải lên, {when}.\n{escape(str(status.get('url') or ''))}"
         )
     else:
@@ -264,11 +269,12 @@ async def _publish_scheduled_item(item: dict[str, Any], video_path: Path, bot: B
         text = f"🗓 <b>YouTube</b> — {escape(title)}\n❌ Đăng theo lịch {slot} thất bại: {escape(str(reason)[:400])}"
     fb_status = status.get("facebook")
     if isinstance(fb_status, dict):
+        fb_label = f"📘 <b>Facebook Reels</b>{outro_note(fb_status.get('outro'))}"
         if fb_status.get("success"):
-            text += f"\n\n📘 <b>Facebook Reels (Playwright)</b>: ✅ Đã đăng.\n{escape(str(fb_status.get('url') or ''))}"
+            text += f"\n\n{fb_label}: ✅ Đã đăng.\n{escape(str(fb_status.get('url') or ''))}"
         else:
             fb_err = fb_status.get("error") or fb_status.get("message") or "không rõ lỗi"
-            text += f"\n\n📘 <b>Facebook Reels (Playwright)</b>: ❌ Thất bại: {escape(str(fb_err)[:300])}"
+            text += f"\n\n{fb_label}: ❌ Thất bại: {escape(str(fb_err)[:300])}"
     if bot is None:
         return
     try:

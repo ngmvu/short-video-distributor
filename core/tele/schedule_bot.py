@@ -62,11 +62,20 @@ def cancel(chat_id: str | int) -> None:
 
 # ---------------------------------------------------------------- config view
 
+def _platform_line(config: dict[str, Any], platform: str) -> str:
+    icon = {"youtube": "▶️", "facebook": "📘"}[platform]
+    name = {"youtube": "YouTube (API, hẹn đúng giờ)", "facebook": "Facebook Reels (Playwright)"}[platform]
+    if not ps.platform_enabled(config, platform):
+        return f"{icon} {name}: <b>Tắt</b>"
+    outro = "có outro mời đăng ký" if ps.platform_outro(config, platform) else "không outro"
+    return f"{icon} {name}: <b>Bật</b> · {outro}"
+
+
 def config_text(config: dict[str, Any], now: datetime | None = None) -> str:
     on = config.get("enabled")
     slots = ", ".join(config.get("slots", [])) or "chưa có — bấm ➕ Thêm giờ"
     lines = [
-        "🗓 <b>Lịch đăng YouTube tự động</b> — " + ("🟢 ĐANG BẬT" if on else "⚪ ĐANG TẮT"),
+        f"🗓 <b>Lịch đăng tự động</b> ({ps.platforms_label(config)}) — " + ("🟢 ĐANG BẬT" if on else "⚪ ĐANG TẮT"),
         f"⏰ Giờ đăng mỗi ngày: <b>{html.escape(slots)}</b>",
         f"✍️ Gemini viết ý tưởng trước giờ đăng: <b>{config.get('lead_hours')} tiếng</b>",
         f"💡 Số ý tưởng mỗi khung: <b>{config.get('ideas_per_slot')}</b> (bạn chọn 1 để duyệt)",
@@ -74,8 +83,8 @@ def config_text(config: dict[str, Any], now: datetime | None = None) -> str:
         + ("" if config.get("topic") else f" — còn <b>{idea_bank.stats()['total']}</b> ý chưa dùng"),
         f"🧽 Logo ✦ trước khi đăng: <b>{ps.LOGO_MODE_LABELS[ps.logo_mode(config)]}</b>"
         + (" (che bằng nhãn dán khỉ & chú)" if ps.logo_mode(config) == "sticker" else ""),
-        f"🎬 Ghép outro mời đăng ký vào cuối: <b>{'Có' if config.get('append_outro') else 'Không'}</b>",
-        f"📘 Đăng thêm Facebook Reels (Playwright): <b>{'Có' if config.get('facebook_enabled', True) else 'Không'}</b>",
+        _platform_line(config, "youtube"),
+        _platform_line(config, "facebook"),
         f"🤖 Không duyệt sau <b>{_auto_label(config.get('auto_approve_minutes'))}</b> → "
         "tự duyệt ý tưởng Gemini chấm điểm cao nhất"
         if int(config.get("auto_approve_minutes") or 0) > 0
@@ -100,8 +109,8 @@ def config_text(config: dict[str, Any], now: datetime | None = None) -> str:
     lines.append(
         "\nQuy trình: tới giờ → ý bạn tự gõ vào 🧠 kho (nếu có), không thì 🐒 quét video hài khỉ mới từ 📡 nguồn "
         f"→ tách voice → Gemini rút tình huống & viết theo {skill_label} → gửi Tele, bạn bấm 🗓 Duyệt "
-        "(hoặc tự duyệt) → Flow tạo video → xóa logo → ghép outro → đăng YouTube đúng giờ. "
-        "Duyệt trễ sau giờ đăng thì đăng ngay khi xong.\n"
+        "(hoặc tự duyệt) → Flow tạo video → xóa logo → ghép outro (nơi nào bật) → đăng YouTube hẹn đúng giờ, "
+        "Facebook Reels đăng ngay khi video xong. Duyệt trễ sau giờ đăng thì YouTube đăng ngay khi xong.\n"
         "🐒 <b>Quét & viết ngay</b>: quét luôn bây giờ, gửi kịch bản để duyệt cho khung giờ tới."
     )
     return "\n".join(lines)
@@ -127,11 +136,20 @@ def config_markup(config: dict[str, Any]) -> InlineKeyboardMarkup:
         [
             InlineKeyboardButton(f"🤖 Tự duyệt: {_auto_label(config.get('auto_approve_minutes'))}",
                                  callback_data=f"{p}auto"),
-            InlineKeyboardButton(f"🎬 Outro: {'Có' if config.get('append_outro') else 'Không'}",
-                                 callback_data=f"{p}outro"),
-            InlineKeyboardButton(f"📘 FB: {'Có' if config.get('facebook_enabled', True) else 'Không'}",
-                                 callback_data=f"{p}fb"),
             InlineKeyboardButton("🏷 Chủ đề", callback_data=f"{p}topic"),
+        ],
+        *[
+            [
+                InlineKeyboardButton(
+                    f"{icon} {name}: {'✅ Bật' if ps.platform_enabled(config, key) else '⬜ Tắt'}",
+                    callback_data=f"{p}on_{key}",
+                ),
+                InlineKeyboardButton(
+                    f"🎬 Outro {name}: {'Có' if ps.platform_outro(config, key) else 'Không'}",
+                    callback_data=f"{p}outro_{key}",
+                ),
+            ]
+            for key, icon, name in (("youtube", "▶️", "YT"), ("facebook", "📘", "FB"))
         ],
         [
             InlineKeyboardButton("🐒 Quét & viết ngay", callback_data=f"{p}scan"),
@@ -245,13 +263,20 @@ async def handle_callback(query: Any) -> None:
         await query.answer()
         await _refresh(query)
         return
-    if action == "outro":
-        ps.update_config(append_outro=not config.get("append_outro"))
-        await query.answer()
+    if action in {"on_youtube", "on_facebook", "fb"}:  # "fb": button of older menus
+        platform = "facebook" if action in {"on_facebook", "fb"} else "youtube"
+        turn_on = not ps.platform_enabled(config, platform)
+        others = [p for p in ps.PLATFORMS if p != platform and ps.platform_enabled(config, p)]
+        if not turn_on and not others:
+            await query.answer("Phải đăng ít nhất 1 nơi — bật nơi kia trước rồi mới tắt nơi này.", show_alert=True)
+            return
+        ps.update_config(**{f"{platform}_enabled": turn_on})
+        await query.answer(f"{ps.PLATFORM_LABELS[platform]}: {'Bật' if turn_on else 'Tắt'}")
         await _refresh(query)
         return
-    if action == "fb":
-        ps.update_config(facebook_enabled=not config.get("facebook_enabled", True))
+    if action in {"outro_youtube", "outro_facebook", "outro"}:  # "outro": button of older menus
+        platform = "facebook" if action == "outro_facebook" else "youtube"
+        ps.update_config(**{f"{platform}_outro": not ps.platform_outro(config, platform)})
         await query.answer()
         await _refresh(query)
         return
@@ -332,8 +357,9 @@ async def _approve(query: Any, draft_id: str) -> None:
         return
     ps.mark_batch_approved(schedule["publish_at"], "manual")
     when = ps.describe_time(schedule["publish_at"])
-    await query.answer(f"✅ Đã duyệt — tạo video rồi đăng YouTube {when}")
-    label = f"🗓 ĐÃ DUYỆT — hàng đợi #{pos}, đăng YouTube {when}"
+    where = ps.platforms_label(schedule)
+    await query.answer(f"✅ Đã duyệt — tạo video rồi đăng {where} {when}")
+    label = f"🗓 ĐÃ DUYỆT — hàng đợi #{pos}, đăng {where} {when}"
     try:
         await query.edit_message_text(
             _format_idea(draft["idea"], index, status_label=label),
@@ -474,7 +500,7 @@ async def auto_approve_overdue(bot: Any, now: datetime | None = None) -> int:
                 text=(
                     f"🤖 Quá {_auto_label(config.get('auto_approve_minutes'))} chưa duyệt → đã tự duyệt "
                     f"ý tưởng điểm cao nhất: <b>{title}</b> (⭐ {ps.viral_score(best['idea']):g}/10).\n"
-                    f"Đang tạo video, sẽ đăng YouTube {when}."
+                    f"Đang tạo video, sẽ đăng {ps.platforms_label(best.get('schedule') or config)} {when}."
                 ),
                 parse_mode=ParseMode.HTML,
             )
