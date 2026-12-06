@@ -243,9 +243,9 @@ def _harvest_report(entries: list[dict[str, Any]]) -> str:
 
 _PLATFORM_DISPLAY = {
     "facebook": "📘 Facebook",
-    "tiktok": "🎵 TikTok",
     "youtube": "▶️ YouTube",
-    "all": "🌐 Tất cả (FB + TikTok + YT)",
+    "tiktok": "🎵 TikTok",
+    "all": "🌐 Tất cả (ưu tiên FB → YT → TikTok)",
 }
 
 
@@ -254,17 +254,17 @@ def scan_menu_text(note: str = "") -> str:
     from core import social_harvester
 
     fb_n = len(social_harvester.sources_for_platform("facebook"))
-    tt_n = len(social_harvester.sources_for_platform("tiktok"))
     yt_n = len(social_harvester.sources_for_platform("youtube"))
+    tt_n = len(social_harvester.sources_for_platform("tiktok"))
     writer_label = ag.WRITER_LABELS[ag.script_writer_mode()]
     lines = [
         "🔍 <b>Quét content hài khỉ hay nhất từ MXH</b>",
-        "Chọn nền tảng để quét → lọc video nhiều view & hợp kênh nhất → tách voice → "
-        "gửi thẻ để bạn chọn rồi tạo prompt qua <b>Antigravity Bridge</b> (0 API key):",
+        "Ưu tiên: <b>📘 Facebook → ▶️ YouTube → 🎵 TikTok</b> (mặc định quét Facebook trước) → "
+        "tách voice → chọn thẻ để tạo prompt qua <b>Antigravity Bridge</b>:",
         "",
-        f"• 📘 <b>Facebook</b>: {fb_n} nguồn đang bật",
-        f"• 🎵 <b>TikTok</b>: {tt_n} nguồn đang bật",
-        f"• ▶️ <b>YouTube</b>: {yt_n} nguồn đang bật",
+        f"• 📘 <b>Facebook</b> (ưu tiên #1): {fb_n} nguồn đang bật",
+        f"• ▶️ <b>YouTube</b> (ưu tiên #2): {yt_n} nguồn đang bật",
+        f"• 🎵 <b>TikTok</b> (ưu tiên #3): {tt_n} nguồn đang bật",
         "",
         f"✍️ Bộ tạo kịch bản đang chọn: <b>{html.escape(writer_label)}</b>",
     ]
@@ -281,11 +281,11 @@ def scan_menu_markup() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [
             [
-                InlineKeyboardButton("📘 Facebook", callback_data=f"{p}scan:facebook"),
-                InlineKeyboardButton("🎵 TikTok", callback_data=f"{p}scan:tiktok"),
+                InlineKeyboardButton("📘 Facebook (mặc định)", callback_data=f"{p}scan:facebook"),
                 InlineKeyboardButton("▶️ YouTube", callback_data=f"{p}scan:youtube"),
+                InlineKeyboardButton("🎵 TikTok", callback_data=f"{p}scan:tiktok"),
             ],
-            [InlineKeyboardButton("🌐 Quét tất cả (Top 3 hay nhất)", callback_data=f"{p}scan:all")],
+            [InlineKeyboardButton("🌐 Quét tất cả (FB → YT → TikTok)", callback_data=f"{p}scan:all")],
             [
                 InlineKeyboardButton(f"✍️ {writer_short}", callback_data=f"{p}writer_scan"),
                 InlineKeyboardButton("📡 Quản lý nguồn", callback_data=f"{p}src"),
@@ -304,8 +304,12 @@ async def send_scan_menu(message: Any, note: str = "") -> None:
     )
 
 
-async def start_social_harvest(message: Any, limit: int = 3, platform: str = "all") -> None:
+async def start_social_harvest(message: Any, limit: int = 3, platform: str = "facebook") -> None:
+    from core import social_harvester
+
     limit = max(1, min(MAX_HARVEST, limit))
+    if platform == "facebook" and not social_harvester.sources_for_platform("facebook"):
+        platform = "all"  # fallback cleanly to FB → YT → TikTok if no FB page is added yet
     plat_label = _PLATFORM_DISPLAY.get(platform, platform)
     queued = " Đang có lượt khác chạy, sẽ chạy ngay sau." if _link_lock.locked() else ""
     await message.reply_text(

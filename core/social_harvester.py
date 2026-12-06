@@ -157,12 +157,15 @@ def active_sources() -> list[str]:
     return [s for s in load_sources() if s not in off]
 
 
+PLATFORM_PRIORITY: dict[str, int] = {"facebook": 0, "youtube": 1, "tiktok": 2}
+
+
 def sources_for_platform(platform: str | None) -> list[str]:
-    """Active sources filtered to 'facebook' | 'tiktok' | 'youtube' (or all when empty/'all')."""
+    """Active sources filtered to 'facebook' | 'youtube' | 'tiktok' (or all ordered FB → YT → TikTok)."""
     active = active_sources()
     plat = (platform or "").strip().lower()
     if not plat or plat == "all":
-        return active
+        return sorted(active, key=lambda s: PLATFORM_PRIORITY.get(_detect_platform(s), 9))
     return [s for s in active if _detect_platform(s) == plat]
 
 
@@ -734,7 +737,9 @@ def discover_video_links(
                 )
             )
 
-    discovered.sort(key=lambda v: (-v.relevance_score, -v.view_count))
+    discovered.sort(
+        key=lambda v: (PLATFORM_PRIORITY.get(v.platform, 9), -v.relevance_score, -v.view_count)
+    )
     return discovered
 
 
@@ -853,6 +858,7 @@ def harvest_ideas_from_social(
 
     added_entries.sort(
         key=lambda e: (
+            PLATFORM_PRIORITY.get(str((e.get("meta") or {}).get("platform") or ""), 9),
             -int((e.get("meta") or {}).get("relevance_score") or 0),
             -int((e.get("meta") or {}).get("views") or 0),
         )
