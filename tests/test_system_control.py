@@ -161,5 +161,39 @@ class ControlStateTests(unittest.TestCase):
                 self.assertTrue(system_bot.claim_update(101))
 
 
+class DownloadsCleanupTests(unittest.TestCase):
+    def test_clean_downloads_respects_age_and_keeps_gitkeep(self) -> None:
+        import os
+        import time
+
+        from core.tele import system_bot
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gitkeep = root / ".gitkeep"
+            gitkeep.write_text("", encoding="utf-8")
+            old_vid = root / "old.mp4"
+            old_vid.write_bytes(b"123456")
+            old_time = time.time() - 5 * 86_400
+            os.utime(old_vid, (old_time, old_time))
+            new_vid = root / "sub" / "new.mp4"
+            new_vid.parent.mkdir()
+            new_vid.write_bytes(b"abcdefghi")
+
+            total, total_b, old_c, old_b = system_bot.downloads_stats(root, old_days=3)
+            self.assertEqual((total, total_b, old_c, old_b), (2, 15, 1, 6))
+
+            deleted, freed = system_bot.clean_downloads(older_than_days=3, directory=root)
+            self.assertEqual((deleted, freed), (1, 6))
+            self.assertTrue(gitkeep.is_file())
+            self.assertFalse(old_vid.exists())
+            self.assertTrue(new_vid.is_file())
+
+            deleted2, freed2 = system_bot.clean_downloads(older_than_days=0, directory=root)
+            self.assertEqual((deleted2, freed2), (1, 9))
+            self.assertTrue(gitkeep.is_file())
+            self.assertFalse(new_vid.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

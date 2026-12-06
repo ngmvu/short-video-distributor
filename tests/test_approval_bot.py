@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 from typing import Any
 
 import unittest
@@ -386,7 +386,7 @@ class TelegramInteractiveBotTests(unittest.TestCase):
             [command.command for command in TELEGRAM_BOT_COMMANDS],
             [
                 "gemini", "choice", "new", "direct", "hang_doi", "quality", "flow",
-                "thoai", "meme", "lich", "y", "agent", "skill", "import", "xoalogo", "chelogo", "log", "account", "check_api", "server",
+                "thoai", "meme", "lich", "y", "agent", "skill", "import", "xoalogo", "chelogo", "log", "account", "check_api", "don_dep", "server",
             ],
         )
 

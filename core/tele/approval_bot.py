@@ -203,6 +203,7 @@ TELEGRAM_BOT_COMMANDS = [
     BotCommand("log", "Xem log: crawl thoại, lỗi, mới nhất"),
     BotCommand("account", "Tài khoản Flow: tên, kiểm tra phiên đăng nhập"),
     BotCommand("check_api", "Kiểm tra kết nối API Facebook & YouTube trước khi đăng"),
+    BotCommand("don_dep", "Dọn dẹp xóa video trong storage/downloads giải phóng bộ nhớ"),
     BotCommand("server", "Trạng thái server, dừng worker ngầm, restart"),
 ]
 
@@ -2148,10 +2149,19 @@ async def handle_social_api_command(update: Update, context: ContextTypes.DEFAUL
     await system_bot.send_social_api_check(message)
 
 
+async def handle_cleanup_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.message
+    if message is None or not _is_authorized_chat(message.chat_id):
+        return
+    _reset_session(message.chat_id)
+    await system_bot.send_cleanup(message)
+
+
 def register_approval_handler(application: Any) -> None:
     application.add_handler(CommandHandler(system_bot.ACCOUNT_COMMANDS, handle_account_command))
     application.add_handler(CommandHandler(system_bot.SERVER_COMMANDS, handle_server_command))
     application.add_handler(CommandHandler(system_bot.SOCIAL_API_COMMANDS, handle_social_api_command))
+    application.add_handler(CommandHandler(system_bot.CLEANUP_COMMANDS, handle_cleanup_command))
     application.add_handler(
         CallbackQueryHandler(handle_system_callback, pattern=rf"^{system_bot.CALLBACK_PREFIX}")
     )

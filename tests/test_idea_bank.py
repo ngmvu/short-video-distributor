@@ -96,6 +96,39 @@ class IdeaBankTests(unittest.TestCase):
         self.assertEqual(link_entry["text"], "Chú khoe xe mới, khỉ hỏi giá")
         self.assertEqual(link_entry["meta"]["url"], "https://vt.tiktok.com/abc/")
 
+    def test_harvest_sends_approve_cards_and_gen_calls_gemini(self) -> None:
+        entry, _ = idea_bank.add(
+            "Chú khoe không sợ vợ, khỉ đọc thơ bóc mẽ",
+            "link",
+            {"url": "https://youtube.com/shorts/1", "title": "Khỉ nhà thơ", "platform": "youtube"},
+        )
+        message = MagicMock()
+        message.chat_id = 42
+        message.reply_text = AsyncMock()
+        with patch("core.social_harvester.harvest_ideas_from_social", return_value=[entry]):
+            asyncio.run(idea_bank_bot._run_social_harvest_job(message, limit=1))
+
+        message.reply_text.assert_awaited_once()
+        sent_kwargs = message.reply_text.await_args.kwargs
+        buttons = [b for row in sent_kwargs["reply_markup"].inline_keyboard for b in row]
+        self.assertEqual(buttons[0].callback_data, f"kho:gen:{entry['id']}")
+        self.assertEqual(buttons[1].callback_data, f"kho:skip:{entry['id']}")
+
+        query = MagicMock()
+        query.data = f"kho:gen:{entry['id']}"
+        query.message = message
+        query.answer = AsyncMock()
+        query.edit_message_text = AsyncMock()
+        query.get_bot.return_value = MagicMock()
+        fake_ideas = [{"title": "Thơ sợ vợ", "scenes": []}]
+        with patch("core.gemini.idea_generator.generate_skill_ideas", return_value=fake_ideas) as gen, \
+                patch("core.tele.approval_bot.send_draft_ideas", new_callable=AsyncMock) as send_drafts:
+            asyncio.run(idea_bank_bot.handle_callback(query))
+
+        gen.assert_called_once_with(entry["text"], 1)
+        send_drafts.assert_awaited_once()
+        self.assertEqual(idea_bank.stats()["total"], 0)  # marked used after approval
+
 
 if __name__ == "__main__":
     unittest.main()

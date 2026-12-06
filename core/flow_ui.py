@@ -36,7 +36,7 @@ FLOW_SETTING_DEFAULTS: dict[str, str] = {
     "FLOW_ATTACH_VOICE": "true",          # also attach @Voice_* ingredients
     "FLOW_PROFILES": "d",                 # account profile order (comma separated)
     "FLOW_MIN_CREDITS": "20",             # switch to the next profile when credits drop below this (0 = off)
-    "FLOW_FREE_MAX_CREDITS": "60",        # accounts with fewer credits count as free and run first (0 = off)
+    "FLOW_FREE_MAX_CREDITS": "50",        # accounts with 0 < credits <= 50 count as free and run first (0 = off)
     "FLOW_PROMPT_WAIT": "45",             # seconds to wait after opening the project, before typing the prompt
 }
 
@@ -51,7 +51,7 @@ FLOW_SETTING_CHOICES: dict[str, list[str]] = {
     "FLOW_DOWNLOAD_QUALITY": ["1080", "720", "4k"],
     "FLOW_ATTACH_VOICE": ["true", "false"],
     "FLOW_MIN_CREDITS": ["20", "30", "50", "100", "0"],
-    "FLOW_FREE_MAX_CREDITS": ["60", "100", "200", "0"],
+    "FLOW_FREE_MAX_CREDITS": ["50", "60", "100", "200", "0"],
     "FLOW_PROMPT_WAIT": ["45", "60", "30", "0"],
 }
 
@@ -75,10 +75,10 @@ FLOW_SETTINGS_FORM: tuple[tuple[str, str, str, dict[str, str]], ...] = (
     ("FLOW_MIN_CREDITS", "Chuyển tài khoản khi credit dưới",
      "Trước mỗi cảnh đọc số credit Flow; dưới mức này thì chuyển sang profile kế tiếp.",
      {"20": "20 credit", "30": "30 credit", "50": "50 credit", "100": "100 credit", "0": "Tắt kiểm tra"}),
-    ("FLOW_FREE_MAX_CREDITS", "Tài khoản miễn phí = dưới",
-     "Tài khoản còn ít credit hơn mức này (hoặc hồi credit hằng ngày) được coi là miễn phí và chạy TRƯỚC; "
-     "lỗi / hết credit thì chuyển sang tài khoản miễn phí khác, cuối cùng mới tới tài khoản nhiều credit.",
-     {"60": "60 credit", "100": "100 credit", "200": "200 credit", "0": "Tắt (chỉ theo hồi hằng ngày)"}),
+    ("FLOW_FREE_MAX_CREDITS", "Tài khoản miễn phí = ≤",
+     "Tài khoản còn credit ≤ mức này (và > 0, hoặc hồi credit hằng ngày) được coi là miễn phí và chạy TRƯỚC; "
+     "lỗi / hết credit thì chuyển sang tài khoản miễn phí khác, cuối cùng mới tới tài khoản nhiều credit (> mức này).",
+     {"50": "50 credit", "60": "60 credit", "100": "100 credit", "200": "200 credit", "0": "Tắt (chỉ theo hồi hằng ngày)"}),
     ("FLOW_PROMPT_WAIT", "Chờ trước khi gõ prompt",
      "Mở project Flow xong, chờ chừng này rồi mới chỉnh cài đặt và gõ prompt (áp dụng cho mỗi cảnh).",
      {"45": "45 giây", "60": "60 giây", "30": "30 giây", "0": "Không chờ"}),
@@ -693,19 +693,21 @@ def profile_tier(
     free_max: int | None = None,
 ) -> int:
     """Priority group of a profile from its last flow_credits.json entry (lower runs first):
-    free (daily refresh, or fewer than FLOW_FREE_MAX_CREDITS) → unknown → many credits → exhausted."""
+    free (daily refresh, or 0 < credits <= FLOW_FREE_MAX_CREDITS [default 50]) → unknown →
+    many credits (> 50) → exhausted (<= 0 or < FLOW_MIN_CREDITS)."""
     import time
 
     if not info or info.get("credits") is None:
         return TIER_UNKNOWN
     now = time.time() if now is None else now
+    credits = int(info["credits"])
     threshold = min_credits() if threshold is None else threshold
     reset_at = info.get("reset_at")
     refreshed_since = bool(reset_at and int(reset_at) <= now)
-    if threshold > 0 and int(info["credits"]) < threshold and not refreshed_since:
+    if (credits <= 0 or (threshold > 0 and credits < threshold)) and not refreshed_since:
         return TIER_EXHAUSTED
     free_max = free_max_credits() if free_max is None else free_max
-    if is_daily_plan(info) or (free_max > 0 and int(info["credits"]) < free_max):
+    if is_daily_plan(info) or (free_max > 0 and 0 < credits <= free_max):
         return TIER_DAILY
     return TIER_PAID
 

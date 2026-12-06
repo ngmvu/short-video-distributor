@@ -351,29 +351,134 @@ async def _run_link_job(message: Any, links: list[str]) -> None:
         LOGGER.exception("Không gửi được kết quả kho ý tưởng lên Telegram.")
 
 
+def _harvest_entry_text(entry: dict[str, Any]) -> str:
+    meta = entry.get("meta") if isinstance(entry.get("meta"), dict) else {}
+    title = str(meta.get("title") or "Video hài khỉ").strip()
+    platform = str(meta.get("platform") or "social").strip()
+    url = str(meta.get("url") or "").strip()
+    lines = [
+        f"🐒 <b>Ý tưởng quét từ nguồn ({html.escape(platform)})</b>",
+        f"📹 <b>{html.escape(_short(title, 90))}</b>",
+    ]
+    if url:
+        lines.append(f"🔗 {html.escape(url)}")
+    lines += [
+        "",
+        f"💡 <b>Tình huống đề xuất:</b>\n<i>{html.escape(entry['text'])}</i>",
+        "",
+        "Bấm <b>✅ Duyệt → Gemini viết kịch bản</b> để tạo kịch bản 3 cảnh, hoặc <b>❌ Bỏ qua</b>.",
+    ]
+    return "\n".join(lines)
+
+
+def _harvest_entry_markup(entry_id: str) -> InlineKeyboardMarkup:
+    p = CALLBACK_PREFIX
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("✅ Duyệt → Gemini viết kịch bản", callback_data=f"{p}gen:{entry_id}"),
+                InlineKeyboardButton("❌ Bỏ qua", callback_data=f"{p}skip:{entry_id}"),
+            ]
+        ]
+    )
+
+
 async def _run_social_harvest_job(message: Any, limit: int = 3) -> None:
     from core import social_harvester
 
+    entries: list[dict[str, Any]] = []
+    error_text = ""
     async with _link_lock:
         try:
             entries = await asyncio.to_thread(social_harvester.harvest_ideas_from_social, limit)
-            text = _harvest_report(entries)
         except Exception as exc:  # noqa: BLE001
             LOGGER.exception("Quét ý tưởng hài khỉ từ MXH thất bại.")
-            text = f"❌ Quét ý tưởng hài khỉ thất bại: {html.escape(str(exc)[:300])}"
+            error_text = f"❌ Quét ý tưởng hài khỉ thất bại: {html.escape(str(exc)[:300])}"
+    if error_text:
+        try:
+            await message.reply_text(
+                error_text[:3900], parse_mode=ParseMode.HTML, disable_web_page_preview=True,
+                reply_markup=_add_mode_markup(),
+            )
+        except Exception:  # noqa: BLE001
+            LOGGER.exception("Không gửi được thông báo lỗi quét hài khỉ lên Telegram.")
+        return
+    if not entries:
+        try:
+            await message.reply_text(
+                _harvest_report([]), parse_mode=ParseMode.HTML, disable_web_page_preview=True,
+                reply_markup=_add_mode_markup(),
+            )
+        except Exception:  # noqa: BLE001
+            LOGGER.exception("Không gửi được kết quả quét hài khỉ lên Telegram.")
+        return
+    for entry in entries:
+        try:
+            await message.reply_text(
+                _harvest_entry_text(entry)[:3900],
+                parse_mode=ParseMode.HTML,
+                disable_web_page_preview=True,
+                reply_markup=_harvest_entry_markup(entry["id"]),
+            )
+        except Exception:  # noqa: BLE001
+            LOGGER.exception("Không gửi được thẻ duyệt ý tưởng hài khỉ lên Telegram.")
+        await asyncio.sleep(0.25)
+
+
+async def _generate_script_from_bank_entry(query: Any, entry_id: str) -> None:
+    """User approved a scanned idea → ask Gemini to write the 3-scene script and send for video approval."""
+    from core.gemini.idea_generator import generate_skill_ideas
+    from core.tele.approval_bot import send_draft_ideas
+
+    entry = next((e for e in bank.load() if e.get("id") == entry_id), None)
+    if entry is None:
+        await query.answer("Ý tưởng này không còn trong kho.", show_alert=True)
+        return
+    await query.answer("⏳ Đang gửi Gemini viết kịch bản…")
     try:
-        await message.reply_text(
-            text[:3900], parse_mode=ParseMode.HTML, disable_web_page_preview=True,
-            reply_markup=_add_mode_markup(),
+        await query.edit_message_text(
+            f"⏳ <b>Đã duyệt ý tưởng</b> — đang gửi Gemini viết kịch bản 3 cảnh…\n\n"
+            f"<i>{html.escape(_short(entry['text'], 300))}</i>",
+            parse_mode=ParseMode.HTML,
+            disable_web_page_preview=True,
         )
-    except Exception:  # noqa: BLE001
-        LOGGER.exception("Không gửi được kết quả quét hài khỉ lên Telegram.")
+    except BadRequest:
+        pass
+    try:
+        ideas = await asyncio.to_thread(generate_skill_ideas, entry["text"], 1)
+    except Exception as exc:  # noqa: BLE001
+        LOGGER.exception("Gemini không viết được kịch bản từ ý tưởng %s.", entry_id)
+        try:
+            await query.edit_message_text(
+                f"❌ <b>Gemini viết kịch bản thất bại:</b> {html.escape(str(exc)[:300])}\n\n"
+                f"<i>{html.escape(_short(entry['text'], 260))}</i>",
+                parse_mode=ParseMode.HTML,
+                reply_markup=_harvest_entry_markup(entry_id),
+            )
+        except BadRequest:
+            pass
+        return
+    bank.mark_used(entry_id, "telegram_approved")
+    try:
+        await query.edit_message_text(
+            f"✅ <b>Đã duyệt &amp; tạo xong kịch bản bằng Gemini!</b>\n"
+            f"<i>{html.escape(_short(entry['text'], 260))}</i>",
+            parse_mode=ParseMode.HTML,
+            disable_web_page_preview=True,
+        )
+    except BadRequest:
+        pass
+    await send_draft_ideas(ideas, bot=query.get_bot())
 
 
 # ---------------------------------------------------------------- entry points
 
 async def handle_command(message: Any, args: list[str]) -> None:
     """/y [ý tưởng | link | nguon <url>] — with text: add it; without: show the bank."""
+    if args and args[0].lower() in {"quet", "quét", "scan"}:
+        limit = int(args[1]) if len(args) >= 2 and args[1].isdigit() else 3
+        await start_social_harvest(message, limit)
+        return
     if args and args[0].lower() in {"nguon", "nguồn", "source"}:
         rest = " ".join(args[1:]).strip()
         if rest:
@@ -422,6 +527,17 @@ async def handle_callback(query: Any) -> None:
     if action == "social":
         await query.answer("🐒 Đang quét video hài khỉ & tách voice…")
         await start_social_harvest(query.message, int(arg) if arg.isdigit() else 3)
+        return
+    if action == "gen":
+        await _generate_script_from_bank_entry(query, arg)
+        return
+    if action == "skip":
+        bank.remove(arg)
+        await query.answer("Đã bỏ qua")
+        try:
+            await query.edit_message_text("🗑 <i>Đã bỏ qua ý tưởng này.</i>", parse_mode=ParseMode.HTML)
+        except BadRequest:
+            pass
         return
     if action == "src":
         await query.answer()

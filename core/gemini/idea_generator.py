@@ -108,15 +108,23 @@ _POLICY_SAFE_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     (r"\bhôi nách\b", "mùi dầu nhớt"),
     (r"\bhôi lách\b", "mùi dầu nhớt"),
     (r"\blàm tình\b", "chung tình"),
-    (r"\bđuổi đánh\b", "trách mắng"),
+    (r"\bđuổi đánh\b", "trêu đùa"),
+    (r"\bcãi nhau\b", "tranh luận vui"),
+    (r"\barguing\b", "chatting playfully"),
+    (r"\bargument\b", "playful debate"),
+    (r"\bscolding\b", "teasing lightly"),
+    (r"\bfurious(?:ly)?\b", "comically surprised"),
+    (r"\bangry\b", "puzzled"),
+    (r"\bangrily\b", "animatedly"),
+    (r"\byelling\b", "speaking enthusiastically"),
+    (r"\bshouting\b", "speaking animatedly"),
     (r"\buncontrollable\b", "hearty"),
     (r"\bhysterical(?:ly)?\b", "joyful"),
     (r"\bviolently\b", "playfully"),
     (r"\bviolent\b", "lively"),
-    (r"\bfuriously\b", "sternly"),
-    (r"\baggressively\b", "firmly"),
-    (r"\bsheer rage\b", "great frustration"),
-    (r"\brage\b", "frustration"),
+    (r"\baggressively\b", "animatedly"),
+    (r"\bsheer rage\b", "comic disbelief"),
+    (r"\brage\b", "comic disbelief"),
     (r"\bscreaming\b", "exclaiming"),
     (r"\bslapping\b", "patting"),
     (r"\bgloating,? triumphant\b", "cheerful, playful"),
@@ -135,6 +143,37 @@ def sanitize_flow_prompt(prompt: str) -> str:
             flags=re.IGNORECASE,
         )
     return cleaned
+
+
+def rewrite_policy_safe_prompt(prompt: str, attempt: int = 1) -> str:
+    """Rewrite a Flow video prompt that was flagged by Flow's policy filter so it can be retried
+    on the same account. Keeps characters (@khi, @nguoi), positions, setting, and comic intent,
+    while softening any wording/action that could trigger safety filters.
+    """
+    sanitized = sanitize_flow_prompt(prompt)
+    instruction = (
+        "Google Flow just rejected the video prompt below with: "
+        "'This generation might violate our policies. Please try a different prompt.'\n"
+        f"This is safety rewrite attempt #{attempt}. Rewrite the prompt so it passes Google Flow's "
+        "safety filter 100% cleanly:\n"
+        "- KEEP all character tags (@khi, @nguoi, @Voice_Khi, @Voice_Nguoi), LEFT/RIGHT positions, "
+        "outfits, Vietnamese dialogue format, and lighthearted comedy tone.\n"
+        "- REMOVE or SOFTEN anything that might trigger safety filters: arguing/fighting/anger/scolding, "
+        "pointing aggressively, money/cash/scamming/debt words, weapons/tools raised, insults, distress, "
+        "or harsh Vietnamese slang. Turn conflict into friendly, playful, family-friendly banter.\n"
+        "- If the Vietnamese dialogue itself contains harsh/sensitive words (money scam, hitting, insulting), "
+        "soften those Vietnamese words slightly while keeping the joke funny.\n"
+        "- Return ONLY the rewritten prompt text (no markdown fences, no explanations).\n\n"
+        f"ORIGINAL PROMPT:\n{sanitized}"
+    )
+    try:
+        rewritten = _call_gemini_api(instruction, temperature=0.5, json_mode=False).strip()
+        rewritten = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", rewritten).strip()
+        if rewritten and len(rewritten) >= 20:
+            return sanitize_flow_prompt(rewritten)
+    except Exception as exc:  # noqa: BLE001
+        LOGGER.warning("Gemini không sửa được prompt vi phạm chính sách (%s); dùng bản lọc từ khóa.", exc)
+    return sanitized
 
 
 def _clean_scene_prompt(prompt: str) -> str:

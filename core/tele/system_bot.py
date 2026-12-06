@@ -18,6 +18,7 @@ import logging
 import os
 import subprocess
 import time
+from pathlib import Path
 from typing import Any
 
 from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup
@@ -34,6 +35,8 @@ CALLBACK_PREFIX = "sys:"
 ACCOUNT_COMMANDS = ["account", "accounts", "tai_khoan"]
 SERVER_COMMANDS = ["server", "he_thong"]
 SOCIAL_API_COMMANDS = ["check_api", "checkapi", "kiemtra_api", "mxh"]
+CLEANUP_COMMANDS = ["don_dep", "clean", "xoa_video"]
+DOWNLOADS_DIR = STORAGE_DIR / "downloads"
 CONTROL_STATE_FILE = STORAGE_DIR / "tele_control_state.json"
 
 _background_tasks: set[asyncio.Task] = set()
@@ -263,7 +266,10 @@ def server_keyboard(has_workers: bool, can_run: bool) -> InlineKeyboardMarkup:
     if can_run:
         first_row.append(InlineKeyboardButton("▶️ Chạy hàng đợi", callback_data=f"{CALLBACK_PREFIX}run"))
     rows = [first_row] if first_row else []
-    rows.append([InlineKeyboardButton("🔄 Restart server", callback_data=f"{CALLBACK_PREFIX}rst")])
+    rows.append([
+        InlineKeyboardButton("🧹 Dọn video downloads", callback_data=f"{CALLBACK_PREFIX}cln"),
+        InlineKeyboardButton("🔄 Restart server", callback_data=f"{CALLBACK_PREFIX}rst"),
+    ])
     rows.append(
         [
             InlineKeyboardButton("🔄 Làm mới", callback_data=f"{CALLBACK_PREFIX}srv"),
@@ -465,7 +471,147 @@ async def handle_callback(query: Any, update_id: int | None = None) -> None:
         await send_social_api_check(query.message)
         return
 
+    if action == "cln":
+        await query.answer()
+        await _edit(query, cleanup_text(), cleanup_keyboard())
+        return
+
+    if action == "cln:3":
+        deleted, freed = await asyncio.to_thread(clean_downloads, 3)
+        note = (
+            f"✅ Đã xóa <b>{deleted}</b> file cũ (&gt;3 ngày), giải phóng <b>{_fmt_bytes(freed)}</b>."
+            if deleted
+            else "ℹ️ Không có file nào cũ hơn 3 ngày trong storage/downloads."
+        )
+        await query.answer("Đã dọn xong" if deleted else "Không có file cũ")
+        await _edit(query, cleanup_text(note), cleanup_keyboard())
+        return
+
+    if action == "cln:all":
+        total_files, total_bytes, _, _ = downloads_stats()
+        if not total_files:
+            await query.answer("Thư mục đang trống")
+            await _edit(query, cleanup_text("ℹ️ Không có video nào để xóa."), cleanup_keyboard())
+            return
+        await query.answer()
+        await _edit(
+            query,
+            f"⚠️ <b>Xác nhận xóa TẤT CẢ {total_files} file ({_fmt_bytes(total_bytes)}) trong storage/downloads?</b>\n"
+            "Hành động này không thể hoàn tác (file .gitkeep được giữ lại).",
+            InlineKeyboardMarkup(
+                [
+                    [
+                        InlineKeyboardButton("🗑 Xác nhận xóa HẾT", callback_data=f"{CALLBACK_PREFIX}cln:all!"),
+                        InlineKeyboardButton("⬅️ Thôi", callback_data=f"{CALLBACK_PREFIX}cln"),
+                    ]
+                ]
+            ),
+        )
+        return
+
+    if action == "cln:all!":
+        deleted, freed = await asyncio.to_thread(clean_downloads, 0)
+        note = f"✅ Đã xóa toàn bộ <b>{deleted}</b> file, giải phóng <b>{_fmt_bytes(freed)}</b>."
+        await query.answer(f"Đã xóa {deleted} file")
+        await _edit(query, cleanup_text(note), cleanup_keyboard())
+        return
+
     await query.answer()
+
+
+# ---------------------------------------------------------------- downloads cleanup
+
+def _fmt_bytes(num_bytes: int) -> str:
+    if num_bytes >= 1024 ** 3:
+        return f"{num_bytes / (1024 ** 3):.2f} GB"
+    if num_bytes >= 1024 ** 2:
+        return f"{num_bytes / (1024 ** 2):.1f} MB"
+    if num_bytes >= 1024:
+        return f"{num_bytes / 1024:.1f} KB"
+    return f"{num_bytes} B"
+
+
+def downloads_stats(directory: Path | None = None, old_days: int = 3) -> tuple[int, int, int, int]:
+    """Return (total_files, total_bytes, old_files, old_bytes) under storage/downloads (skipping .gitkeep)."""
+    root = directory or DOWNLOADS_DIR
+    if not root.is_dir():
+        return 0, 0, 0, 0
+    cutoff = time.time() - old_days * 86_400
+    total_files = total_bytes = old_files = old_bytes = 0
+    for path in root.rglob("*"):
+        if not path.is_file() or path.name == ".gitkeep":
+            continue
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        total_files += 1
+        total_bytes += st.st_size
+        if st.st_mtime < cutoff:
+            old_files += 1
+            old_bytes += st.st_size
+    return total_files, total_bytes, old_files, old_bytes
+
+
+def clean_downloads(older_than_days: int = 0, directory: Path | None = None) -> tuple[int, int]:
+    """Delete files in storage/downloads (keeping .gitkeep). Returns (deleted_count, freed_bytes)."""
+    root = directory or DOWNLOADS_DIR
+    if not root.is_dir():
+        return 0, 0
+    cutoff = time.time() - older_than_days * 86_400 if older_than_days > 0 else float("inf")
+    deleted = freed = 0
+    for path in list(root.rglob("*")):
+        if not path.is_file() or path.name == ".gitkeep":
+            continue
+        try:
+            st = path.stat()
+            if older_than_days > 0 and st.st_mtime >= cutoff:
+                continue
+            path.unlink()
+            deleted += 1
+            freed += st.st_size
+        except OSError:
+            continue
+    # Clean empty subdirectories inside storage/downloads
+    for sub in sorted((p for p in root.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
+        try:
+            if not any(sub.iterdir()):
+                sub.rmdir()
+        except OSError:
+            pass
+    return deleted, freed
+
+
+def cleanup_text(note: str = "") -> str:
+    total_files, total_bytes, old_files, old_bytes = downloads_stats()
+    lines = [
+        "🧹 <b>Dọn dẹp bộ nhớ — storage/downloads</b>",
+        f"📁 Tổng số file video/tạm: <b>{total_files}</b> file (<b>{_fmt_bytes(total_bytes)}</b>)",
+        f"🕒 File cũ hơn 3 ngày: <b>{old_files}</b> file (<b>{_fmt_bytes(old_bytes)}</b>)",
+    ]
+    if note:
+        lines += ["", note]
+    return "\n".join(lines)
+
+
+def cleanup_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("🧹 Xóa file cũ (>3 ngày)", callback_data=f"{CALLBACK_PREFIX}cln:3"),
+                InlineKeyboardButton("🗑 Xóa TẤT CẢ", callback_data=f"{CALLBACK_PREFIX}cln:all"),
+            ],
+            [
+                InlineKeyboardButton("🔄 Làm mới", callback_data=f"{CALLBACK_PREFIX}cln"),
+                InlineKeyboardButton("✖️ Đóng", callback_data=f"{CALLBACK_PREFIX}close"),
+            ],
+        ]
+    )
+
+
+async def send_cleanup(message: Any) -> None:
+    text = await asyncio.to_thread(cleanup_text)
+    await message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=cleanup_keyboard())
 
 
 def format_social_api_report(results: dict[str, dict[str, Any]]) -> str:

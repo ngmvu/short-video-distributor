@@ -68,15 +68,17 @@ _generation_failure_baseline = 0
 
 
 async def _count_failed_tiles(page: Any) -> int:
-    """Failed tiles have no <flow-video-tile>, so scan every grid tile on the page."""
+    """Scan every grid tile on the page for <flow-error-tile> or failure text."""
     try:
         return await page.evaluate(
             """([markers, titles]) => Array.from(
                 document.querySelectorAll('flow-grid-tile-container[role="group"]')
             ).filter(el => {
+                if (el.querySelector('flow-error-tile')) return true;
                 const text = (el.innerText || '').trim().toLowerCase();
                 if (!text) return false;
-                const firstLine = text.split('\\n')[0].replace(/^warning\\s*/, '').trim();
+                const lines = text.split('\\n').map(l => l.trim()).filter(l => l && l !== 'warning');
+                const firstLine = (lines[0] || '').replace(/^warning\\s*/, '').trim();
                 return markers.some(m => text.includes(m)) || titles.includes(firstLine);
             }).length""",
             [list(_TILE_FAILURE_MARKERS), list(_TILE_FAILURE_TITLES)],
@@ -106,7 +108,13 @@ class FlowProfile:
 
 _POLICY_BLOCK_TEXTS = (
     "might violate our policies",
+    "violate our policies",
     "failed video generation",
+    "có thể vi phạm các chính sách",
+    "vi phạm các chính sách của chúng tôi",
+    "vi phạm chính sách",
+    "thử một câu lệnh khác",
+    "try a different prompt",
 )
 _CREDIT_EXHAUSTED_TEXTS = (
     "out of credits",
@@ -247,13 +255,28 @@ def describe_profile_order(profiles: list[FlowProfile]) -> str:
 
 
 async def _count_policy_block_messages(page: Any) -> int:
+    tile_hits = 0
+    try:
+        evaluated = await page.evaluate(
+            """(markers) => Array.from(document.querySelectorAll('flow-error-tile')).filter(el => {
+                const text = (el.innerText || '').toLowerCase();
+                return markers.some(m => text.includes(m));
+            }).length""",
+            list(_POLICY_BLOCK_TEXTS),
+        )
+        if isinstance(evaluated, int):
+            tile_hits = evaluated
+    except Exception:
+        tile_hits = 0
     total = 0
     for text in _POLICY_BLOCK_TEXTS:
         try:
-            total += await page.get_by_text(text, exact=False).count()
+            count = await page.get_by_text(text, exact=False).count()
+            if isinstance(count, int):
+                total += count
         except Exception:
             continue
-    return total
+    return max(tile_hits, total)
 
 
 async def _count_credit_exhausted_messages(page: Any) -> int:
@@ -2134,21 +2157,46 @@ async def generate_video_clips(item_id: str, idea: dict[str, Any]) -> list[Path]
                         idea.get("title", item_id),
                         headless,
                     )
-                    batch_clips, _ = await _generate_agent_multi_scene_clips(
-                        page=page,
-                        context=context,
-                        auth_file=profile.auth_file,
-                        selectors=_flow_selectors(idea.get("duration_seconds", 20)),
-                        script_text=script_text,
-                        item_id=item_id,
-                        idea=sub_idea,
-                        base_name=base_name,
-                        expected_count=expected_count,
-                        render_timeout_ms=render_timeout_ms,
-                        headless=headless,
-                        project_url_override=profile.project_url,
-                        profile_name=profile.name,
-                    )
+                    try:
+                        max_policy_rewrites = max(0, int(get_setting("FLOW_POLICY_REWRITE_RETRIES", "2")))
+                    except (KeyError, ValueError):
+                        max_policy_rewrites = 2
+                    current_script_text = script_text
+                    batch_clips: list[Path] = []
+                    for rewrite_attempt in range(max_policy_rewrites + 1):
+                        try:
+                            batch_clips, _ = await _generate_agent_multi_scene_clips(
+                                page=page,
+                                context=context,
+                                auth_file=profile.auth_file,
+                                selectors=_flow_selectors(idea.get("duration_seconds", 20)),
+                                script_text=current_script_text,
+                                item_id=item_id,
+                                idea=sub_idea,
+                                base_name=base_name,
+                                expected_count=expected_count,
+                                render_timeout_ms=render_timeout_ms,
+                                headless=headless,
+                                project_url_override=profile.project_url,
+                                profile_name=profile.name,
+                            )
+                            break
+                        except FlowPolicyViolationError:
+                            if rewrite_attempt >= max_policy_rewrites:
+                                raise
+                            from core.gemini.idea_generator import rewrite_policy_safe_prompt
+
+                            LOGGER.warning(
+                                "⚠️ [Profile: %s] Flow Agent bị từ chối do chính sách. "
+                                "Dừng chờ ngay, sửa lại prompt an toàn hơn (lần %d/%d) và thử lại ngay bằng chính tài khoản '%s'...",
+                                profile.name,
+                                rewrite_attempt + 1,
+                                max_policy_rewrites,
+                                profile.name,
+                            )
+                            current_script_text = await asyncio.to_thread(
+                                rewrite_policy_safe_prompt, current_script_text, rewrite_attempt + 1
+                            )
                     for pos, clip_path in enumerate(batch_clips):
                         fallback_num = missing_scene_nums[min(pos, len(missing_scene_nums) - 1)]
                         s_num = _extract_scene_number_from_clip_path(clip_path, fallback_num)
@@ -2213,26 +2261,53 @@ async def generate_video_clips(item_id: str, idea: dict[str, Any]) -> list[Path]
                             headless,
                             job_uses_agent_tab,
                         )
-                        clip = await _generate_one_clip(
-                            page,
-                            context,
-                            profile.auth_file,
-                            _flow_selectors(seconds),
-                            video_prompt,
-                            label,
-                            item_id,
-                            idea,
-                            filename,
-                            render_timeout_ms,
-                            use_agent_tab=job_uses_agent_tab,
-                            headless=headless,
-                            character_tags=character_tags,
-                            expected_dialogue=dialogue,
-                            project_url_override=profile.project_url,
-                            duration_seconds=seconds,
-                            ingredient_tags=ingredient_tags,
-                            profile_name=profile.name,
-                        )
+                        try:
+                            max_policy_rewrites = max(0, int(get_setting("FLOW_POLICY_REWRITE_RETRIES", "2")))
+                        except (KeyError, ValueError):
+                            max_policy_rewrites = 2
+                        current_prompt = video_prompt
+                        clip: Path | None = None
+                        for rewrite_attempt in range(max_policy_rewrites + 1):
+                            try:
+                                clip = await _generate_one_clip(
+                                    page,
+                                    context,
+                                    profile.auth_file,
+                                    _flow_selectors(seconds),
+                                    current_prompt,
+                                    label,
+                                    item_id,
+                                    idea,
+                                    filename,
+                                    render_timeout_ms,
+                                    use_agent_tab=job_uses_agent_tab,
+                                    headless=headless,
+                                    character_tags=character_tags,
+                                    expected_dialogue=dialogue,
+                                    project_url_override=profile.project_url,
+                                    duration_seconds=seconds,
+                                    ingredient_tags=ingredient_tags,
+                                    profile_name=profile.name,
+                                )
+                                break
+                            except FlowPolicyViolationError:
+                                if rewrite_attempt >= max_policy_rewrites:
+                                    raise
+                                from core.gemini.idea_generator import rewrite_policy_safe_prompt
+
+                                LOGGER.warning(
+                                    "⚠️ [Profile: %s] %s bị Flow từ chối do chính sách. "
+                                    "Dừng chờ ngay, sửa lại prompt an toàn hơn (lần %d/%d) và thử lại bằng chính tài khoản '%s'...",
+                                    profile.name,
+                                    label,
+                                    rewrite_attempt + 1,
+                                    max_policy_rewrites,
+                                    profile.name,
+                                )
+                                current_prompt = await asyncio.to_thread(
+                                    rewrite_policy_safe_prompt, current_prompt, rewrite_attempt + 1
+                                )
+                        assert clip is not None
                         completed_scene_clips[s_num] = clip
                         _active_profile_name = profile.name
                         LOGGER.info(
