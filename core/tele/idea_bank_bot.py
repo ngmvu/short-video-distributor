@@ -524,6 +524,44 @@ async def _run_social_harvest_job(message: Any, limit: int = 3, platform: str = 
         await asyncio.sleep(0.25)
 
 
+async def _watch_antigravity_output(
+    bot: Any, out_file: Any, idea_text: str, timeout_seconds: int = 240
+) -> None:
+    """Poll for Antigravity's JSON output file (zero terminal commands on IDE) and send draft to Telegram."""
+    from pathlib import Path
+
+    from core import antigravity_bridge as ag
+    from core.config import get_setting
+    from core.tele.approval_bot import send_draft_ideas
+
+    target = Path(out_file)
+    deadline = asyncio.get_running_loop().time() + timeout_seconds
+    while asyncio.get_running_loop().time() < deadline:
+        await asyncio.sleep(2.0)
+        try:
+            ideas = await asyncio.to_thread(ag.consume_output_file, target)
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.warning("File JSON từ Antigravity (%s) chưa hợp lệ: %s", target.name, exc)
+            continue
+        if ideas:
+            LOGGER.info("Đã nhận %d kịch bản từ Antigravity (%s); đang gửi lên Telegram.", len(ideas), target.name)
+            await send_draft_ideas(ideas, bot=bot)
+            return
+    LOGGER.warning("Hết thời gian chờ Antigravity ghi file %s cho ý tưởng '%s'.", target.name, idea_text[:60])
+    if bot is not None:
+        try:
+            await bot.send_message(
+                chat_id=get_setting("TELEGRAM_CHAT_ID"),
+                text=(
+                    f"⚠️ Đã quá {timeout_seconds // 60} phút chưa thấy Antigravity ghi file "
+                    f"<code>{html.escape(target.name)}</code>. Kiểm tra cửa sổ Antigravity trên máy chủ."
+                ),
+                parse_mode=ParseMode.HTML,
+            )
+        except Exception:
+            pass
+
+
 async def _generate_script_from_bank_entry(query: Any, entry_id: str) -> None:
     """User approved a scanned idea → send to Antigravity (0 API key) or Gemini API to write the 3-scene script."""
     from core import antigravity_bridge as ag
@@ -559,12 +597,21 @@ async def _generate_script_from_bank_entry(query: Any, entry_id: str) -> None:
             return
         bank.mark_used(entry_id, "antigravity_approved")
         conv_short = str(res.get("conversation_id") or "")[:8]
+        out_file_raw = str(res.get("output_file") or "")
+        if out_file_raw:
+            from pathlib import Path
+
+            watcher = asyncio.create_task(
+                _watch_antigravity_output(query.get_bot(), Path(out_file_raw), entry["text"])
+            )
+            _background_tasks.add(watcher)
+            watcher.add_done_callback(_background_tasks.discard)
         try:
             await query.edit_message_text(
                 f"🤖 <b>Đã gửi sang Antigravity viết kịch bản (0 Gemini API key)!</b>"
                 + (f" (phiên <code>{html.escape(conv_short)}</code>)" if conv_short else "")
                 + f"\n<i>{html.escape(_short(entry['text'], 260))}</i>\n\n"
-                "⏳ Đợi ~20–40 giây, kịch bản 3 cảnh sẽ tự động gửi lại Telegram để bạn bấm tạo video Flow.",
+                "⏳ Đợi ~20–40 giây, bot sẽ tự đọc file JSON và gửi kịch bản 3 cảnh về Telegram (không cần bấm Allow trên IDE).",
                 parse_mode=ParseMode.HTML,
                 disable_web_page_preview=True,
             )

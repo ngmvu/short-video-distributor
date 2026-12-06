@@ -8,6 +8,7 @@ and runs `scripts/push_script_to_telegram.py` to send the draft back to Telegram
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import time
@@ -90,19 +91,122 @@ def is_bridge_configured() -> bool:
     return bool(cfg["ls_address"] and cfg["csrf_token"])
 
 
+def output_file_for(entry_id: str = "") -> Path:
+    safe_id = "".join(ch for ch in (entry_id or "req") if ch.isalnum() or ch in {"-", "_"})[:24] or "req"
+    return STORAGE_DIR / f"antigravity_out_{safe_id}.json"
+
+
+def normalize_antigravity_ideas(raw: Any) -> list[dict[str, Any]]:
+    """Normalize script JSON written by Antigravity into Flow-ready idea dicts."""
+    from core.gemini.idea_generator import (
+        SKILL_SCENE_SECONDS,
+        _clean_scene_prompt,
+        _normalize_social_posts,
+        _opt_setting,
+        apply_dialogue_block,
+        build_dialogue_block,
+    )
+
+    items = raw if isinstance(raw, list) else ([raw] if isinstance(raw, dict) else [])
+    if not items:
+        raise ValueError("File JSON không chứa kịch bản hợp lệ.")
+    char1_tag = _opt_setting("CHARACTER_1_TAG", "@khi")
+    char1_voice = _opt_setting("CHARACTER_1_VOICE", "@Voice_Khi")
+    char2_tag = _opt_setting("CHARACTER_2_TAG", "@nguoi")
+    char2_voice = _opt_setting("CHARACTER_2_VOICE", "@Voice_Nguoi")
+    voices = {char1_tag: char1_voice, char2_tag: char2_voice}
+
+    normalized: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("scenes"), list) or not item["scenes"]:
+            continue
+        idea = dict(item)
+        idea["title"] = str(idea.get("title") or "Kịch bản hài Antigravity").strip()
+        idea["character_1"] = {"ingredient": char1_tag}
+        idea["character_2"] = {"ingredient": char2_tag}
+        for scene in idea["scenes"]:
+            if not isinstance(scene, dict):
+                continue
+            lines = scene.get("lines") if isinstance(scene.get("lines"), list) else []
+            if lines:
+                speakers = [str(line.get("speaker") or char2_tag).strip() for line in lines if isinstance(line, dict)]
+                first_speaker = speakers[0] if speakers else char2_tag
+                other = char1_tag if first_speaker == char2_tag else char2_tag
+                scene["speakers"] = speakers
+                scene["dialogue"] = " | ".join(
+                    f'{line["speaker"]}: "{line["text"]}"'
+                    for line in lines
+                    if isinstance(line, dict) and line.get("text")
+                )
+                scene["first_frame"] = f"{first_speaker} + {other}"
+                scene["voice"] = voices.get(first_speaker, "") if len(speakers) == 1 else ""
+                if isinstance(scene.get("prompt"), str):
+                    scene["prompt"] = apply_dialogue_block(
+                        _clean_scene_prompt(scene["prompt"]),
+                        build_dialogue_block(lines, char1_tag, char2_tag),
+                    )
+            else:
+                scene.setdefault("first_frame", f"{char2_tag} + {char1_tag}")
+                scene.setdefault("voice", "")
+                if isinstance(scene.get("prompt"), str):
+                    scene["prompt"] = _clean_scene_prompt(scene["prompt"])
+            scene["duration"] = str(scene.get("duration") or f"{SKILL_SCENE_SECONDS}s")
+            scene.setdefault("type", "dialogue")
+        idea["scenes"][-1]["type"] = "punchline"
+        idea["duration_seconds"] = SKILL_SCENE_SECONDS * len(idea["scenes"])
+        idea["total_duration_label"] = f"~{idea['duration_seconds']} giây ({len(idea['scenes'])} cảnh × 10s)"
+        idea["skill"] = "antigravity (SKILL.md)"
+
+        caption = str(idea.get("caption") or "").strip()
+        bait = str(idea.get("engagement_prompt") or "").strip()
+        hashtags = str(idea.get("hashtags") or "#haihuoc #reelsfb #khibietnoi").strip()
+        youtube_title = str(idea.get("youtube_title") or idea["title"]).strip()
+        posts = {
+            platform: {"title": idea["title"], "caption": caption, "hashtags": hashtags}
+            for platform in ("tiktok", "facebook")
+        }
+        posts["youtube"] = {
+            "title": youtube_title,
+            "caption": "\n\n".join(part for part in (caption, bait) if part),
+            "hashtags": hashtags if "#shorts" in hashtags.lower() else f"{hashtags} #Shorts".strip(),
+        }
+        idea["social_posts"] = _normalize_social_posts(
+            posts, fallback_title=idea["title"], scenes=idea["scenes"],
+            fallback_caption=caption, fallback_hashtags=hashtags,
+        )
+        normalized.append(idea)
+    if not normalized:
+        raise ValueError("Không có kịch bản nào có đủ danh sách scenes.")
+    return normalized
+
+
+def consume_output_file(out_file: Path) -> list[dict[str, Any]] | None:
+    """If Antigravity has written a valid JSON script at `out_file`, normalize & remove it."""
+    if not out_file.is_file() or out_file.stat().st_size == 0:
+        return None
+    try:
+        raw = json.loads(out_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None  # file may still be mid-write
+    ideas = normalize_antigravity_ideas(raw)
+    try:
+        out_file.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return ideas
+
+
 def build_antigravity_script_prompt(
     idea_text: str,
     entry_id: str = "",
     source_title: str = "",
     source_url: str = "",
 ) -> str:
-    """Build the self-contained instruction for Antigravity to write a SKILL script and push it to Telegram."""
+    """Build a file-only instruction for Antigravity (NO terminal command needed → zero permission popups)."""
     from core import skill_store
 
-    safe_id = "".join(ch for ch in (entry_id or "req") if ch.isalnum() or ch in {"-", "_"})[:24] or "req"
-    out_file = STORAGE_DIR / f"antigravity_out_{safe_id}.json"
+    out_file = output_file_for(entry_id)
     skill_path = skill_store.active_path()
-    push_script = ROOT_DIR / "scripts" / "push_script_to_telegram.py"
     source_note = ""
     if source_title or source_url:
         source_note = f"\nNguồn tham khảo (chỉ lấy tình huống, KHÔNG chép thoại gốc): {source_title} {source_url}".strip()
@@ -113,7 +217,7 @@ def build_antigravity_script_prompt(
         "3 cảnh × 10 giây, câu chốt vô lý-mà-đúng, không từ bạo lực/nhạy cảm để qua filter Google Flow & bật kiếm tiền).\n"
         f"2. Viết ĐÚNG 1 kịch bản 3 cảnh hoàn chỉnh cho tình huống sau:\n"
         f"   TÌNH HUỐNG: {idea_text}{source_note}\n"
-        f"3. Ghi kết quả JSON (object hoặc list 1 object) vào file `{out_file}` với đúng cấu trúc:\n"
+        f"3. CHỈ dùng công cụ ghi file (`write_file`, Overwrite=true) để lưu kết quả JSON hợp lệ vào đúng đường dẫn `{out_file}` với cấu trúc:\n"
         '   {\n'
         '     "title": "<tên video ngắn, gây tò mò>",\n'
         '     "setting": "<bối cảnh SET_LOCK>",\n'
@@ -138,9 +242,8 @@ def build_antigravity_script_prompt(
         '       }\n'
         '     ]\n'
         '   }\n'
-        f"4. Chạy ngay lệnh sau để gửi kịch bản vừa viết thẳng lên Telegram cho người dùng bấm tạo video Flow:\n"
-        f'   `"{ROOT_DIR / ".venv" / "Scripts" / "python.exe"}" "{push_script}" "{out_file}"`\n'
-        "5. Thực hiện luôn không cần hỏi lại người dùng."
+        "4. QUAN TRỌNG: KHÔNG chạy bất kỳ lệnh terminal nào (`run_command`). Bot Telegram đang tự động theo dõi file JSON đó "
+        "và sẽ gửi kịch bản lên Telegram ngay sau khi bạn ghi xong file."
     )
 
 
@@ -195,5 +298,10 @@ def dispatch_script_to_antigravity(
     data = resp.json() if resp.content else {}
     conv = data.get("conversation") if isinstance(data, dict) else {}
     conv_id = str((conv or {}).get("id") or "")
+    out_file = output_file_for(entry_id)
+    try:
+        out_file.unlink(missing_ok=True)
+    except OSError:
+        pass
     LOGGER.info("Đã đẩy ý tưởng '%s' sang Antigravity conversation %s.", idea_text[:60], conv_id)
-    return {"ok": True, "conversation_id": conv_id, "title": body["title"]}
+    return {"ok": True, "conversation_id": conv_id, "title": body["title"], "output_file": str(out_file)}
