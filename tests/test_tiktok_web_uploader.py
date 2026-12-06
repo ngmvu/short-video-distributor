@@ -26,6 +26,8 @@ class FakeLocator:
             return p.uploaded_at is not None
         if s in tt.POST_BUTTONS:
             return p.uploaded_at is not None and not p.posted and s == tt.POST_BUTTONS[0]
+        if s in tt.POST_NOW_BUTTONS:
+            return p.post_now_modal and s == 'text="Post now"'
         if s in tt.DISMISS_POPUP_BUTTONS:
             return p.tour_popup and s == tt.DISMISS_POPUP_BUTTONS[0]
         if s in tt.CAPTCHA_SELECTORS:
@@ -62,22 +64,40 @@ class FakeLocator:
             self.page.tour_popup = False
             self.page.clicks.append(self.selector)
             return
+        if self.selector in tt.POST_NOW_BUTTONS:
+            self.page.post_now_modal = False
+            self.page.posted = True
+            self.page.url = "https://www.tiktok.com/tiktokstudio/content"
+            self.page.clicks.append(self.selector)
+            return
         if self.page.tour_popup:
             raise RuntimeError("Locator.click: Timeout 30000ms exceeded (overlay intercepting pointer events)")
         self.page.clicks.append(self.selector)
         if self.selector in tt.POST_BUTTONS:
-            self.page.posted = True
-            self.page.url = "https://www.tiktok.com/tiktokstudio/content"
+            if self.page.confirm_post_now:
+                self.page.post_now_modal = True
+            else:
+                self.page.posted = True
+                self.page.url = "https://www.tiktok.com/tiktokstudio/content"
 
     def scroll_into_view_if_needed(self) -> None:
         return None
 
 
 class FakeStudio:
-    def __init__(self, *, login_wall: bool = False, captcha_after_upload: bool = False, tour_popup: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        login_wall: bool = False,
+        captcha_after_upload: bool = False,
+        tour_popup: bool = False,
+        confirm_post_now: bool = False,
+    ) -> None:
         self.url = ""
         self.login_wall, self.captcha_after_upload = login_wall, captcha_after_upload
         self.tour_popup = tour_popup
+        self.confirm_post_now = confirm_post_now
+        self.post_now_modal = False
         self.captcha = False
         self.uploaded_at: str | None = None
         self.posted = False
@@ -156,6 +176,13 @@ class UploaderTests(unittest.TestCase):
         self.assertIn(tt.CAPTION_EDITORS[0], page.clicks)
         self.assertIn(tt.POST_BUTTONS[0], page.clicks)
 
+    def test_clicks_post_now_on_continue_to_post_modal_even_when_not_button_tag(self) -> None:
+        page = FakeStudio(confirm_post_now=True)
+        result = self._run(page)
+        self.assertTrue(result["success"])
+        self.assertFalse(page.post_now_modal)
+        self.assertIn('text="Post now"', page.clicks)
+
     def test_launch_uses_real_chrome_profile_args_without_automation_banner(self) -> None:
         playwright = MagicMock()
         tt.launch(playwright)
@@ -164,6 +191,7 @@ class UploaderTests(unittest.TestCase):
         self.assertFalse(kwargs["headless"])
         self.assertTrue(kwargs["chromium_sandbox"])
         self.assertIn("--enable-automation", kwargs["ignore_default_args"])
+        self.assertIn("--no-sandbox", kwargs["ignore_default_args"])
         self.assertIn("--disable-blink-features=AutomationControlled", kwargs["args"])
         self.assertIn("--profile-directory=Default", kwargs["args"])
         self.assertIn("--start-maximized", kwargs["args"])

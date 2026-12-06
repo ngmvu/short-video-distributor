@@ -67,6 +67,8 @@ DISMISS_POPUP_BUTTONS = (
     'button:text-is("Không, cảm ơn")',
     '[class*="react-joyride"] button[data-action="primary"]',
     '[class*="react-joyride"] button[data-action="close"]',
+    'text="Got it"',
+    'text="Đã hiểu"',
 )
 CAPTCHA_SELECTORS = (
     "#captcha-verify-container",
@@ -87,6 +89,14 @@ POSTED_RE = re.compile(
 POST_NOW_BUTTONS = (
     'button:text-is("Post now")',
     'button:text-is("Đăng ngay")',
+    '[role="button"]:text-is("Post now")',
+    '[role="button"]:text-is("Đăng ngay")',
+    'button:has-text("Post now")',
+    'button:has-text("Đăng ngay")',
+    '[role="dialog"] >> text="Post now"',
+    '[role="dialog"] >> text="Đăng ngay"',
+    'text="Post now"',
+    'text="Đăng ngay"',
     'button:text-is("Continue to post")',
     'button:text-is("Tiếp tục đăng")',
 )
@@ -95,7 +105,6 @@ CHROME_ARGS = (
     "--disable-blink-features=AutomationControlled",
     "--no-first-run",
     "--no-default-browser-check",
-    "--disable-infobars",
 )
 
 
@@ -145,7 +154,7 @@ def launch(playwright: Any, *, force_window: bool = False) -> Any:
         "user_data_dir": str(profile_dir()),
         "headless": False if force_window else headless(),
         "chromium_sandbox": True,
-        "ignore_default_args": ["--enable-automation"],
+        "ignore_default_args": ["--enable-automation", "--no-sandbox"],
         "args": [*CHROME_ARGS, f"--profile-directory={profile_name()}"],
         "no_viewport": True,
     }
@@ -305,7 +314,12 @@ def _wait_until_posted(page: Any, timeout_s: float) -> None:
         # "Continue to post?" (content check still running) → post now.
         post_now = _first_visible(page, POST_NOW_BUTTONS)
         if post_now is not None:
-            post_now.click()
+            try:
+                post_now.click()
+                LOGGER.info("TikTok: đã bấm 'Post now / Đăng ngay' trên hộp thoại xác nhận.")
+                page.wait_for_timeout(1500)
+            except Exception:  # noqa: BLE001 — modal may be animating; retry next poll
+                pass
         url = str(page.url or "")
         if "/tiktokstudio/content" in url or "/tiktokstudio/upload" not in url:
             return
