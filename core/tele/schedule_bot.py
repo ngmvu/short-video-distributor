@@ -64,7 +64,12 @@ def cancel(chat_id: str | int) -> None:
 
 def _platform_line(config: dict[str, Any], platform: str) -> str:
     icon = {"youtube": "▶️", "facebook": "📘"}[platform]
-    name = {"youtube": "YouTube (API, hẹn đúng giờ)", "facebook": "Facebook Reels (Graph API)"}[platform]
+    fb_name = (
+        "Facebook Reels (gửi Tele tự đăng)"
+        if ps.facebook_delivery(config) == "telegram"
+        else "Facebook Reels (Graph API)"
+    )
+    name = {"youtube": "YouTube (API, hẹn đúng giờ)", "facebook": fb_name}[platform]
     if not ps.platform_enabled(config, platform):
         return f"{icon} {name}: <b>Tắt</b>"
     outro = "có outro mời đăng ký" if ps.platform_outro(config, platform) else "không outro"

@@ -252,6 +252,51 @@ class ScheduleConfigTests(StorageIsolation):
         self.assertIsNone(status["publish_at"])
         self.assertTrue(status["facebook"]["success"])
 
+    def test_facebook_manual_telegram_delivery_skips_fb_api_and_sends_video_caption(self) -> None:
+        import main
+
+        idea = _idea("Khỉ bán vàng", 8)
+        idea["social_posts"]["facebook"] = {
+            "title": "Khỉ bán vàng",
+            "caption": "Chú tưởng hời ai ngờ dính bẫy!",
+            "hashtags": "#haihuoc #reelsfb #khibietnoi",
+        }
+        status, publish = self._publish(
+            {
+                "platforms": ["youtube", "facebook"],
+                "facebook_delivery": "telegram",
+                "outro": {"youtube": True, "facebook": False},
+            },
+            [{"youtube": {"success": True, "url": "https://youtu.be/x"}}],
+        )
+        # Only YouTube API is called; Facebook Graph API is NOT called
+        self.assertEqual(publish.call_count, 1)
+        configs = publish.call_args.kwargs["platform_configs"]
+        self.assertTrue(configs["youtube"]["enabled"])
+        self.assertFalse(configs["facebook"]["enabled"])
+        self.assertTrue(status["facebook"]["manual"])
+        self.assertEqual(status["facebook"]["video"], "clean.mp4")
+        self.assertIn("#haihuoc", status["facebook"]["caption"])
+
+        # _publish_scheduled_item sends video + copy-ready caption/hashtag to Telegram
+        with tempfile.TemporaryDirectory() as tmp:
+            fb_file = Path(tmp) / "clean.mp4"
+            fb_file.write_bytes(b"mp4-bytes")
+            status["facebook"]["video_path"] = str(fb_file)
+            status["facebook"]["caption"] = "Chú tưởng hời!\n\n#haihuoc #reelsfb"
+            item = {"id": "x", "idea": idea, "schedule": {"publish_at": _at(19, 0).isoformat()}}
+            bot = MagicMock(send_message=AsyncMock())
+            with patch("core.publish_schedule.publish_scheduled", return_value=status), \
+                    patch.object(main, "save_publish_report"), \
+                    patch.object(main, "get_setting", return_value="42"), \
+                    patch("core.tele.notifier._send_single_video_file", new_callable=AsyncMock) as send_vid:
+                _run(main._publish_scheduled_item(item, Path("raw.mp4"), bot))
+            send_vid.assert_awaited_once()
+            self.assertEqual(bot.send_message.await_count, 2)
+            caption_msg = bot.send_message.await_args_list[1].kwargs["text"]
+            self.assertIn("Caption &amp; Hashtag" if "&amp;" in caption_msg else "Caption & Hashtag", caption_msg)
+            self.assertIn("#haihuoc #reelsfb", caption_msg)
+
 
 class ScheduleBotTests(StorageIsolation):
     def _bot(self) -> MagicMock:
@@ -290,7 +335,7 @@ class ScheduleBotTests(StorageIsolation):
         self.assertTrue(ps.platform_enabled(ps.load_config(), "facebook"))
         text = schedule_bot.config_text(ps.load_config())
         self.assertIn("▶️ YouTube (API, hẹn đúng giờ): <b>Tắt</b>", text)
-        self.assertIn("📘 Facebook Reels (Graph API): <b>Bật</b> · có outro mời đăng ký", text)
+        self.assertIn("📘 Facebook Reels (gửi Tele tự đăng): <b>Bật</b> · có outro mời đăng ký", text)
 
     def test_tick_sends_ideas_with_schedule_then_manual_approval_queues_it(self) -> None:
         ps.update_config(enabled=True, slots=["19:00"], lead_hours=3, ideas_per_slot=2)

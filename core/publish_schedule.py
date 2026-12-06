@@ -46,7 +46,8 @@ DEFAULTS: dict[str, Any] = {
     "logo_mode": "",  # "remove" (xóa ✦) | "sticker" (che bằng nhãn dán) — hiding the logo is mandatory
     "append_outro": True,  # legacy single switch; youtube_outro / facebook_outro win when present
     "youtube_enabled": True,  # YouTube Shorts via the API, scheduled for the slot
-    "facebook_enabled": True,  # Facebook Reels via Graph API
+    "facebook_enabled": True,  # Facebook Reels (gửi Tele tự đăng hoặc Graph API)
+    "facebook_delivery": "telegram",  # "telegram" (gửi video + caption/hashtag lên Tele tự đăng) | "api" (Graph API)
     "youtube_outro": None,  # None = follow append_outro
     "facebook_outro": False,  # Reels go out without the subscribe outro by default
     "meme": "off",  # 🎭 "off" | "auto" (Gemini picks) | "random" | a meme id (core.meme_library)
@@ -254,12 +255,36 @@ def schedule_for(publish_at: datetime, config: dict[str, Any] | None = None) -> 
     return {
         "publish_at": publish_at.astimezone().isoformat(timespec="seconds"),
         "platforms": platforms,
+        "facebook_delivery": facebook_delivery(config),
         "remove_logo": True,
         "logo_mode": logo_mode(config),
         "outro": outro,
         "append_outro": any(outro.values()),  # read by older code / reports
         "meme": meme_choice(config),
     }
+
+
+def facebook_delivery(settings: dict[str, Any]) -> str:
+    """'telegram' (send ready video + caption/hashtags to Telegram for manual posting) or 'api'."""
+    return "api" if str(settings.get("facebook_delivery") or "").strip().lower() == "api" else "telegram"
+
+
+def format_facebook_manual_caption(idea: dict[str, Any]) -> str:
+    """Copy-ready caption + hashtags for manual Facebook Reels posting."""
+    from core.social_uploader import _append_tags, parse_hashtags
+
+    social_posts = idea.get("social_posts") or {}
+    fb_post = social_posts.get("facebook") or {}
+    yt_post = social_posts.get("youtube") or {}
+    title = str(fb_post.get("title") or idea.get("title") or "").strip()
+    caption = str(fb_post.get("caption") or idea.get("caption") or yt_post.get("caption") or "").strip()
+    if title and caption and title != caption and not caption.startswith(title):
+        body = f"{title}\n\n{caption}".strip()
+    else:
+        body = caption or title
+    raw_tags = fb_post.get("hashtags") or idea.get("hashtags") or yt_post.get("hashtags") or ""
+    tags = [t for t in parse_hashtags(raw_tags) if t.lower() != "shorts"]
+    return _append_tags(body, tags)
 
 
 def describe_time(iso: str) -> str:
@@ -420,10 +445,13 @@ def publish_scheduled(
             "hashtags": parse_hashtags(str(fb_post.get("hashtags") or yt_post.get("hashtags") or "")),
         },
     }
+    fb_manual = fb_enabled and str(schedule.get("facebook_delivery") or "").strip().lower() == "telegram"
     statuses: dict[str, dict[str, Any]] = {}
-    # Same file for every platform → one upload call; different files → one call per file.
+    # Same file for every auto-upload platform → one upload call; different files → one call per file.
     by_file: dict[Path, list[str]] = {}
     for platform, (path, _) in paths.items():
+        if platform == "facebook" and fb_manual:
+            continue
         by_file.setdefault(path, []).append(platform)
     for path, group in by_file.items():
         group_configs = {
@@ -441,5 +469,17 @@ def publish_scheduled(
     status["outro"] = paths.get("youtube", (final_path, False))[1]
     status["publish_at"] = publish_at.isoformat() if publish_at and yt_enabled else None
     if fb_enabled:
-        status["facebook"] = {**(statuses.get("facebook") or {}), "outro": paths["facebook"][1]}
+        if fb_manual:
+            fb_path, fb_outro = paths["facebook"]
+            status["facebook"] = {
+                "success": True,
+                "manual": True,
+                "video_path": str(fb_path),
+                "video": fb_path.name,
+                "outro": fb_outro,
+                "caption": format_facebook_manual_caption(idea),
+                "message": "Gửi video + caption & hashtag lên Telegram để bạn tự đăng Facebook.",
+            }
+        else:
+            status["facebook"] = {**(statuses.get("facebook") or {}), "outro": paths["facebook"][1]}
     return status
