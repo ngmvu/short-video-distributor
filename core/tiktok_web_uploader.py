@@ -298,9 +298,9 @@ def _fill_caption(page: Any, caption: str) -> None:
     if body:
         page.keyboard.insert_text(body)
     for tag in tags:
-        # Typed (not pasted) so the editor turns it into a hashtag; the pause lets its suggestion list
-        # open, and the space closes it without picking another tag.
-        page.keyboard.insert_text(" ")
+        # Typed (not pasted) so the editor keeps the space and turns it into a hashtag; the pause
+        # lets its suggestion list open, and Space closes it without picking another tag.
+        page.keyboard.type(" ", delay=20)
         page.keyboard.type(tag, delay=40)
         page.wait_for_timeout(800)
         page.keyboard.press("Space")
