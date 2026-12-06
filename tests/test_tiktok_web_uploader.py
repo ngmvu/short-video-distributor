@@ -26,6 +26,8 @@ class FakeLocator:
             return p.uploaded_at is not None
         if s in tt.POST_BUTTONS:
             return p.uploaded_at is not None and not p.posted and s == tt.POST_BUTTONS[0]
+        if s in tt.DISMISS_POPUP_BUTTONS:
+            return p.tour_popup and s == tt.DISMISS_POPUP_BUTTONS[0]
         if s in tt.CAPTCHA_SELECTORS:
             return p.captcha and s == tt.CAPTCHA_SELECTORS[0]
         return False
@@ -56,6 +58,12 @@ class FakeLocator:
         self.page.uploaded_at = path
 
     def click(self) -> None:
+        if self.selector in tt.DISMISS_POPUP_BUTTONS:
+            self.page.tour_popup = False
+            self.page.clicks.append(self.selector)
+            return
+        if self.page.tour_popup:
+            raise RuntimeError("Locator.click: Timeout 30000ms exceeded (overlay intercepting pointer events)")
         self.page.clicks.append(self.selector)
         if self.selector in tt.POST_BUTTONS:
             self.page.posted = True
@@ -66,9 +74,10 @@ class FakeLocator:
 
 
 class FakeStudio:
-    def __init__(self, *, login_wall: bool = False, captcha_after_upload: bool = False) -> None:
+    def __init__(self, *, login_wall: bool = False, captcha_after_upload: bool = False, tour_popup: bool = False) -> None:
         self.url = ""
         self.login_wall, self.captcha_after_upload = login_wall, captcha_after_upload
+        self.tour_popup = tour_popup
         self.captcha = False
         self.uploaded_at: str | None = None
         self.posted = False
@@ -137,6 +146,27 @@ class UploaderTests(unittest.TestCase):
         self.assertEqual(page.typed, ["Khỉ lừa chú 😂", " ", "#haihuoc", " ", "#khi"])
         self.assertEqual(page.clicks, [tt.CAPTION_EDITORS[0], tt.POST_BUTTONS[0]])
         self.assertGreaterEqual(page.polls, 2)  # waited while "Uploading" / the button was disabled
+
+    def test_dismisses_tour_popup_before_clicking_caption_and_post(self) -> None:
+        page = FakeStudio(tour_popup=True)
+        result = self._run(page)
+        self.assertTrue(result["success"])
+        self.assertFalse(page.tour_popup)
+        self.assertEqual(page.clicks[0], tt.DISMISS_POPUP_BUTTONS[0])
+        self.assertIn(tt.CAPTION_EDITORS[0], page.clicks)
+        self.assertIn(tt.POST_BUTTONS[0], page.clicks)
+
+    def test_launch_uses_real_chrome_profile_args_without_automation_banner(self) -> None:
+        playwright = MagicMock()
+        tt.launch(playwright)
+        kwargs = playwright.chromium.launch_persistent_context.call_args.kwargs
+        self.assertEqual(kwargs["channel"], "chrome")
+        self.assertFalse(kwargs["headless"])
+        self.assertTrue(kwargs["chromium_sandbox"])
+        self.assertIn("--enable-automation", kwargs["ignore_default_args"])
+        self.assertIn("--disable-blink-features=AutomationControlled", kwargs["args"])
+        self.assertIn("--profile-directory=Default", kwargs["args"])
+        self.assertIn("--start-maximized", kwargs["args"])
 
     def test_dry_run_never_presses_post(self) -> None:
         page = FakeStudio()

@@ -39,13 +39,34 @@ LOGIN_SCRIPT = r".venv\Scripts\python scripts\tiktok_login.py"
 FILE_INPUT = 'input[type="file"]'
 CAPTION_EDITORS = (
     '[data-e2e="caption_container"] [contenteditable="true"]',
+    '.caption-editor [contenteditable="true"]',
     'div.public-DraftEditor-content[contenteditable="true"]',
+    '[contenteditable="true"][role="combobox"]',
+    '[contenteditable="true"][role="textbox"]',
     'div[contenteditable="true"]',
 )
 POST_BUTTONS = (
     'button[data-e2e="post_video_button"]',
+    '[data-e2e="post_video_button"]',
     'button:text-is("Post")',  # exact text: not "Posts" in the side menu
     'button:text-is("Đăng")',
+    '[role="button"]:text-is("Post")',
+    '[role="button"]:text-is("Đăng")',
+)
+DISMISS_POPUP_BUTTONS = (
+    'button:text-is("Got it")',
+    'button:text-is("Đã hiểu")',
+    '[role="button"]:text-is("Got it")',
+    '[role="button"]:text-is("Đã hiểu")',
+    'button:text-is("Skip")',
+    'button:text-is("Bỏ qua")',
+    'button:text-is("Not now")',
+    'button:text-is("Để sau")',
+    'button:text-is("Maybe later")',
+    'button:text-is("No thanks")',
+    'button:text-is("Không, cảm ơn")',
+    '[class*="react-joyride"] button[data-action="primary"]',
+    '[class*="react-joyride"] button[data-action="close"]',
 )
 CAPTCHA_SELECTORS = (
     "#captcha-verify-container",
@@ -63,7 +84,19 @@ POSTED_RE = re.compile(
     r"|Manage your posts|Quản lý bài đăng)",
     re.I,
 )
-POST_NOW_BUTTONS = ('button:text-is("Post now")', 'button:text-is("Đăng ngay")')
+POST_NOW_BUTTONS = (
+    'button:text-is("Post now")',
+    'button:text-is("Đăng ngay")',
+    'button:text-is("Continue to post")',
+    'button:text-is("Tiếp tục đăng")',
+)
+CHROME_ARGS = (
+    "--start-maximized",
+    "--disable-blink-features=AutomationControlled",
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-infobars",
+)
 
 
 class TikTokUploadError(RuntimeError):
@@ -81,6 +114,10 @@ class TikTokVerificationRequired(TikTokUploadError):
 def profile_dir() -> Path:
     configured = (os.getenv("TIKTOK_PROFILE_DIR") or "").strip().strip('"')
     return Path(configured) if configured else STORAGE_DIR / "tiktok_profile"
+
+
+def profile_name() -> str:
+    return (os.getenv("TIKTOK_PROFILE_NAME") or "Default").strip().strip('"') or "Default"
 
 
 def headless() -> bool:
@@ -103,11 +140,13 @@ def split_hashtags(caption: str) -> tuple[str, list[str]]:
 
 
 def launch(playwright: Any, *, force_window: bool = False) -> Any:
-    """Persistent Chrome context on the TikTok profile (Chromium when Chrome is not installed)."""
+    """Persistent real Chrome window on the TikTok profile (Chromium fallback if Chrome missing)."""
     options: dict[str, Any] = {
         "user_data_dir": str(profile_dir()),
         "headless": False if force_window else headless(),
-        "args": ["--start-maximized"],
+        "chromium_sandbox": True,
+        "ignore_default_args": ["--enable-automation"],
+        "args": [*CHROME_ARGS, f"--profile-directory={profile_name()}"],
         "no_viewport": True,
     }
     try:
@@ -166,6 +205,24 @@ def _stop_if_blocked(page: Any, step: str) -> None:
         )
 
 
+def _dismiss_overlays(page: Any, *, max_rounds: int = 3) -> int:
+    """Dismiss TikTok Studio tour/feature popups (e.g. 'New editing features added' -> 'Got it')
+    that cover the form and intercept clicks. Never touches captcha/verification modals."""
+    dismissed = 0
+    for _ in range(max_rounds):
+        btn = _first_visible(page, DISMISS_POPUP_BUTTONS)
+        if btn is None:
+            break
+        try:
+            btn.click()
+            dismissed += 1
+            LOGGER.info("TikTok: đã đóng popup hướng dẫn trên TikTok Studio.")
+            page.wait_for_timeout(400)
+        except Exception:  # noqa: BLE001
+            break
+    return dismissed
+
+
 def _post_button_ready(page: Any) -> Any | None:
     button = _first_visible(page, POST_BUTTONS)
     if button is None:
@@ -202,6 +259,7 @@ def _wait_until_uploaded(page: Any, timeout_s: float) -> Any:
 
 
 def _fill_caption(page: Any, caption: str) -> None:
+    _dismiss_overlays(page)
     editor = None
     deadline = time.monotonic() + 60
     while editor is None and time.monotonic() < deadline:
@@ -212,7 +270,20 @@ def _fill_caption(page: Any, caption: str) -> None:
         shot = _snapshot(page, "no-caption-box")
         raise TikTokUploadError("Không thấy ô caption trên TikTok Studio." + (f" Ảnh: {shot}" if shot else ""))
     body, tags = split_hashtags(caption)
-    editor.click()
+    try:
+        editor.scroll_into_view_if_needed()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        editor.click()
+    except Exception:  # noqa: BLE001 — overlay may have appeared right before click
+        _dismiss_overlays(page)
+        try:
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(300)
+        except Exception:  # noqa: BLE001
+            pass
+        editor.click()
     page.keyboard.press("Control+A")
     page.keyboard.press("Backspace")  # TikTok pre-fills the file name
     if body:
@@ -275,22 +346,35 @@ def upload_video(video_path: str | Path, caption: str, *, dry_run: bool = False)
             context = launch(playwright)
             try:
                 page = context.pages[0] if context.pages else context.new_page()
+                try:
+                    page.bring_to_front()
+                except Exception:  # noqa: BLE001
+                    pass
                 page.goto(UPLOAD_URL, wait_until="domcontentloaded", timeout=90_000)
                 page.wait_for_timeout(3000)
                 _stop_if_blocked(page, "mở trang tải lên")
+                _dismiss_overlays(page)
                 file_input = page.locator(FILE_INPUT).first
                 file_input.wait_for(state="attached", timeout=60_000)
                 file_input.set_input_files(str(video))
                 LOGGER.info("TikTok: đang tải %s lên…", video.name)
                 button = _wait_until_uploaded(page, UPLOAD_TIMEOUT_S)
+                _dismiss_overlays(page)
                 _fill_caption(page, build_caption(caption))
                 if dry_run:
                     shot = _snapshot(page, "dry-run")
                     return {"success": True, "dry_run": True, "id": None, "url": None,
                             "message": f"Chạy thử: đã tải lên và điền caption, CHƯA bấm Đăng. Ảnh: {shot}"}
+                _dismiss_overlays(page)
                 button = _post_button_ready(page) or button
                 button.scroll_into_view_if_needed()
-                button.click()
+                try:
+                    button.click()
+                except Exception:  # noqa: BLE001 — popup appeared right before clicking Post
+                    _dismiss_overlays(page)
+                    button = _post_button_ready(page) or button
+                    button.scroll_into_view_if_needed()
+                    button.click()
                 _wait_until_posted(page, POST_TIMEOUT_S)
                 LOGGER.info("TikTok: đã đăng %s.", video.name)
                 return {"success": True, "id": None, "url": "https://www.tiktok.com/tiktokstudio/content",
