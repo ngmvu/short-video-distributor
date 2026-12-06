@@ -147,6 +147,24 @@ def update_draft_schedule(draft_id: str, **changes: Any) -> dict[str, Any] | Non
         return draft["schedule"]
 
 
+def update_draft_meme_choice(draft_id: str, choice: str) -> dict[str, Any] | None:
+    """Persist a per-draft meme choice on `draft['idea']['meme_choice']` (and queue item if queued)."""
+    ensure_storage()
+    with FileLock(str(QUEUE_LOCK_FILE)):
+        drafts = read_json(DRAFTS_FILE, [])
+        draft = next((d for d in drafts if isinstance(d, dict) and d.get("id") == draft_id), None)
+        if draft is None or not isinstance(draft.get("idea"), dict):
+            return None
+        draft["idea"]["meme_choice"] = choice
+        write_json_atomic(DRAFTS_FILE, drafts)
+        queue = read_json(APPROVED_QUEUE_FILE, [])
+        entry = next((q for q in queue if isinstance(q, dict) and q.get("id") == draft_id), None)
+        if entry is not None and isinstance(entry.get("idea"), dict):
+            entry["idea"]["meme_choice"] = choice
+            write_json_atomic(APPROVED_QUEUE_FILE, queue)
+        return draft["idea"]
+
+
 def enqueue_draft_with_options(draft_id: str, publish: bool, notify_progress: bool = True) -> int:
     """Approve a saved draft with a per-item publish choice.
 

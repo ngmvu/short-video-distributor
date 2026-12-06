@@ -91,6 +91,15 @@ def is_bridge_configured() -> bool:
     return bool(cfg["ls_address"] and cfg["csrf_token"])
 
 
+def is_antigravity_idea(idea: dict[str, Any] | None) -> bool:
+    """Return True when the script/idea was created via Antigravity."""
+    if not isinstance(idea, dict):
+        return False
+    skill = str(idea.get("skill") or "").strip().lower()
+    source = str(idea.get("source") or "").strip().lower()
+    return skill.startswith("antigravity") or source == "antigravity"
+
+
 def output_file_for(entry_id: str = "") -> Path:
     safe_id = "".join(ch for ch in (entry_id or "req") if ch.isalnum() or ch in {"-", "_"})[:24] or "req"
     return STORAGE_DIR / f"antigravity_out_{safe_id}.json"
@@ -156,6 +165,15 @@ def normalize_antigravity_ideas(raw: Any) -> list[dict[str, Any]]:
         idea["duration_seconds"] = SKILL_SCENE_SECONDS * len(idea["scenes"])
         idea["total_duration_label"] = f"~{idea['duration_seconds']} giây ({len(idea['scenes'])} cảnh × 10s)"
         idea["skill"] = "antigravity (SKILL.md)"
+        if "auto_meme" not in idea:
+            idea["auto_meme"] = True
+        plan = dict(idea["meme_plan"]) if isinstance(idea.get("meme_plan"), dict) else {}
+        for field in ("funny_scene", "funny_after_line", "meme_id", "meme_reason"):
+            if idea.get(field) not in (None, "") and field not in plan:
+                plan[field] = idea.get(field)
+        if plan:
+            idea["meme_plan"] = plan
+        idea.setdefault("source", "antigravity")
 
         caption = str(idea.get("caption") or "").strip()
         bait = str(idea.get("engagement_prompt") or "").strip()
@@ -196,27 +214,103 @@ def consume_output_file(out_file: Path) -> list[dict[str, Any]] | None:
     return ideas
 
 
+def _post_create_conversation(
+    title: str,
+    prompt_text: str,
+    tags: list[str],
+    model: str | None = None,
+    timeout: int = 20,
+) -> str:
+    """Create a local Antigravity conversation and return its conversation ID."""
+    cfg = load_bridge_config()
+    if not cfg["ls_address"] or not cfg["csrf_token"]:
+        raise AntigravityBridgeError(
+            "Chưa có thông tin kết nối Antigravity (storage/antigravity_bridge.json). "
+            "Hãy mở Antigravity IDE trên máy chủ và chạy scripts/save_antigravity_bridge.py từ phiên Antigravity."
+        )
+
+    body: dict[str, Any] = {
+        "title": title,
+        "model": (model or cfg["model"] or "flash").strip(),
+        "tags": tags,
+        "prompt": [{"text": prompt_text}],
+    }
+    if cfg["project_id"]:
+        body["projectId"] = cfg["project_id"]
+
+    url = f"http://{cfg['ls_address']}/product.v1.ConversationService/CreateConversation"
+    headers = {
+        "Content-Type": "application/json",
+        "Connect-Protocol-Version": "1",
+        "x-antigravity-csrf-token": cfg["csrf_token"],
+    }
+    try:
+        resp = requests.post(url, json=body, headers=headers, timeout=timeout)
+    except requests.RequestException as exc:
+        raise AntigravityBridgeError(
+            f"Không kết nối được tới Antigravity cục bộ ({cfg['ls_address']}): {exc}"
+        ) from exc
+
+    if resp.status_code != 200:
+        raise AntigravityBridgeError(
+            f"Antigravity từ chối yêu cầu (HTTP {resp.status_code}): {resp.text[:200]}"
+        )
+    data = resp.json() if resp.content else {}
+    conv = data.get("conversation") if isinstance(data, dict) else {}
+    return str((conv or {}).get("id") or "")
+
+
+def _meme_library_prompt_block() -> str:
+    """List available memes for Antigravity script prompts without failing if unavailable."""
+    try:
+        from core import meme_library
+
+        memes = meme_library.list_memes()
+    except Exception:  # noqa: BLE001
+        return ""
+    if not memes:
+        return ""
+    lines = "\n".join(
+        f'     - id "{m["id"]}": {m["name"]} ({float(m.get("duration") or 0):.1f}s)'
+        for m in memes
+    )
+    return (
+        "\n   DANH SÁCH MEME HIỆN CÓ (chọn 1 `meme_id` hợp nhất để ghép ngay sau đoạn cười nhất khi dựng video):\n"
+        f"{lines}\n"
+    )
+
+
 def build_antigravity_script_prompt(
     idea_text: str,
     entry_id: str = "",
     source_title: str = "",
     source_url: str = "",
+    ideas_count: int = 1,
 ) -> str:
     """Build a file-only instruction for Antigravity (NO terminal command needed → zero permission popups)."""
     from core import skill_store
 
     out_file = output_file_for(entry_id)
     skill_path = skill_store.active_path()
+    count = max(1, min(int(ideas_count or 1), 5))
     source_note = ""
     if source_title or source_url:
         source_note = f"\nNguồn tham khảo (chỉ lấy tình huống, KHÔNG chép thoại gốc): {source_title} {source_url}".strip()
+    count_line = (
+        "2. Viết ĐÚNG 1 kịch bản 3 cảnh hoàn chỉnh cho tình huống sau:\n"
+        if count == 1
+        else f"2. Viết ĐÚNG {count} kịch bản 3 cảnh KHÁC NHAU (khác góc tiếp cận / câu chốt) cho tình huống sau (trả về JSON list gồm {count} object):\n"
+    )
+    meme_block = _meme_library_prompt_block()
 
     return (
         f"Bạn là biên kịch hài cho dự án tại `{ROOT_DIR}`.\n"
         f"1. Đọc kỹ file `{skill_path}` và tuân thủ 100% mọi quy tắc (2 nhân vật `@khi` bên TRÁI, `@nguoi` bên PHẢI, "
         "3 cảnh × 10 giây, câu chốt vô lý-mà-đúng, không từ bạo lực/nhạy cảm để qua filter Google Flow & bật kiếm tiền).\n"
-        f"2. Viết ĐÚNG 1 kịch bản 3 cảnh hoàn chỉnh cho tình huống sau:\n"
+        f"{count_line}"
         f"   TÌNH HUỐNG: {idea_text}{source_note}\n"
+        "   Đồng thời đánh dấu cảnh/câu mắc cười nhất để sau khi xóa logo sẽ ghép meme vào đúng chỗ đó."
+        f"{meme_block}\n"
         f"3. CHỈ dùng công cụ ghi file (`write_file`, Overwrite=true) để lưu kết quả JSON hợp lệ vào đúng đường dẫn `{out_file}` với cấu trúc:\n"
         '   {\n'
         '     "title": "<tên video ngắn, gây tò mò>",\n'
@@ -229,6 +323,10 @@ def build_antigravity_script_prompt(
         '     "engagement_prompt": "<câu mồi comment>",\n'
         '     "viral_score": 8.5,\n'
         '     "youtube_title": "<tiêu đề YouTube Shorts <= 90 ký tự #Shorts>",\n'
+        '     "funny_scene": 3,\n'
+        '     "funny_after_line": 2,\n'
+        '     "meme_id": "<id meme hợp nhất trong danh sách (hoặc rỗng nếu không có)>",\n'
+        '     "meme_reason": "<lý do ngắn gọn đoạn này mắc cười nhất & hợp meme>",\n'
         '     "scenes": [\n'
         '       {\n'
         '         "scene_title": "Cảnh 1 — HOOK",\n'
@@ -253,58 +351,64 @@ def dispatch_script_to_antigravity(
     source_title: str = "",
     source_url: str = "",
     timeout: int = 20,
+    ideas_count: int = 1,
 ) -> dict[str, Any]:
     """Create a local Antigravity conversation that writes the script and pushes it to Telegram."""
-    cfg = load_bridge_config()
-    if not cfg["ls_address"] or not cfg["csrf_token"]:
-        raise AntigravityBridgeError(
-            "Chưa có thông tin kết nối Antigravity (storage/antigravity_bridge.json). "
-            "Hãy mở Antigravity IDE trên máy này và nhờ Antigravity cập nhật lại bridge."
-        )
+    out_file = output_file_for(entry_id)
+    try:
+        out_file.unlink(missing_ok=True)
+    except OSError:
+        pass
 
     prompt_text = build_antigravity_script_prompt(
         idea_text=idea_text,
         entry_id=entry_id,
         source_title=source_title,
         source_url=source_url,
+        ideas_count=ideas_count,
     )
-    body: dict[str, Any] = {
-        "title": f"Viết kịch bản hài: {(idea_text or source_title)[:45]}",
-        "model": cfg["model"],
-        "tags": ["telegram-script", "automation"],
-        "prompt": [{"text": prompt_text}],
-    }
-    if cfg["project_id"]:
-        body["projectId"] = cfg["project_id"]
+    title = f"Viết kịch bản hài: {(idea_text or source_title)[:45]}"
+    conv_id = _post_create_conversation(
+        title=title,
+        prompt_text=prompt_text,
+        tags=["telegram-script", "automation"],
+        timeout=timeout,
+    )
+    LOGGER.info("Đã đẩy ý tưởng '%s' sang Antigravity conversation %s.", idea_text[:60], conv_id)
+    return {"ok": True, "conversation_id": conv_id, "title": title, "output_file": str(out_file)}
 
-    url = f"http://{cfg['ls_address']}/product.v1.ConversationService/CreateConversation"
-    headers = {
-        "Content-Type": "application/json",
-        "Connect-Protocol-Version": "1",
-        "x-antigravity-csrf-token": cfg["csrf_token"],
-    }
-    try:
-        resp = requests.post(url, json=body, headers=headers, timeout=timeout)
-    except requests.RequestException as exc:
-        raise AntigravityBridgeError(
-            f"Không kết nối được tới Antigravity cục bộ ({cfg['ls_address']}). "
-            f"Kiểm tra xem Antigravity IDE có đang mở trên máy này không ({exc})."
-        ) from exc
 
-    if resp.status_code != 200:
-        raise AntigravityBridgeError(
-            f"Antigravity từ chối yêu cầu (HTTP {resp.status_code}): {resp.text[:200]}"
-        )
-    data = resp.json() if resp.content else {}
-    conv = data.get("conversation") if isinstance(data, dict) else {}
-    conv_id = str((conv or {}).get("id") or "")
-    out_file = output_file_for(entry_id)
+def generate_ideas_with_antigravity(
+    topic: str,
+    ideas_count: int = 1,
+    entry_id: str = "",
+    timeout_seconds: int = 240,
+) -> list[dict[str, Any]]:
+    """Blocking helper: dispatch a topic to Antigravity and wait for the normalized script list."""
+    req_id = entry_id or f"slot_{int(time.time())}"
+    res = dispatch_script_to_antigravity(
+        idea_text=topic,
+        entry_id=req_id,
+        ideas_count=ideas_count,
+    )
+    out_file = Path(str(res["output_file"]))
+    deadline = time.monotonic() + max(30, int(timeout_seconds))
+    while time.monotonic() < deadline:
+        time.sleep(2.0)
+        try:
+            ideas = consume_output_file(out_file)
+        except ValueError as exc:
+            LOGGER.warning("File JSON từ Antigravity (%s) chưa hợp lệ: %s", out_file.name, exc)
+            continue
+        if ideas:
+            return ideas[: max(1, int(ideas_count or 1))]
     try:
         out_file.unlink(missing_ok=True)
     except OSError:
         pass
-    LOGGER.info("Đã đẩy ý tưởng '%s' sang Antigravity conversation %s.", idea_text[:60], conv_id)
-    return {"ok": True, "conversation_id": conv_id, "title": body["title"], "output_file": str(out_file)}
+    raise AntigravityBridgeError(
+        f"Quá {timeout_seconds // 60} phút chưa thấy Antigravity ghi kịch bản ({out_file.name})."
+    )
 
 
 # ---------------------------------------------------------------- Vibe coding via Telegram
@@ -369,13 +473,6 @@ def dispatch_vibe_code_to_antigravity(
     timeout: int = 20,
 ) -> dict[str, Any]:
     """Create a local Antigravity conversation to execute a coding request from Telegram."""
-    cfg = load_bridge_config()
-    if not cfg["ls_address"] or not cfg["csrf_token"]:
-        raise AntigravityBridgeError(
-            "Chưa có thông tin kết nối Antigravity (storage/antigravity_bridge.json). "
-            "Hãy mở Antigravity IDE trên máy chủ và chạy scripts/save_antigravity_bridge.py từ phiên Antigravity."
-        )
-
     out_file = vibe_output_file_for(req_id)
     try:
         out_file.unlink(missing_ok=True)
@@ -384,34 +481,157 @@ def dispatch_vibe_code_to_antigravity(
 
     prompt_text = build_vibe_code_prompt(instruction, req_id)
     first_line = next((ln.strip() for ln in instruction.splitlines() if ln.strip()), "Vibe code")
-    body: dict[str, Any] = {
-        "title": f"Vibe code (Tele): {first_line[:45]}",
-        "model": (model or cfg["model"] or "flash").strip(),
-        "tags": ["telegram-vibecode", "automation"],
-        "prompt": [{"text": prompt_text}],
-    }
-    if cfg["project_id"]:
-        body["projectId"] = cfg["project_id"]
-
-    url = f"http://{cfg['ls_address']}/product.v1.ConversationService/CreateConversation"
-    headers = {
-        "Content-Type": "application/json",
-        "Connect-Protocol-Version": "1",
-        "x-antigravity-csrf-token": cfg["csrf_token"],
-    }
-    try:
-        resp = requests.post(url, json=body, headers=headers, timeout=timeout)
-    except requests.RequestException as exc:
-        raise AntigravityBridgeError(
-            f"Không kết nối được tới Antigravity cục bộ ({cfg['ls_address']}): {exc}"
-        ) from exc
-
-    if resp.status_code != 200:
-        raise AntigravityBridgeError(
-            f"Antigravity từ chối yêu cầu (HTTP {resp.status_code}): {resp.text[:200]}"
-        )
-    data = resp.json() if resp.content else {}
-    conv = data.get("conversation") if isinstance(data, dict) else {}
-    conv_id = str((conv or {}).get("id") or "")
+    conv_id = _post_create_conversation(
+        title=f"Vibe code (Tele): {first_line[:45]}",
+        prompt_text=prompt_text,
+        tags=["telegram-vibecode", "automation"],
+        model=model,
+        timeout=timeout,
+    )
     LOGGER.info("Đã đẩy yêu cầu vibe code '%s' sang Antigravity conversation %s.", first_line[:60], conv_id)
     return {"ok": True, "conversation_id": conv_id, "output_file": str(out_file)}
+
+
+# ---------------------------------------------------------------- Funniest moment & meme picking via Antigravity
+
+
+def meme_output_file_for(req_id: str = "") -> Path:
+    safe_id = "".join(ch for ch in (req_id or "meme") if ch.isalnum() or ch in {"-", "_"})[:24] or "meme"
+    return STORAGE_DIR / f"antigravity_meme_{safe_id}.json"
+
+
+def build_antigravity_meme_prompt(
+    video_path: Path,
+    duration: float,
+    script_text: str,
+    memes: list[dict[str, Any]],
+    out_file: Path,
+    pauses_list: list[tuple[float, float]] | None = None,
+) -> str:
+    """Build a file-only instruction for Antigravity to watch the logo-free video and pick where to splice a meme."""
+    meme_lines = "\n".join(
+        f'- id "{m["id"]}": {m["name"]} ({float(m.get("duration") or 0):.1f}s)'
+        for m in memes
+    )
+    pick_block = (
+        "\n3. Đồng thời chọn 1 meme phản ứng HỢP NHẤT với khoảnh khắc đó (theo tên/mô tả) trong danh sách:\n"
+        f"{meme_lines}\n"
+        if memes
+        else ""
+    )
+    pause_items = [
+        f"{start:.2f}s–{min(end, duration):.2f}s"
+        for start, end in (pauses_list or [])
+        if start > 0.3
+    ]
+    pause_block = (
+        "\nCác khoảng ngắt nghỉ âm thanh trong video (ưu tiên chọn mốc ngay đầu một khoảng nghỉ để không cắt ngang lời): "
+        + ", ".join(pause_items[:20])
+        + "\n"
+        if pause_items
+        else ""
+    )
+    example_id = memes[0]["id"] if memes else ""
+    return (
+        f"Bạn là biên tập viên video hài ngắn tiếng Việt cho dự án tại `{ROOT_DIR}`.\n"
+        f"1. Dùng `read_file` để XEM và NGHE trực tiếp video (đã xóa logo) tại `{video_path}` "
+        f"(thời lượng {duration:.1f} giây), đồng thời đối chiếu kịch bản ở dưới.\n"
+        "2. Tìm KHOẢNH KHẮC MẮC CƯỜI NHẤT — câu thoại / cú bẻ lái / phản ứng khiến người xem cười to nhất. "
+        f"Chọn mốc thời gian `seconds` (số thực từ 0.5 đến {duration:.1f}) NGAY SAU KHI câu thoại hoặc hành động đó "
+        "kết thúc (không cắt ngang giữa câu nói) để chèn clip meme phản ứng.\n"
+        f"{pause_block}"
+        f"{pick_block}"
+        f"4. CHỈ dùng `write_file` (Overwrite=true) ghi duy nhất 1 JSON object hợp lệ vào `{out_file}`:\n"
+        f'   {{"seconds": 12.4, "meme_id": "{example_id}", "reason": "<lý do ngắn gọn tiếng Việt>"}}\n'
+        "5. QUAN TRỌNG: KHÔNG chạy bất kỳ lệnh terminal nào (`run_command`).\n\n"
+        f"Kịch bản:\n{script_text}"
+    )
+
+
+def find_funniest_moment_with_antigravity(
+    video: Path,
+    duration: float,
+    idea: dict[str, Any] | None,
+    memes: list[dict[str, Any]],
+    script_text: str = "",
+    timeout_seconds: int = 180,
+    pauses_list: list[tuple[float, float]] | None = None,
+) -> dict[str, Any]:
+    """Ask local Antigravity to watch the logo-free video and return {seconds, meme_id, reason}."""
+    import re
+    import shutil
+    import uuid
+    from core.meme_library import GEMINI_VIDEO_LIMIT, _analysis_copy, _script_text
+
+    video = Path(video)
+    req_id = uuid.uuid4().hex[:10]
+    out_file = meme_output_file_for(req_id)
+    try:
+        out_file.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+    temp_clip: Path | None = None
+    clip_for_ag = video.resolve()
+    try:
+        if video.stat().st_size > GEMINI_VIDEO_LIMIT // 3:
+            STORAGE_DIR.mkdir(parents=True, exist_ok=True)
+            proxy_dir = STORAGE_DIR / f"_ag_meme_{req_id}"
+            proxy_dir.mkdir(parents=True, exist_ok=True)
+            clip = _analysis_copy(video, proxy_dir)
+            if clip is not None and clip != video:
+                temp_clip = proxy_dir
+                clip_for_ag = clip.resolve()
+            elif proxy_dir.exists():
+                shutil.rmtree(proxy_dir, ignore_errors=True)
+    except OSError:
+        pass
+
+    resolved_script = script_text or _script_text(idea)
+    prompt_text = build_antigravity_meme_prompt(
+        clip_for_ag, duration, resolved_script, memes, out_file, pauses_list=pauses_list
+    )
+    title = f"Chọn đoạn ghép meme: {str((idea or {}).get('title') or video.stem)[:40]}"
+    try:
+        conv_id = _post_create_conversation(
+            title=title,
+            prompt_text=prompt_text,
+            tags=["telegram-meme", "automation"],
+            timeout=20,
+        )
+        LOGGER.info("Đã gửi video %s sang Antigravity (%s) để tìm đoạn mắc cười & ghép meme.", video.name, conv_id)
+
+        try:
+            env_timeout = int(os.getenv("ANTIGRAVITY_MEME_TIMEOUT_SECONDS", str(timeout_seconds)))
+        except ValueError:
+            env_timeout = timeout_seconds
+        deadline = time.monotonic() + max(30, env_timeout)
+        while time.monotonic() < deadline:
+            time.sleep(2.0)
+            if not out_file.is_file() or out_file.stat().st_size == 0:
+                continue
+            try:
+                raw_text = out_file.read_text(encoding="utf-8").strip()
+                raw_text = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", raw_text).strip()
+                data = json.loads(raw_text)
+            except (OSError, ValueError):
+                continue
+            if not isinstance(data, dict):
+                continue
+            try:
+                seconds = float(data.get("seconds"))
+            except (TypeError, ValueError):
+                continue
+            meme_id = str(data.get("meme_id") or "").strip().strip('"') or None
+            reason = str(data.get("reason") or "")[:300]
+            return {"seconds": seconds, "meme_id": meme_id, "reason": reason, "source": "antigravity"}
+        raise AntigravityBridgeError(
+            f"Quá thời gian chờ Antigravity chọn đoạn ghép meme ({out_file.name})."
+        )
+    finally:
+        try:
+            out_file.unlink(missing_ok=True)
+        except OSError:
+            pass
+        if temp_clip is not None and temp_clip.exists():
+            shutil.rmtree(temp_clip, ignore_errors=True)

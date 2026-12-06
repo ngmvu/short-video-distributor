@@ -341,6 +341,7 @@ async def send_video_to_telegram(
     scene_clips: list[str | Path] | None = None,
     scenes_info: list[dict[str, Any]] | None = None,
     scene_failures: list[dict[str, Any]] | None = None,
+    postprocess_note: str = "",
 ) -> None:
     path = Path(video_path)
     if not path.is_file():
@@ -384,14 +385,19 @@ async def send_video_to_telegram(
                     clip_exc,
                 )
 
-    # 2. Gửi video đã gộp hoàn chỉnh bằng FFmpeg (gốc không chỉnh sửa)
+    # 2. Gửi video đã gộp hoàn chỉnh bằng FFmpeg (hoặc bản đã xóa logo + ghép meme)
+    note_safe = html.escape(postprocess_note[:350]) if postprocess_note else ""
     if valid_clips:
-        full_caption = (
-            f"✅ <b>Kịch bản đã duyệt: {html.escape(title[:600])}</b>\n"
-            f"🎞️ <b>Video hoàn chỉnh (Ghép nối {len(valid_clips)} cảnh bằng FFmpeg — Gốc không chỉnh sửa)</b>"
+        tail = (
+            note_safe
+            if note_safe
+            else f"🎞️ <b>Video hoàn chỉnh (Ghép nối {len(valid_clips)} cảnh bằng FFmpeg — Gốc không chỉnh sửa)</b>"
         )
+        full_caption = f"✅ <b>Kịch bản đã duyệt: {html.escape(title[:600])}</b>\n{tail}"
     else:
-        full_caption = f"✅ Kịch bản đã duyệt: {html.escape(title[:800])}"
+        full_caption = f"✅ Kịch bản đã duyệt: {html.escape(title[:700])}"
+        if note_safe:
+            full_caption += f"\n{note_safe}"
 
     await _send_single_video_file(
         path, full_caption, bot, chat_id, token, _flow_buttons(path, with_publish=True)

@@ -103,6 +103,27 @@ class MemeLibraryTests(MemeIsolation):
         self.assertEqual(plan["meme"]["id"], keep["id"])
         self.assertEqual(plan["at"], 8.0)  # an impossible second → the end
 
+    def test_plan_falls_back_to_script_meme_plan_when_live_analysis_fails(self) -> None:
+        self.add("khỉ lắc đầu")
+        laugh = self.add("ông chú cười sặc")
+        idea = {
+            **_idea("Khỉ", 8, scenes=3),
+            "skill": "antigravity (SKILL.md)",
+            "meme_plan": {
+                "funny_scene": 2,
+                "funny_after_line": 2,
+                "meme_id": laugh["id"],
+                "meme_reason": "khỉ bóc mẽ ở cảnh 2",
+            },
+        }
+        with patch("core.outro._probe", return_value={**VERTICAL, "duration": 24.0}), \
+                patch.object(ml, "find_funniest_moment", side_effect=RuntimeError("no key")), \
+                patch.object(ml, "pauses", return_value=[(15.2, 16.0)]):
+            plan = ml.plan_meme(Path("v-nologo.mp4"), "auto", idea)
+        self.assertEqual(plan["meme"]["id"], laugh["id"])
+        self.assertAlmostEqual(plan["at"], 15.32)
+        self.assertEqual(plan["reason"], "khỉ bóc mẽ ở cảnh 2")
+
     def test_filter_splits_the_video_around_the_meme(self) -> None:
         middle = ml._insert_filter(VERTICAL, MEME, 3.12, 4.0)
         self.assertIn("[mv0]trim=end=3.120", middle)
@@ -294,3 +315,20 @@ class MemeTelegramTests(MemeIsolation):
             self.assertTrue(asyncio.run(meme_bot.handle_video(message)))
         self.assertEqual([m["name"] for m in ml.list_memes()], ["ông chú cười sặc"])
         self.assertEqual(list(ml.MEME_DIR.glob("_incoming-*")), [])  # moved into the library
+
+    def test_antigravity_draft_can_pick_meme_via_meme_bot(self) -> None:
+        meme = self.add("cười sặc")
+        idea = {**_idea("Khỉ", 8), "skill": "antigravity (SKILL.md)", "auto_meme": True}
+        storage.append_pending_draft("ag1", idea, source="antigravity")
+
+        query = self._query("meme:a:ag1")
+        asyncio.run(meme_bot.handle_callback(query))
+        picker = self._buttons(query.edit_message_reply_markup.call_args.kwargs["reply_markup"])
+        self.assertEqual(picker["🎭 cười sặc"], f"meme:aset:ag1:{meme['id']}")
+
+        query = self._query(f"meme:aset:ag1:{meme['id']}")
+        asyncio.run(meme_bot.handle_callback(query))
+        draft = json.loads(self.drafts.read_text(encoding="utf-8"))[0]
+        self.assertEqual(draft["idea"]["meme_choice"], meme["id"])
+        restored = self._buttons(query.edit_message_reply_markup.call_args.kwargs["reply_markup"])
+        self.assertEqual(restored["🎭 Meme (sau xóa logo): 🎭 cười sặc"], "meme:a:ag1")

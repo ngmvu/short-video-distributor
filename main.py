@@ -69,6 +69,60 @@ async def generate_and_send(
     LOGGER.info("Sent %s ideas to the configured Telegram chat.", len(ideas))
 
 
+def _postprocess_video(
+    video_path: Path,
+    item: dict[str, Any],
+    scene_clips: list[Path],
+    publish: bool,
+) -> tuple[Path, dict[str, Any] | None, str]:
+    """Remove Gemini watermark first (per-scene then merge), then splice meme on the clean video.
+
+    Runs for Antigravity-generated scripts (both Telegram-only and publish) and for any published
+    multi-scene or meme-enabled item. Never splices a meme if logo removal fails.
+    """
+    from core.antigravity_bridge import is_antigravity_idea
+    from core.publish_schedule import add_meme, load_config, meme_choice, prepare_video
+    from core.watermark import LogoNotRemovedError, is_logo_free
+
+    idea = item.get("idea") if isinstance(item.get("idea"), dict) else {}
+    is_ag = is_antigravity_idea(idea) or bool(idea.get("auto_meme"))
+    if not publish and not is_ag:
+        return video_path, None, ""
+
+    cfg = load_config()
+    configured_meme = meme_choice(cfg)
+    explicit_choice = str(idea.get("meme_choice") or "").strip()
+    if explicit_choice:
+        want_meme = explicit_choice != "off"
+        resolved_choice = explicit_choice
+    else:
+        want_meme = is_ag or (publish and configured_meme != "off")
+        resolved_choice = "auto" if is_ag else configured_meme
+    if len(scene_clips) <= 1 and not want_meme:
+        return video_path, None, ""
+
+    try:
+        clean_path = prepare_video(Path(video_path), cfg, scene_clips)
+    except LogoNotRemovedError as exc:
+        LOGGER.error("%s", exc)
+        note = f"⚠️ Không xóa được logo ✦ nên chưa ghép meme: {str(exc)[:250]}" if want_meme else ""
+        return video_path, None, note
+
+    if not want_meme or not is_logo_free(clean_path):
+        return clean_path, None, ""
+
+    final_path, meme_info = add_meme(clean_path, {**cfg, "meme": resolved_choice}, idea)
+    if isinstance(meme_info, dict) and meme_info.get("name"):
+        note = f"🧽 Đã xóa logo ✦ & 🎭 ghép meme \"{meme_info['name']}\" ở giây {float(meme_info['at']):.1f}"
+        if meme_info.get("reason"):
+            note += f" — {str(meme_info['reason'])[:200]}"
+    elif isinstance(meme_info, dict) and meme_info.get("error"):
+        note = f"🧽 Đã xóa logo ✦ xong (⚠️ chưa ghép được meme: {str(meme_info['error'])[:200]})"
+    else:
+        note = "🧽 Đã xóa logo ✦ (kho meme trống nên chưa ghép meme)"
+    return final_path, meme_info, note
+
+
 async def _process_one(
     item: dict[str, Any], bot: Bot, publish: bool = True
 ) -> None:
@@ -119,6 +173,21 @@ async def _process_one(
     )
     if not item_publish:
         acknowledge_processed(item_id)
+        postprocess_note = ""
+        if not isinstance(item.get("schedule"), dict):
+            raw_name = video_path.name
+            video_path, _, postprocess_note = await asyncio.to_thread(
+                _postprocess_video, video_path, item, scene_clips, False
+            )
+            if video_path.name != raw_name:
+                await asyncio.to_thread(
+                    save_video_social_metadata,
+                    video_path.name,
+                    social_posts,
+                    idea.get("title", ""),
+                    item_id,
+                )
+        extra_kwargs = {"postprocess_note": postprocess_note} if postprocess_note else {}
         try:
             if scene_clips:
                 await send_video_to_telegram(
@@ -127,6 +196,7 @@ async def _process_one(
                     bot,
                     scene_clips=scene_clips,
                     scenes_info=idea.get("scenes"),
+                    **extra_kwargs,
                     **failure_kwargs,
                 )
             else:
@@ -134,6 +204,7 @@ async def _process_one(
                     str(video_path),
                     idea["title"],
                     bot,
+                    **extra_kwargs,
                     **failure_kwargs,
                 )
             LOGGER.info("Sent approved video %s (and %d scene clips) to Telegram.", item_id, len(scene_clips))
@@ -148,15 +219,18 @@ async def _process_one(
         return
 
     acknowledge_processed(item_id)
-    if len(scene_clips) > 1:
-        # Logo off each scene clip first, then merge the clean clips (publish_to_social checks again).
-        from core.publish_schedule import prepare_video
-        from core.watermark import LogoNotRemovedError
-
-        try:
-            video_path = await asyncio.to_thread(prepare_video, video_path, {}, scene_clips)
-        except LogoNotRemovedError as exc:
-            LOGGER.error("%s", exc)  # publish_to_social retries on the whole video, else refuses
+    raw_name = video_path.name
+    video_path, meme_info, postprocess_note = await asyncio.to_thread(
+        _postprocess_video, video_path, item, scene_clips, True
+    )
+    if video_path.name != raw_name:
+        await asyncio.to_thread(
+            save_video_social_metadata,
+            video_path.name,
+            social_posts,
+            idea.get("title", ""),
+            item_id,
+        )
     platform_configs = {
         platform: {
             "enabled": True,
@@ -184,6 +258,7 @@ async def _process_one(
             "video": video_path.name,
             "video_name": video_path.name,
             "published_at": datetime.now(timezone.utc).isoformat(),
+            **({"meme": meme_info} if meme_info else {}),
             "platform_configs": {
                 platform: {
                     "enabled": True,
@@ -214,6 +289,17 @@ async def _process_one(
             bot=bot,
             **failure_kwargs,
         )
+    if postprocess_note and bot is not None:
+        try:
+            from html import escape
+
+            await bot.send_message(
+                chat_id=get_setting("TELEGRAM_CHAT_ID"),
+                text=escape(postprocess_note),
+                parse_mode=ParseMode.HTML,
+            )
+        except Exception:  # noqa: BLE001
+            LOGGER.warning("Không gửi được thông báo ghép meme lên Telegram.", exc_info=True)
     LOGGER.info("Processed approved video %s at %s.", item_id, video_path)
 
 

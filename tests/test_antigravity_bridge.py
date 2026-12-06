@@ -8,7 +8,9 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from core import antigravity_bridge as ag
+from core import config as app_config
 from core import idea_bank
+from core import meme_library as ml
 from core.tele import idea_bank_bot
 from scripts.push_script_to_telegram import normalize_antigravity_ideas
 
@@ -20,6 +22,7 @@ class AntigravityBridgeTests(unittest.TestCase):
         self.patches = [
             patch.object(ag, "BRIDGE_FILE", root / "antigravity_bridge.json"),
             patch.object(ag, "STORAGE_DIR", root),
+            patch.object(app_config, "RUNTIME_PREFS_FILE", root / "runtime_prefs.json"),
             patch.object(idea_bank, "BANK_FILE", root / "idea_bank.json"),
             patch.object(idea_bank, "STORAGE_DIR", root),
             patch("core.storage.ensure_storage", lambda: None),
@@ -108,6 +111,150 @@ class AntigravityBridgeTests(unittest.TestCase):
         self.assertTrue(vibe_bot.is_waiting(42))
         vibe_bot.cancel(42)
         self.assertFalse(vibe_bot.is_waiting(42))
+
+    def test_antigravity_meme_finder_reads_logo_free_video_and_falls_back_to_gemini(self) -> None:
+        ag.save_bridge_config("127.0.0.1:43210", "secret-csrf", "proj-1", "flash")
+        root = Path(self.tmp.name)
+        video = root / "clip-full-nologo.mp4"
+        video.write_bytes(b"clean-video")
+        memes = [{"id": "m1", "name": "ông chú cười sặc", "duration": 3.0}]
+        idea = {"title": "Khỉ cà khịa", "skill": "antigravity (SKILL.md)", "scenes": []}
+        fake_resp = MagicMock(status_code=200, content=b"{}")
+        fake_resp.json.return_value = {"conversation": {"id": "conv-meme1"}}
+
+        def fake_post(url, json=None, headers=None, timeout=None):
+            # Simulate Antigravity writing the JSON result file as soon as CreateConversation is called.
+            for out in root.glob("antigravity_meme_*.json"):
+                pass
+            prompt_text = json["prompt"][0]["text"]
+            import re
+            match = re.search(r"vào `([^`]+antigravity_meme_[^`]+\.json)`", prompt_text)
+            self.assertIsNotNone(match)
+            Path(match.group(1)).write_text(
+                '{"seconds": 14.5, "meme_id": "m1", "reason": "khỉ chốt câu quá gắt"}',
+                encoding="utf-8",
+            )
+            return fake_resp
+
+        with patch.dict("os.environ", {"ANTIGRAVITY_LS_ADDRESS": "", "ANTIGRAVITY_CSRF_TOKEN": ""}), \
+                patch.object(ag.requests, "post", side_effect=fake_post), \
+                patch.object(ag.time, "sleep", return_value=None), \
+                patch.object(ml, "pauses", return_value=[(14.3, 15.0)]):
+            res = ml.find_funniest_moment(video, 30.0, idea, memes)
+        self.assertEqual(
+            res,
+            {"seconds": 14.5, "meme_id": "m1", "reason": "khỉ chốt câu quá gắt", "source": "antigravity"},
+        )
+        self.assertEqual(list(root.glob("antigravity_meme_*.json")), [])
+
+        # Fallback to Gemini API when Antigravity fails
+        with patch.dict("os.environ", {"ANTIGRAVITY_LS_ADDRESS": "", "ANTIGRAVITY_CSRF_TOKEN": ""}), \
+                patch.object(ag, "find_funniest_moment_with_antigravity", side_effect=RuntimeError("bridge down")), \
+                patch.object(ml, "_ask_gemini", return_value={"seconds": 9.2, "meme_id": "m1", "reason": "gemini"}) as gem:
+            fallback = ml.find_funniest_moment(video, 30.0, idea, memes)
+        gem.assert_called_once()
+        self.assertEqual(fallback["seconds"], 9.2)
+
+    def test_antigravity_process_one_removes_logo_before_splicing_meme(self) -> None:
+        import main
+        from core import publish_schedule as ps
+        from core.watermark import LogoNotRemovedError
+
+        root = Path(self.tmp.name)
+        raw_full = root / "ag-full.mp4"
+        nologo = root / "ag-full-nologo.mp4"
+        nologo_meme = root / "ag-full-nologo-meme.mp4"
+        scene1 = root / "ag-scene1.mp4"
+        scene2 = root / "ag-scene2.mp4"
+        for f in (raw_full, nologo, nologo_meme, scene1, scene2):
+            f.write_bytes(b"mp4")
+
+        idea = {"title": "Ý tưởng Antigravity", "skill": "antigravity (SKILL.md)", "scenes": []}
+        order: list[str] = []
+
+        def fake_prepare(video_path, schedule, clips=None):
+            order.append(f"logo:{Path(video_path).name}")
+            return nologo
+
+        def fake_add_meme(video_path, schedule, idea_arg=None):
+            order.append(f"meme:{Path(video_path).name}:{schedule.get('meme')}")
+            return nologo_meme, {"name": "cười sặc", "at": 11.2, "reason": "chốt lật"}
+
+        bot = MagicMock(send_message=AsyncMock())
+        with patch.object(ps, "CONFIG_FILE", root / "publish_schedule.json"), \
+                patch.object(main, "generate_video", AsyncMock(return_value=raw_full)), \
+                patch.object(main, "get_scene_clips_for_item", return_value=[scene1, scene2]), \
+                patch.object(main, "get_scene_failures_for_item", return_value=[]), \
+                patch.object(main, "save_video_social_metadata"), \
+                patch.object(main, "acknowledge_processed"), \
+                patch.object(main, "send_video_to_telegram", new_callable=AsyncMock) as send_tg, \
+                patch.object(ps, "prepare_video", side_effect=fake_prepare), \
+                patch.object(ps, "add_meme", side_effect=fake_add_meme), \
+                patch("asyncio.to_thread", side_effect=lambda fn, *a, **kw: fn(*a, **kw)):
+            asyncio.run(main._process_one({"id": "ag1", "idea": idea, "publish": False}, bot, publish=False))
+
+        self.assertEqual(order, ["logo:ag-full.mp4", "meme:ag-full-nologo.mp4:auto"])
+        self.assertEqual(send_tg.await_args.args[0], str(nologo_meme))
+        self.assertIn("cười sặc", send_tg.await_args.kwargs["postprocess_note"])
+
+        # Publish=True also runs logo removal -> meme -> publish_to_social
+        order.clear()
+        with patch.object(ps, "CONFIG_FILE", root / "publish_schedule.json"), \
+                patch.object(main, "generate_video", AsyncMock(return_value=raw_full)), \
+                patch.object(main, "get_scene_clips_for_item", return_value=[scene1, scene2]), \
+                patch.object(main, "get_scene_failures_for_item", return_value=[]), \
+                patch.object(main, "save_video_social_metadata"), \
+                patch.object(main, "save_publish_report") as save_rep, \
+                patch.object(main, "acknowledge_processed"), \
+                patch.object(main, "publish_to_social", return_value={"youtube": {"success": True}}) as pub, \
+                patch.object(main, "send_final_report", new_callable=AsyncMock), \
+                patch.object(main, "get_setting", return_value="42"), \
+                patch.object(ps, "prepare_video", side_effect=fake_prepare), \
+                patch.object(ps, "add_meme", side_effect=fake_add_meme), \
+                patch("asyncio.to_thread", side_effect=lambda fn, *a, **kw: fn(*a, **kw)):
+            asyncio.run(main._process_one({"id": "ag2", "idea": idea, "publish": True}, bot, publish=True))
+
+        self.assertEqual(order, ["logo:ag-full.mp4", "meme:ag-full-nologo.mp4:auto"])
+        self.assertEqual(pub.call_args.args[0], str(nologo_meme))
+        self.assertEqual(save_rep.call_args.args[0]["meme"]["name"], "cười sặc")
+
+        # If logo removal fails, add_meme MUST NOT be called!
+        with patch.object(ps, "CONFIG_FILE", root / "publish_schedule.json"), \
+                patch.object(ps, "prepare_video", side_effect=LogoNotRemovedError("no logo")), \
+                patch.object(ps, "add_meme") as never_meme:
+            out_path, meme_info, note = main._postprocess_video(raw_full, {"idea": idea}, [scene1, scene2], False)
+        never_meme.assert_not_called()
+        self.assertEqual(out_path, raw_full)
+        self.assertIsNone(meme_info)
+        self.assertIn("Chưa xóa được logo", note.replace("Không", "Chưa"))
+
+    def test_normalize_preserves_meme_plan_and_prompt_lists_memes(self) -> None:
+        raw = {
+            "title": "Khỉ trêu chú",
+            "funny_scene": 3,
+            "funny_after_line": 2,
+            "meme_id": "m1",
+            "meme_reason": "Cú chốt cực gắt",
+            "scenes": [
+                {
+                    "scene_title": "Cảnh 1",
+                    "duration": "10s",
+                    "lines": [{"speaker": "@khi", "text": "Chú ơi!"}],
+                    "prompt": "Medium two-shot.",
+                }
+            ],
+        }
+        ideas = normalize_antigravity_ideas(raw)
+        self.assertTrue(ideas[0]["auto_meme"])
+        self.assertEqual(ideas[0]["source"], "antigravity")
+        self.assertEqual(
+            ideas[0]["meme_plan"],
+            {"funny_scene": 3, "funny_after_line": 2, "meme_id": "m1", "meme_reason": "Cú chốt cực gắt"},
+        )
+        with patch.object(ml, "list_memes", return_value=[{"id": "m1", "name": "ông chú cười sặc", "duration": 3.2}]):
+            prompt = ag.build_antigravity_script_prompt("Chú sĩ diện", entry_id="e2")
+        self.assertIn("ông chú cười sặc", prompt)
+        self.assertIn('"funny_scene"', prompt)
 
 
 if __name__ == "__main__":

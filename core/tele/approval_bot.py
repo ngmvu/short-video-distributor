@@ -421,6 +421,39 @@ async def send_existing_drafts(bot: Bot | None = None) -> int:
     return len(reusable)
 
 
+def _draft_action_markup(
+    draft_id: str,
+    idea: dict[str, Any] | None = None,
+    regen_label: str = "🔄 Đổi twist khác",
+) -> InlineKeyboardMarkup:
+    from core.antigravity_bridge import is_antigravity_idea
+
+    rows: list[list[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton("🎬 Duyệt → Gửi Tele", callback_data=f"prod_tele:{draft_id}"),
+            InlineKeyboardButton("🚀 Duyệt → Đăng MXH", callback_data=f"prod_pub:{draft_id}"),
+        ],
+    ]
+    if isinstance(idea, dict) and (is_antigravity_idea(idea) or idea.get("auto_meme")):
+        from core import meme_library
+
+        choice = str(idea.get("meme_choice") or "auto")
+        label = meme_library.choice_label(choice)
+        if len(label) > 22:
+            label = label[:21] + "…"
+        rows.append([
+            InlineKeyboardButton(
+                f"🎭 Meme (sau xóa logo): {label}",
+                callback_data=f"meme:a:{draft_id}",
+            )
+        ])
+    rows.append([
+        InlineKeyboardButton(regen_label, callback_data=f"regen_twist:{draft_id}"),
+        InlineKeyboardButton("❌ Bỏ qua", callback_data=f"skip:{draft_id}"),
+    ])
+    return InlineKeyboardMarkup(rows)
+
+
 async def _send_drafts(
     bot: Bot, chat_id: str, drafts: list[dict[str, Any]]
 ) -> None:
@@ -439,29 +472,7 @@ async def _send_drafts(
             )
             status_label = "✅ ĐÃ APPROVE — Đang trong hàng đợi tạo video"
         else:
-            keyboard = InlineKeyboardMarkup(
-                [
-                    [
-                        InlineKeyboardButton(
-                            f"🎬 Duyệt → Gửi Tele",
-                            callback_data=f"prod_tele:{draft['id']}",
-                        ),
-                        InlineKeyboardButton(
-                            f"🚀 Duyệt → Đăng MXH",
-                            callback_data=f"prod_pub:{draft['id']}",
-                        ),
-                    ],
-                    [
-                        InlineKeyboardButton(
-                            "🔄 Đổi twist khác",
-                            callback_data=f"regen_twist:{draft['id']}",
-                        ),
-                        InlineKeyboardButton(
-                            "❌ Bỏ qua", callback_data=f"skip:{draft['id']}"
-                        ),
-                    ],
-                ]
-            )
+            keyboard = _draft_action_markup(draft["id"], draft.get("idea"))
             status_label = None
         LOGGER.info("Sending Telegram approval draft %s/%s.", index, len(drafts))
         for attempt in range(1, 4):
@@ -565,26 +576,7 @@ async def _run_background_regen_twist(
                     d["idea"] = new_idea
                     break
             save_drafts(existing)
-        keyboard = InlineKeyboardMarkup(
-            [
-                [
-                    InlineKeyboardButton(
-                        "🎬 Duyệt → Gửi Tele", callback_data=f"prod_tele:{draft_id}"
-                    ),
-                    InlineKeyboardButton(
-                        "🚀 Duyệt → Đăng MXH", callback_data=f"prod_pub:{draft_id}"
-                    ),
-                ],
-                [
-                    InlineKeyboardButton(
-                        "🔄 Đổi twist khác nữa", callback_data=f"regen_twist:{draft_id}"
-                    ),
-                    InlineKeyboardButton(
-                        "❌ Bỏ qua", callback_data=f"skip:{draft_id}"
-                    ),
-                ],
-            ]
-        )
+        keyboard = _draft_action_markup(draft_id, new_idea, regen_label="🔄 Đổi twist khác nữa")
         if message:
             await message.edit_text(
                 text=_format_idea(new_idea, index, status_label="✨ ĐÃ ĐỔI TWIST MỚI"),

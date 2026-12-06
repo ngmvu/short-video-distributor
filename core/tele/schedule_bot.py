@@ -438,6 +438,7 @@ async def generate_for_slot(
 ) -> int:
     """Topic (your typed idea, else a fresh 🐒 scan of the 📡 sources) → Gemini (active SKILL) →
     drafts carrying the slot → Telegram approval messages. `force_scan`: always scan first."""
+    from core import antigravity_bridge as ag
     from core.config import get_setting
     from core.gemini.idea_generator import generate_skill_ideas
     from core.tele.approval_bot import _format_idea
@@ -458,18 +459,30 @@ async def generate_for_slot(
             )
         ideas: list[dict[str, Any]] = []
         last_error: Exception | None = None
-        for attempt in range(1, GENERATE_ATTEMPTS + 1):
+        if ag.script_writer_mode() == ag.WRITER_ANTIGRAVITY and ag.is_bridge_configured():
             try:
-                ideas = await asyncio.to_thread(generate_skill_ideas, topic["topic"], count)
-                break
-            except Exception as exc:  # noqa: BLE001 — Gemini overload (503/504) is usually temporary
+                ideas = await asyncio.to_thread(
+                    ag.generate_ideas_with_antigravity, topic["topic"], count, f"lich_{key}"
+                )
+            except Exception as exc:  # noqa: BLE001
                 last_error = exc
                 LOGGER.warning(
-                    "Gemini chưa viết được ý tưởng cho lịch %s (lần %d/%d): %s",
-                    when, attempt, GENERATE_ATTEMPTS, exc,
+                    "Antigravity chưa viết được ý tưởng cho lịch %s (%s) — thử Gemini API.",
+                    when, exc,
                 )
-                if attempt < GENERATE_ATTEMPTS:
-                    await asyncio.sleep(RETRY_DELAY_SECONDS)
+        if not ideas:
+            for attempt in range(1, GENERATE_ATTEMPTS + 1):
+                try:
+                    ideas = await asyncio.to_thread(generate_skill_ideas, topic["topic"], count)
+                    break
+                except Exception as exc:  # noqa: BLE001 — Gemini overload (503/504) is usually temporary
+                    last_error = exc
+                    LOGGER.warning(
+                        "Gemini chưa viết được ý tưởng cho lịch %s (lần %d/%d): %s",
+                        when, attempt, GENERATE_ATTEMPTS, exc,
+                    )
+                    if attempt < GENERATE_ATTEMPTS:
+                        await asyncio.sleep(RETRY_DELAY_SECONDS)
         if not ideas:
             exc = last_error or RuntimeError("không rõ lỗi")
             await bot.send_message(
@@ -485,6 +498,8 @@ async def generate_for_slot(
             )
             return 0
         schedule = ps.schedule_for(publish_at, config)
+        if ideas and ag.is_antigravity_idea(ideas[0]) and ps.meme_choice(config) == "off":
+            schedule["meme"] = "auto"
         draft_ids = [uuid.uuid4().hex[:16] for _ in ideas]
         for draft_id, idea in zip(draft_ids, ideas):
             append_pending_draft(draft_id, idea, source="schedule", schedule=schedule)

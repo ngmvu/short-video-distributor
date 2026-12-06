@@ -98,6 +98,64 @@ class ApprovalVideoTests(unittest.TestCase):
         acknowledge.assert_called_once_with("draft-1")
         publish.assert_not_called()
 
+    def test_antigravity_idea_removes_logo_before_inserting_meme(self) -> None:
+        from core import publish_schedule as ps
+        from core.watermark import LogoNotRemovedError
+
+        with tempfile.TemporaryDirectory() as temporary:
+            tmp = Path(temporary)
+            raw_full = tmp / "ag-full.mp4"
+            clean_full = tmp / "ag-full-nologo.mp4"
+            meme_full = tmp / "ag-full-nologo-meme.mp4"
+            for p in (raw_full, clean_full, meme_full):
+                p.write_bytes(b"mp4")
+            scene1 = tmp / "ag-scene1.mp4"
+            scene2 = tmp / "ag-scene2.mp4"
+            scene1.write_bytes(b"s1")
+            scene2.write_bytes(b"s2")
+
+            bot = Mock()
+            bot.send_message = AsyncMock()
+            idea = {"title": "Khỉ hài", "skill": "antigravity (SKILL.md)", "auto_meme": True, "scenes": []}
+            order: list[str] = []
+
+            def fake_prepare(video_path, cfg, clips=None):
+                order.append(f"logo:{Path(video_path).name}")
+                return clean_full
+
+            def fake_add_meme(video_path, cfg, idea_arg):
+                order.append(f"meme:{Path(video_path).name}:{cfg.get('meme')}")
+                return meme_full, {"name": "cười sặc", "at": 12.0, "reason": "chốt hay"}
+
+            with (
+                patch("main.generate_video", new_callable=AsyncMock, return_value=raw_full),
+                patch("main.get_scene_clips_for_item", return_value=[scene1, scene2]),
+                patch("main.send_video_to_telegram", new_callable=AsyncMock) as send_tg,
+                patch("main.acknowledge_processed"),
+                patch("main.save_video_social_metadata"),
+                patch.object(ps, "load_config", return_value={"meme": "off", "logo_mode": "remove"}),
+                patch.object(ps, "prepare_video", side_effect=fake_prepare),
+                patch.object(ps, "add_meme", side_effect=fake_add_meme),
+                patch("asyncio.to_thread", side_effect=lambda func, *args, **kwargs: func(*args, **kwargs)),
+            ):
+                _run_coroutine(main._process_one({"id": "ag-1", "idea": idea}, bot, publish=False))
+
+            self.assertEqual(order, ["logo:ag-full.mp4", "meme:ag-full-nologo.mp4:auto"])
+            self.assertEqual(send_tg.await_args.args[0], str(meme_full))
+            self.assertIn("cười sặc", send_tg.await_args.kwargs["postprocess_note"])
+
+            # If logo removal fails, meme insertion must NOT run
+            with (
+                patch.object(ps, "load_config", return_value={"meme": "off", "logo_mode": "remove"}),
+                patch.object(ps, "prepare_video", side_effect=LogoNotRemovedError("không thấy logo")),
+                patch.object(ps, "add_meme") as never_meme,
+            ):
+                out, info, note = main._postprocess_video(raw_full, {"idea": idea}, [scene1, scene2], False)
+            never_meme.assert_not_called()
+            self.assertEqual(out, raw_full)
+            self.assertIsNone(info)
+            self.assertIn("chưa ghép meme", note)
+
     def test_run_workflow_executes_connected_nodes_in_order(self) -> None:
         order: list[str] = []
         with tempfile.TemporaryDirectory() as temporary:

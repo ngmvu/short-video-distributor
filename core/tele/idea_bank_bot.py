@@ -646,6 +646,9 @@ async def _generate_script_from_bank_entry(query: Any, entry_id: str) -> None:
         except BadRequest:
             pass
         return
+    for idea in ideas:
+        if isinstance(idea, dict):
+            idea.setdefault("auto_meme", True)
     bank.mark_used(entry_id, "telegram_approved")
     try:
         await query.edit_message_text(

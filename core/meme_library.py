@@ -213,7 +213,21 @@ def _ask_gemini(video: Path, prompt: str) -> dict[str, Any]:
 def find_funniest_moment(
     video: Path, duration: float, idea: dict[str, Any] | None, memes: list[dict[str, Any]]
 ) -> dict[str, Any]:
-    """{"seconds": float, "meme_id": str | None, "reason": str} from Gemini watching the video."""
+    """{"seconds": float, "meme_id": str | None, "reason": str} from Antigravity or Gemini watching the video."""
+    from core import antigravity_bridge as ag
+
+    use_ag = (
+        ag.is_antigravity_idea(idea) or ag.script_writer_mode() == ag.WRITER_ANTIGRAVITY
+    ) and ag.is_bridge_configured()
+    if use_ag:
+        try:
+            return ag.find_funniest_moment_with_antigravity(
+                Path(video), duration, idea, memes, script_text=_script_text(idea),
+                pauses_list=pauses(Path(video)),
+            )
+        except Exception as exc:  # noqa: BLE001 — fall back to Gemini API if configured
+            LOGGER.warning("Antigravity không chọn được đoạn chèn meme (%s) — thử Gemini API.", exc)
+
     meme_lines = "\n".join(f'- id "{m["id"]}": {m["name"]} ({float(m.get("duration") or 0):.1f}s)' for m in memes)
     pick = (
         "\nĐồng thời chọn 1 meme phản ứng HỢP NHẤT với khoảnh khắc đó (theo tên/mô tả) trong danh sách:\n"
@@ -237,6 +251,55 @@ def find_funniest_moment(
         raise MemeError(f"Gemini trả số giây không hợp lệ: {data.get('seconds')!r}") from exc
     meme_id = str(data.get("meme_id") or "").strip().strip('"') or None
     return {"seconds": seconds, "meme_id": meme_id, "reason": str(data.get("reason") or "")[:300]}
+
+
+def _fallback_from_script_meme_plan(
+    idea: dict[str, Any] | None,
+    duration: float,
+    gaps: list[tuple[float, float]],
+) -> dict[str, Any]:
+    """Use `idea['meme_plan']` (written by Antigravity with the script) + audio pauses when live video analysis failed."""
+    if not isinstance(idea, dict):
+        return {}
+    plan = idea.get("meme_plan")
+    if not isinstance(plan, dict) or not plan:
+        return {}
+    scenes = [s for s in (idea.get("scenes") or []) if isinstance(s, dict)]
+    try:
+        scene_num = int(plan.get("funny_scene") or 0)
+    except (TypeError, ValueError):
+        scene_num = 0
+    meme_id = str(plan.get("meme_id") or "").strip().strip('"') or None
+    reason = str(plan.get("meme_reason") or "").strip()[:300]
+
+    seconds: float | None = None
+    if scenes and 1 <= scene_num <= len(scenes):
+        per_scene = duration / len(scenes)
+        scene_start = (scene_num - 1) * per_scene
+        scene_end = min(duration, scene_num * per_scene)
+        scene_pauses = [
+            min(start + 0.12, end)
+            for start, end in gaps
+            if scene_start + 0.5 <= start <= scene_end + 0.25
+        ]
+        try:
+            after_line = int(plan.get("funny_after_line") or 0)
+        except (TypeError, ValueError):
+            after_line = 0
+        if scene_pauses:
+            if after_line == 1 and len(scene_pauses) >= 2:
+                seconds = scene_pauses[0]
+            else:
+                seconds = min(scene_pauses, key=lambda c: abs(c - (scene_end - 0.3)))
+        else:
+            seconds = scene_end
+        if not reason:
+            reason = f"đoạn cười nhất ở Cảnh {scene_num} theo kịch bản Antigravity"
+
+    out: dict[str, Any] = {"meme_id": meme_id, "reason": reason, "source": "script_plan"}
+    if seconds is not None:
+        out["seconds"] = seconds
+    return out
 
 
 def pauses(video: Path) -> list[tuple[float, float]]:
@@ -272,8 +335,8 @@ def snap_to_pause(at: float, gaps: list[tuple[float, float]], window: float = SN
 def plan_meme(video: Path, choice: str, idea: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """Which meme goes where: {"meme", "at", "reason"} — None when off or the library is empty.
 
-    choice: "off" | "auto" (Gemini picks the meme) | "random" | a meme id (a deleted one → auto).
-    Gemini always picks the second; when it fails the meme goes at the end (after the punchline).
+    choice: "off" | "auto" (AI picks the meme) | "random" | a meme id (a deleted one → auto).
+    AI always picks the second; when it fails, falls back to script meme_plan, then the end of the video.
     """
     from core.outro import OutroError, _probe
 
@@ -294,18 +357,31 @@ def plan_meme(video: Path, choice: str, idea: dict[str, Any] | None = None) -> d
     answer: dict[str, Any] = {}
     try:
         answer = find_funniest_moment(Path(video), duration, idea, memes if choice == "auto" else [])
-    except Exception as exc:  # noqa: BLE001 — quota / network: fall back to the end of the video
-        LOGGER.warning("Gemini không tìm được đoạn cười nhất (%s) — chèn meme cuối video.", exc)
+    except Exception as exc:  # noqa: BLE001 — quota / network: fall back to script plan or end of video
+        LOGGER.warning("AI không tìm được đoạn cười nhất (%s) — dùng phương án dự phòng.", exc)
+    gaps = pauses(Path(video))
+    seconds = answer.get("seconds")
+    if seconds is None or not 0.5 <= float(seconds) <= duration + 0.5:
+        script_fallback = _fallback_from_script_meme_plan(idea, duration, gaps)
+        if script_fallback:
+            answer = {
+                **script_fallback,
+                **({"meme_id": answer["meme_id"]} if answer.get("meme_id") else {}),
+            }
+            seconds = answer.get("seconds")
     meme = fixed
     if meme is None and choice == "auto":
         meme = next((m for m in memes if m["id"] == answer.get("meme_id")), None)
+        if meme is None and isinstance((idea or {}).get("meme_plan"), dict):
+            plan_id = str(idea["meme_plan"].get("meme_id") or "").strip().strip('"')
+            meme = next((m for m in memes if m["id"] == plan_id), None)
     meme = meme or random.choice(memes)
-    seconds = answer.get("seconds")
     if seconds is None or not 0.5 <= float(seconds) <= duration + 0.5:
         at, reason = duration, "chèn cuối video (Gemini không chỉ được chỗ cười nhất)"
     else:
-        at = min(snap_to_pause(float(seconds), pauses(Path(video))), duration)
-        reason = answer.get("reason") or "đoạn cười nhất theo Gemini"
+        at = min(snap_to_pause(float(seconds), gaps), duration)
+        default_reason = "đoạn cười nhất theo Antigravity" if answer.get("source") == "antigravity" else "đoạn cười nhất theo Gemini"
+        reason = answer.get("reason") or default_reason
     return {"meme": meme, "at": round(at, 2), "reason": reason, "duration": duration}
 
 

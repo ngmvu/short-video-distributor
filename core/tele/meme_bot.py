@@ -262,6 +262,14 @@ def _draft_schedule(draft_id: str) -> dict[str, Any] | None:
     return schedule if isinstance(schedule, dict) and (draft or {}).get("state", "pending") == "pending" else None
 
 
+def _draft_idea(draft_id: str) -> dict[str, Any] | None:
+    from core.storage import DRAFTS_FILE, read_json
+
+    draft = next((d for d in read_json(DRAFTS_FILE, []) if isinstance(d, dict) and d.get("id") == draft_id), None)
+    idea = (draft or {}).get("idea")
+    return idea if isinstance(idea, dict) and (draft or {}).get("state", "pending") == "pending" else None
+
+
 async def handle_callback(query: Any) -> None:
     from core.tele import schedule_bot
 
@@ -372,5 +380,33 @@ async def handle_callback(query: Any) -> None:
         else:
             await query.answer()
         await _restore_draft(query, arg, schedule)
+        return
+    # ---- one Antigravity / auto_meme draft: "a:<draft>" opens, "aset:<draft>:<choice>" saves, "aback:<draft>"
+    if action in {"a", "aset", "aback"}:
+        from core.tele import approval_bot
+
+        idea = _draft_idea(arg)
+        if idea is None:
+            await query.answer("Ý tưởng này đã duyệt hoặc không còn khả dụng.", show_alert=True)
+            return
+        if action == "a":
+            await query.answer("Chọn meme chèn sau khi xóa logo")
+            current = str(idea.get("meme_choice") or "auto")
+            await _edit_markup(query, picker_markup(
+                current, f"{CALLBACK_PREFIX}aset:{arg}:", f"{CALLBACK_PREFIX}aback:{arg}"
+            ))
+            return
+        if action == "aset":
+            choice = arg2 or "off"
+            if choice not in ml.CHOICES and ml.get_meme(choice) is None:
+                await query.answer("Meme này không còn.", show_alert=True)
+                return
+            from core.storage import update_draft_meme_choice
+
+            idea = update_draft_meme_choice(arg, choice) or idea
+            await query.answer(f"🎭 Video này: {ml.choice_label(choice)}")
+        else:
+            await query.answer()
+        await _edit_markup(query, approval_bot._draft_action_markup(arg, idea))
         return
     await query.answer()

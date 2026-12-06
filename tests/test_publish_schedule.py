@@ -49,9 +49,15 @@ class StorageIsolation(unittest.TestCase):
         self.queue = root / "queue.json"
         self.drafts.write_text("[]", encoding="utf-8")
         self.queue.write_text("[]", encoding="utf-8")
+        from core import antigravity_bridge as ag
+        from core import config as app_config
+
         self.patches = [
             patch.object(ps, "CONFIG_FILE", root / "publish_schedule.json"),
             patch.object(ps, "STORAGE_DIR", root),
+            patch.object(app_config, "RUNTIME_PREFS_FILE", root / "runtime_prefs.json"),
+            patch.object(ag, "BRIDGE_FILE", root / "antigravity_bridge.json"),
+            patch.object(ag, "STORAGE_DIR", root),
             patch.object(idea_bank, "BANK_FILE", root / "idea_bank.json"),
             patch.object(idea_bank, "STORAGE_DIR", root),
             patch.object(idea_bank, "refill_from_social", return_value=[]),

@@ -202,15 +202,23 @@ def trend_text(title: str) -> str:
     )
 
 
-def refill_from_social(limit: int = 1) -> list[dict[str, Any]]:
+def refill_from_social(limit: int = 1, skip_gemini_extract: bool | None = None) -> list[dict[str, Any]]:
     """Harvest up to `limit` fresh monkey-comedy situations from the 📡 sources (YouTube / TikTok /
-    Facebook, voice → Whisper → Gemini). Returns the new bank entries ([] when nothing new)."""
+    Facebook, voice → Whisper → Gemini or Antigravity). Returns the new bank entries ([] when nothing new)."""
+    from core import antigravity_bridge as ag
     from core import social_harvester
 
     if not social_harvester.is_enabled():
         return []
+    skip_gemini = (
+        ag.script_writer_mode() == ag.WRITER_ANTIGRAVITY
+        if skip_gemini_extract is None
+        else bool(skip_gemini_extract)
+    )
     try:
-        return social_harvester.harvest_ideas_from_social(limit=limit)
+        return social_harvester.harvest_ideas_from_social(
+            limit=limit, skip_gemini_extract=skip_gemini
+        )
     except Exception as exc:  # noqa: BLE001
         LOGGER.warning("Không lấy được ý tưởng hài khỉ từ MXH (YT/TikTok/FB): %s", exc)
         return []
