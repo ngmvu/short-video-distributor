@@ -113,6 +113,7 @@ def normalize_antigravity_ideas(raw: Any) -> list[dict[str, Any]]:
         _normalize_social_posts,
         _opt_setting,
         apply_dialogue_block,
+        apply_scene_location,
         build_dialogue_block,
     )
 
@@ -159,6 +160,7 @@ def normalize_antigravity_ideas(raw: Any) -> list[dict[str, Any]]:
                 scene.setdefault("voice", "")
                 if isinstance(scene.get("prompt"), str):
                     scene["prompt"] = _clean_scene_prompt(scene["prompt"])
+            apply_scene_location(scene, idea.get("setting", ""))
             scene["duration"] = str(scene.get("duration") or f"{SKILL_SCENE_SECONDS}s")
             scene.setdefault("type", "dialogue")
         idea["scenes"][-1]["type"] = "punchline"
@@ -289,6 +291,7 @@ def build_antigravity_script_prompt(
 ) -> str:
     """Build a file-only instruction for Antigravity (NO terminal command needed → zero permission popups)."""
     from core import skill_store
+    from core.gemini.idea_generator import SCENE_LOCATION_RULE
 
     out_file = output_file_for(entry_id)
     skill_path = skill_store.active_path()
@@ -309,12 +312,13 @@ def build_antigravity_script_prompt(
         "3 cảnh × 10 giây, câu chốt vô lý-mà-đúng, không từ bạo lực/nhạy cảm để qua filter Google Flow & bật kiếm tiền).\n"
         f"{count_line}"
         f"   TÌNH HUỐNG: {idea_text}{source_note}\n"
-        "   Đồng thời đánh dấu cảnh/câu mắc cười nhất để sau khi xóa logo sẽ ghép meme vào đúng chỗ đó."
+        "   Đồng thời đánh dấu cảnh/câu mắc cười nhất để sau khi xóa logo sẽ ghép meme vào đúng chỗ đó.\n"
+        f"   {SCENE_LOCATION_RULE}"
         f"{meme_block}\n"
         f"3. CHỈ dùng công cụ ghi file (`write_file`, Overwrite=true) để lưu kết quả JSON hợp lệ vào đúng đường dẫn `{out_file}` với cấu trúc:\n"
         '   {\n'
         '     "title": "<tên video ngắn, gây tò mò>",\n'
-        '     "setting": "<bối cảnh SET_LOCK>",\n'
+        '     "setting": "<bối cảnh chính suy ra từ nội dung (tiếng Việt)>",\n'
         '     "hook_summary": "<hook>",\n'
         '     "twist_summary": "<cú chốt lật>",\n'
         '     "viral_quote": "<câu chốt đắt nhất>",\n'
@@ -331,12 +335,13 @@ def build_antigravity_script_prompt(
         '       {\n'
         '         "scene_title": "Cảnh 1 — HOOK",\n'
         '         "duration": "10s",\n'
+        '         "location": "<English: nơi cảnh này diễn ra + 3-4 chi tiết nền, theo nội dung cảnh>",\n'
         '         "lines": [\n'
         '           {"speaker": "@nguoi", "text": "<thoại <= 15 chữ>"},\n'
         '           {"speaker": "@khi", "text": "<thoại <= 15 chữ>"}\n'
         '         ],\n'
         '         "type": "dialogue",\n'
-        '         "prompt": "<Prompt Veo/Flow tiếng Anh đầy đủ theo SKILL.md>"\n'
+        '         "prompt": "<Prompt Veo/Flow tiếng Anh đầy đủ theo SKILL.md, có dòng LOCATION: trước FORMAT:>"\n'
         '       }\n'
         '     ]\n'
         '   }\n'

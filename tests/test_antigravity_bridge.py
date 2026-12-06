@@ -85,6 +85,49 @@ class AntigravityBridgeTests(unittest.TestCase):
         self.assertIn("Nhà này tao là nóc!", ideas[0]["scenes"][0]["prompt"])
         self.assertIn("youtube", ideas[0]["social_posts"])
 
+    def test_each_scene_prompt_gets_its_own_location(self) -> None:
+        yard_prompt = (
+            "Scene {n} (10 seconds) — HOOK:\n"
+            "FORMAT: Vertical 9:16, bright natural daylight, outdoor Vietnamese house yard with green "
+            "plants and light stone pavement, static medium-wide two-shot.\n"
+            "DIALOGUE — STRICT SPEAKER ORDER:\n\nAUDIO RULES: Vietnamese only."
+        )
+        raw = {
+            "title": "Đi chợ",
+            "setting": "Chợ quê buổi sáng",
+            "scenes": [
+                {
+                    "location": "busy wet market stall with baskets of fish, morning light",
+                    "lines": [{"speaker": "@nguoi", "text": "Cá này bao nhiêu?"}],
+                    "prompt": yard_prompt.format(n=1),
+                },
+                {   # location only written inside the prompt
+                    "lines": [{"speaker": "@khi", "text": "Rẻ hơn hôm qua!"}],
+                    "prompt": "Scene 2 (10 seconds):\nLOCATION: roadside cafe with plastic stools\n"
+                    "FORMAT: Vertical 9:16.\nAUDIO RULES: none.",
+                },
+                {   # nothing given: falls back to the idea's setting
+                    "lines": [{"speaker": "@khi", "text": "Chú trả tiền nha!"}],
+                    "prompt": "FORMAT: Vertical 9:16.\nAUDIO RULES: none.",
+                },
+            ],
+        }
+        scenes = normalize_antigravity_ideas(raw)[0]["scenes"]
+        first = scenes[0]["prompt"]
+        self.assertTrue(first.startswith("Scene 1 (10 seconds) — HOOK:\nLOCATION (this scene): busy wet market"))
+        self.assertLess(first.index("LOCATION"), first.index("FORMAT:"))
+        self.assertNotIn("house yard", first)  # the old hard-coded backdrop is gone
+        self.assertIn("do not reuse the background", first)
+        self.assertEqual(scenes[1]["location"], "roadside cafe with plastic stools")
+        self.assertEqual(scenes[1]["prompt"].count("LOCATION"), 1)
+        self.assertTrue(scenes[2]["prompt"].startswith("LOCATION (this scene): Chợ quê buổi sáng."))
+
+    def test_script_prompt_asks_for_a_location_per_scene(self) -> None:
+        prompt = ag.build_antigravity_script_prompt("Khỉ đi siêu thị", entry_id="loc")
+        self.assertIn('"location":', prompt)
+        self.assertIn("LUẬT BỐI CẢNH TỪNG CẢNH", prompt)
+        self.assertNotIn("SET_LOCK>", prompt)
+
     def test_vibe_code_dispatch_and_consume_report(self) -> None:
         from core.tele import vibe_bot
 

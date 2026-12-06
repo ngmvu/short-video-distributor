@@ -1389,6 +1389,73 @@ def apply_dialogue_block(prompt: str, block: str) -> str:
     return f"{prompt.rstrip()}\n\n{block}"
 
 
+SCENE_LOCATION_RULE = (
+    "LUẬT BỐI CẢNH TỪNG CẢNH: Flow tạo MỖI cảnh riêng lẻ và nếu prompt không nói rõ đang ở đâu thì nó lấy lại nền "
+    "của ảnh nhân vật / cảnh gần nhất, nên video cứ đứng mãi một chỗ. Vì vậy MỖI cảnh phải có \"location\" "
+    "(tiếng Anh, cụ thể: nơi chốn + 3–4 chi tiết nền đặc trưng + ánh sáng) SUY RA TỪ NỘI DUNG/THOẠI của chính cảnh đó, "
+    "VD: \"busy Vietnamese wet market stall with baskets of fish and hanging scales, morning light\". "
+    "Câu chuyện di chuyển thì đổi location theo (VD: cổng nhà → quán cà phê → bãi gửi xe); câu chuyện ở yên một chỗ "
+    "thì cảnh sau vẫn ghi lại ĐẦY ĐỦ location đó (không viết \"same as before\"), có thể đổi góc/khu vực khác của "
+    "cùng địa điểm cho đỡ đơn điệu. Chỉ dùng sân nhà mặc định khi nội dung không gợi ý nơi nào. Trong \"prompt\" "
+    "ghi dòng \"LOCATION:\" ngay trước \"FORMAT:\" và KHÔNG chép cứng câu \"outdoor Vietnamese house yard\" vào "
+    "FORMAT nếu cảnh không ở sân nhà."
+)
+
+# Old SKILL FORMAT line hard-coded this yard into every scene, so Flow kept one backdrop.
+_DEFAULT_YARD_RE = re.compile(
+    r"(?:an?\s+)?outdoor Vietnamese house yard with green plants and light stone pavement",
+    re.IGNORECASE,
+)
+_LOCATION_LINE_RE = re.compile(r"^[ \t]*LOCATION\b[^:\n]*:[ \t]*(.*)$", re.IGNORECASE | re.MULTILINE)
+_FORMAT_LINE_RE = re.compile(r"^[ \t]*FORMAT\b", re.IGNORECASE | re.MULTILINE)
+_SCENE_HEADER_RE = re.compile(r"\A[ \t]*Scene\b[^\n]*\n", re.IGNORECASE)
+
+
+def _one_line(value: Any) -> str:
+    return " ".join(str(value or "").split())
+
+
+def location_line(location: str) -> str:
+    return (
+        f"LOCATION (this scene): {_one_line(location).rstrip('.')}. Show this exact place clearly in the "
+        "background with its typical props and details; do not reuse the background of the character "
+        "reference images or of any previous scene."
+    )
+
+
+def apply_scene_location(scene: dict[str, Any], fallback: str = "") -> None:
+    """Give every scene prompt its own LOCATION line.
+
+    Flow renders each scene on its own from the character ingredients, so a prompt that does not
+    say where the scene happens gets the backdrop of the reference images / last clip and every
+    video looks shot in one spot. Source: scene["location"], else a LOCATION line the writer put
+    in the prompt, else the idea's setting.
+    """
+    prompt = str(scene.get("prompt") or "")
+    written = _LOCATION_LINE_RE.search(prompt)
+    location = _one_line(scene.get("location")) or (_one_line(written.group(1)) if written else "")
+    location = location or _one_line(fallback)
+    if not location or not prompt.strip():
+        if location:
+            scene["location"] = location
+        return
+    location = re.sub(r"\.\s*Show this exact place clearly.*$", "", location, flags=re.IGNORECASE)
+    scene["location"] = location
+    body = _LOCATION_LINE_RE.sub("", prompt)
+    body = re.sub(r"\n{3,}", "\n\n", body).strip()
+    if "yard" not in location.lower():
+        body = _DEFAULT_YARD_RE.sub("the LOCATION given in this prompt", body)
+    line = location_line(location)
+    fmt = _FORMAT_LINE_RE.search(body)
+    if fmt:
+        body = f"{body[:fmt.start()]}{line}\n{body[fmt.start():]}"
+    else:
+        header = _SCENE_HEADER_RE.match(body)
+        cut = header.end() if header else 0
+        body = f"{body[:cut]}{line}\n{body[cut:]}"
+    scene["prompt"] = body
+
+
 def generate_skill_ideas(topic: str = "", ideas_count: int = 1) -> list[dict[str, Any]]:
     """Ideas written by Gemini with SKILL.md (video-hai-two-shot-creator) as the rulebook.
 
@@ -1438,12 +1505,13 @@ LUẬT CHỐNG LỘN VAI: "lines" của mỗi cảnh có 1–2 câu, mỗi nhân
 {char2_tag} trước, {char1_tag} sau; câu cuối của cảnh 3 là câu chốt của {char1_tag}. Ghi đúng người nói từng câu —
 hệ thống sẽ tự viết mục "DIALOGUE — STRICT SPEAKER ORDER" (có mốc giây) từ "lines", nên trong "prompt" chỉ cần
 để dòng "DIALOGUE — STRICT SPEAKER ORDER:" trống.
+{SCENE_LOCATION_RULE}
 
 Chỉ trả về JSON (không markdown) dạng list:
 [
   {{
     "title": "<tên video ngắn, cụ thể>",
-    "setting": "<bối cảnh SET_LOCK>",
+    "setting": "<bối cảnh chính suy ra từ nội dung (tiếng Việt)>",
     "hook_summary": "<hook>",
     "twist_summary": "<cú chốt lật>",
     "viral_quote": "<câu chốt vô lý-mà-đúng của {char1_tag}>",
@@ -1455,6 +1523,7 @@ Chỉ trả về JSON (không markdown) dạng list:
       {{
         "scene_title": "<HOOK / LEO THANG / BẪY / CHỐT ...>",
         "duration": "10s",
+        "location": "<English: nơi cảnh này diễn ra + 3–4 chi tiết nền, theo nội dung cảnh>",
         "lines": [
           {{"speaker": "{char2_tag}", "text": "<câu của ông chú, ≤ 15 chữ>"}},
           {{"speaker": "{char1_tag}", "text": "<câu của khỉ, ≤ 15 chữ>"}}
@@ -1503,6 +1572,7 @@ Chỉ trả về JSON (không markdown) dạng list:
                 _clean_scene_prompt(scene["prompt"]),
                 build_dialogue_block(lines, char1_tag, char2_tag, khi_voice),
             )
+            apply_scene_location(scene, idea.get("setting", ""))
             scene["duration"] = f"{SKILL_SCENE_SECONDS}s"
             scene.setdefault("type", "dialogue")
         idea["scenes"][-1]["type"] = "punchline"
