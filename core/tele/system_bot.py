@@ -33,6 +33,7 @@ LOGGER = logging.getLogger("short_video_distributor")
 CALLBACK_PREFIX = "sys:"
 ACCOUNT_COMMANDS = ["account", "accounts", "tai_khoan"]
 SERVER_COMMANDS = ["server", "he_thong"]
+SOCIAL_API_COMMANDS = ["check_api", "checkapi", "kiemtra_api", "mxh"]
 CONTROL_STATE_FILE = STORAGE_DIR / "tele_control_state.json"
 
 _background_tasks: set[asyncio.Task] = set()
@@ -450,4 +451,73 @@ async def handle_callback(query: Any, update_id: int | None = None) -> None:
         await _edit(query, "🔄 Đang khởi động lại server… bot sẽ nhắn khi chạy lại xong.", None)
         return
 
+    if action == "chk_api":
+        await query.answer("⏳ Đang kiểm tra API YouTube & Facebook…")
+        await _edit(query, "⏳ <b>Đang kiểm tra kết nối API YouTube & Facebook…</b>", None)
+        from core.social_uploader import check_social_apis
+
+        results = await asyncio.to_thread(check_social_apis)
+        await _edit(query, format_social_api_report(results), social_api_keyboard())
+        return
+
+    if action == "chk_api_new":
+        await query.answer("⏳ Đang kiểm tra API YouTube & Facebook…")
+        await send_social_api_check(query.message)
+        return
+
     await query.answer()
+
+
+def format_social_api_report(results: dict[str, dict[str, Any]]) -> str:
+    """HTML Telegram report for YouTube & Facebook API readiness checks."""
+    yt = results.get("youtube") or {}
+    fb = results.get("facebook") or {}
+    lines = ["🔌 <b>Kiểm tra kết nối API đăng video</b>", ""]
+    if yt.get("ok"):
+        lines.append(f"▶️ <b>YouTube API</b>: ✅ Hoạt động tốt\n    {html.escape(str(yt.get('detail') or ''))}")
+    else:
+        lines.append(f"▶️ <b>YouTube API</b>: ❌ Lỗi\n    {html.escape(str(yt.get('error') or 'Không rõ lỗi'))}")
+    lines.append("")
+    if fb.get("ok"):
+        lines.append(f"📘 <b>Facebook Reels API</b>: ✅ Hoạt động tốt\n    {html.escape(str(fb.get('detail') or ''))}")
+    else:
+        lines.append(f"📘 <b>Facebook Reels API</b>: ❌ Lỗi\n    {html.escape(str(fb.get('error') or 'Không rõ lỗi'))}")
+    stamp = time.strftime("%H:%M:%S %d/%m")
+    lines += ["", f"<i>Kiểm tra lúc {stamp} · Dùng /check_api để kiểm tra bất cứ lúc nào.</i>"]
+    return "\n".join(lines)
+
+
+def social_api_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("🔄 Kiểm tra lại", callback_data=f"{CALLBACK_PREFIX}chk_api"),
+                InlineKeyboardButton("✅ Xong", callback_data=f"{CALLBACK_PREFIX}close"),
+            ]
+        ]
+    )
+
+
+async def send_social_api_check(message: Any) -> None:
+    from core.social_uploader import check_social_apis
+
+    status_msg = await message.reply_text(
+        "⏳ <b>Đang kiểm tra kết nối API YouTube & Facebook…</b>",
+        parse_mode=ParseMode.HTML,
+    )
+    results = await asyncio.to_thread(check_social_apis)
+    text = format_social_api_report(results)
+    try:
+        await status_msg.edit_text(
+            text,
+            parse_mode=ParseMode.HTML,
+            reply_markup=social_api_keyboard(),
+            disable_web_page_preview=True,
+        )
+    except Exception:
+        await message.reply_text(
+            text,
+            parse_mode=ParseMode.HTML,
+            reply_markup=social_api_keyboard(),
+            disable_web_page_preview=True,
+        )

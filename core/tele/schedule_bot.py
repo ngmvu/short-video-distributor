@@ -64,11 +64,21 @@ def cancel(chat_id: str | int) -> None:
 
 def _platform_line(config: dict[str, Any], platform: str) -> str:
     icon = {"youtube": "▶️", "facebook": "📘"}[platform]
-    name = {"youtube": "YouTube (API, hẹn đúng giờ)", "facebook": "Facebook Reels (Playwright)"}[platform]
+    name = {"youtube": "YouTube (API, hẹn đúng giờ)", "facebook": "Facebook Reels (Graph API)"}[platform]
     if not ps.platform_enabled(config, platform):
         return f"{icon} {name}: <b>Tắt</b>"
     outro = "có outro mời đăng ký" if ps.platform_outro(config, platform) else "không outro"
     return f"{icon} {name}: <b>Bật</b> · {outro}"
+
+
+def _meme_line(config: dict[str, Any]) -> str:
+    from core import meme_library
+
+    count = len(meme_library.list_memes())
+    return (
+        f"🎭 Meme chèn sau đoạn cười nhất: <b>{html.escape(meme_library.choice_label(ps.meme_choice(config)))}</b>"
+        f" · kho có {count} meme" + ("" if count else " (bấm 🎭 Kho meme để thêm)")
+    )
 
 
 def config_text(config: dict[str, Any], now: datetime | None = None) -> str:
@@ -86,6 +96,7 @@ def config_text(config: dict[str, Any], now: datetime | None = None) -> str:
         + " — không được thì cách kia; vẫn không được thì không đăng",
         _platform_line(config, "youtube"),
         _platform_line(config, "facebook"),
+        _meme_line(config),
         f"🤖 Không duyệt sau <b>{_auto_label(config.get('auto_approve_minutes'))}</b> → "
         "tự duyệt ý tưởng Gemini chấm điểm cao nhất"
         if int(config.get("auto_approve_minutes") or 0) > 0
@@ -112,14 +123,21 @@ def config_text(config: dict[str, Any], now: datetime | None = None) -> str:
     lines.append(
         "\nQuy trình: tới giờ → ý bạn tự gõ vào 🧠 kho (nếu có), không thì 🐒 quét video hài khỉ mới từ 📡 nguồn "
         f"→ tách voice → Gemini rút tình huống & viết theo {skill_label} → gửi Tele, bạn bấm 🗓 Duyệt "
-        "(hoặc tự duyệt) → Flow tạo video → xóa logo → ghép outro (nơi nào bật) → đăng YouTube hẹn đúng giờ, "
+        "(hoặc tự duyệt) → Flow tạo video → xóa logo TỪNG CẢNH rồi ghép → 🎭 chèn meme (nếu bật) → "
+        "ghép outro (nơi nào bật) → đăng YouTube hẹn đúng giờ, "
         "Facebook Reels đăng ngay khi video xong. Duyệt trễ sau giờ đăng thì YouTube đăng ngay khi xong.\n"
         "🐒 <b>Quét & viết ngay</b>: quét luôn bây giờ, gửi kịch bản để duyệt cho khung giờ tới."
     )
     return "\n".join(lines)
 
 
+def _short(text: str, limit: int = 20) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
 def config_markup(config: dict[str, Any]) -> InlineKeyboardMarkup:
+    from core import meme_library
+
     p = CALLBACK_PREFIX
     rows = [
         [InlineKeyboardButton("⏸ Tắt lịch" if config.get("enabled") else "▶️ Bật lịch", callback_data=f"{p}toggle")],
@@ -155,6 +173,11 @@ def config_markup(config: dict[str, Any]) -> InlineKeyboardMarkup:
             for key, icon, name in (("youtube", "▶️", "YT"), ("facebook", "📘", "FB"))
         ],
         [
+            InlineKeyboardButton(f"🎭 Meme: {_short(meme_library.choice_label(ps.meme_choice(config)))}",
+                                 callback_data="meme:pick:l"),
+            InlineKeyboardButton("🎭 Kho meme", callback_data="meme:list"),
+        ],
+        [
             InlineKeyboardButton("🐒 Quét & viết ngay", callback_data=f"{p}scan"),
             InlineKeyboardButton("✨ Viết ngay (từ kho)", callback_data=f"{p}now"),
         ],
@@ -162,7 +185,10 @@ def config_markup(config: dict[str, Any]) -> InlineKeyboardMarkup:
             InlineKeyboardButton("📡 Nguồn quét", callback_data="kho:src"),
             InlineKeyboardButton("🧠 Kho ý tưởng", callback_data="kho:list"),
         ],
-        [InlineKeyboardButton("✅ Xong", callback_data=f"{p}close")],
+        [
+            InlineKeyboardButton("🔌 Kiểm tra API FB/YT", callback_data="sys:chk_api_new"),
+            InlineKeyboardButton("✅ Xong", callback_data=f"{p}close"),
+        ],
     ]
     return InlineKeyboardMarkup(rows)
 
@@ -382,18 +408,24 @@ def _spawn(coro: Any) -> None:
     task.add_done_callback(_background_tasks.discard)
 
 
-def draft_markup(draft_id: str, publish_at: datetime) -> InlineKeyboardMarkup:
+def draft_markup(draft_id: str, publish_at: datetime, meme: str | None = None) -> InlineKeyboardMarkup:
+    """Approve / another idea / skip, plus "🎭 Meme: …" for this video only (when `meme` is given)."""
     p = CALLBACK_PREFIX
-    return InlineKeyboardMarkup(
+    rows = [
+        [InlineKeyboardButton(f"🗓 Duyệt → đăng {ps.describe_time(publish_at.isoformat())}",
+                              callback_data=f"{p}ok:{draft_id}")],
         [
-            [InlineKeyboardButton(f"🗓 Duyệt → đăng {ps.describe_time(publish_at.isoformat())}",
-                                  callback_data=f"{p}ok:{draft_id}")],
-            [
-                InlineKeyboardButton("🔄 Thêm ý khác", callback_data=f"{p}alt:{_key(publish_at)}"),
-                InlineKeyboardButton("❌ Bỏ qua", callback_data=f"skip:{draft_id}"),
-            ],
-        ]
-    )
+            InlineKeyboardButton("🔄 Thêm ý khác", callback_data=f"{p}alt:{_key(publish_at)}"),
+            InlineKeyboardButton("❌ Bỏ qua", callback_data=f"skip:{draft_id}"),
+        ],
+    ]
+    if meme is not None:
+        from core import meme_library
+
+        rows.insert(1, [InlineKeyboardButton(
+            f"🎭 Meme video này: {_short(meme_library.choice_label(meme), 24)}", callback_data=f"meme:d:{draft_id}"
+        )])
+    return InlineKeyboardMarkup(rows)
 
 
 async def generate_for_slot(
@@ -463,7 +495,7 @@ async def generate_for_slot(
                 chat_id=chat_id,
                 text=_format_idea(idea, index, status_label=label[:300]),
                 parse_mode=ParseMode.MARKDOWN_V2,
-                reply_markup=draft_markup(draft_id, publish_at),
+                reply_markup=draft_markup(draft_id, publish_at, ps.meme_choice(schedule)),
             )
             await asyncio.sleep(0.3)
         LOGGER.info("Đã gửi %d ý tưởng (%s) cho lịch đăng %s.", len(ideas), ideas[0].get("skill", "SKILL"), when)

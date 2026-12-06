@@ -290,7 +290,7 @@ class ScheduleBotTests(StorageIsolation):
         self.assertTrue(ps.platform_enabled(ps.load_config(), "facebook"))
         text = schedule_bot.config_text(ps.load_config())
         self.assertIn("▶️ YouTube (API, hẹn đúng giờ): <b>Tắt</b>", text)
-        self.assertIn("📘 Facebook Reels (Playwright): <b>Bật</b> · có outro mời đăng ký", text)
+        self.assertIn("📘 Facebook Reels (Graph API): <b>Bật</b> · có outro mời đăng ký", text)
 
     def test_tick_sends_ideas_with_schedule_then_manual_approval_queues_it(self) -> None:
         ps.update_config(enabled=True, slots=["19:00"], lead_hours=3, ideas_per_slot=2)

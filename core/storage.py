@@ -128,6 +128,25 @@ def append_pending_draft(
         write_json_atomic(DRAFTS_FILE, drafts)
 
 
+def update_draft_schedule(draft_id: str, **changes: Any) -> dict[str, Any] | None:
+    """Change the schedule block of a scheduled draft — and of its queue item when it was already
+    approved but not rendered yet. Returns the new schedule (None when there is none)."""
+    ensure_storage()
+    with FileLock(str(QUEUE_LOCK_FILE)):
+        drafts = read_json(DRAFTS_FILE, [])
+        draft = next((d for d in drafts if isinstance(d, dict) and d.get("id") == draft_id), None)
+        if draft is None or not isinstance(draft.get("schedule"), dict):
+            return None
+        draft["schedule"] = {**draft["schedule"], **changes}
+        write_json_atomic(DRAFTS_FILE, drafts)
+        queue = read_json(APPROVED_QUEUE_FILE, [])
+        entry = next((q for q in queue if isinstance(q, dict) and q.get("id") == draft_id), None)
+        if entry is not None and isinstance(entry.get("schedule"), dict):
+            entry["schedule"] = {**entry["schedule"], **changes}
+            write_json_atomic(APPROVED_QUEUE_FILE, queue)
+        return draft["schedule"]
+
+
 def enqueue_draft_with_options(draft_id: str, publish: bool, notify_progress: bool = True) -> int:
     """Approve a saved draft with a per-item publish choice.
 

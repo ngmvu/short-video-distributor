@@ -144,10 +144,19 @@ async def _process_one(
                 tg_exc,
             )
         if isinstance(item.get("schedule"), dict):
-            await _publish_scheduled_item(item, video_path, bot)
+            await _publish_scheduled_item(item, video_path, bot, scene_clips)
         return
 
     acknowledge_processed(item_id)
+    if len(scene_clips) > 1:
+        # Logo off each scene clip first, then merge the clean clips (publish_to_social checks again).
+        from core.publish_schedule import prepare_video
+        from core.watermark import LogoNotRemovedError
+
+        try:
+            video_path = await asyncio.to_thread(prepare_video, video_path, {}, scene_clips)
+        except LogoNotRemovedError as exc:
+            LOGGER.error("%s", exc)  # publish_to_social retries on the whole video, else refuses
     platform_configs = {
         platform: {
             "enabled": True,
@@ -224,8 +233,10 @@ async def _report_flow_accounts(item: dict[str, Any], bot: Bot | None) -> None:
         LOGGER.warning("Không gửi được báo cáo tài khoản Flow lên Telegram.", exc_info=True)
 
 
-async def _publish_scheduled_item(item: dict[str, Any], video_path: Path, bot: Bot | None) -> None:
-    """Auto-publish slot (/lich): remove the logo, upload to YouTube for the slot, report back."""
+async def _publish_scheduled_item(
+    item: dict[str, Any], video_path: Path, bot: Bot | None, scene_clips: list[Path] | None = None
+) -> None:
+    """Auto-publish slot (/lich): logo off each scene → merge → 🎭 meme → outro → upload, report back."""
     from html import escape
 
     from core.publish_schedule import describe_time, publish_scheduled
@@ -233,7 +244,7 @@ async def _publish_scheduled_item(item: dict[str, Any], video_path: Path, bot: B
     title = str(item.get("idea", {}).get("title") or item["id"])
     slot = describe_time(item["schedule"]["publish_at"])
     try:
-        status = await asyncio.to_thread(publish_scheduled, item, Path(video_path))
+        status = await asyncio.to_thread(publish_scheduled, item, Path(video_path), scene_clips)
     except Exception as exc:  # noqa: BLE001
         LOGGER.exception("Đăng YouTube theo lịch thất bại cho %s.", item["id"])
         status = {"success": False, "error": str(exc)}
@@ -275,6 +286,12 @@ async def _publish_scheduled_item(item: dict[str, Any], video_path: Path, bot: B
         else:
             fb_err = fb_status.get("error") or fb_status.get("message") or "không rõ lỗi"
             text += f"\n\n{fb_label}: ❌ Thất bại: {escape(str(fb_err)[:300])}"
+    meme = status.get("meme")
+    if isinstance(meme, dict) and meme.get("name"):
+        text += f"\n\n🎭 Meme <b>{escape(str(meme['name']))}</b> chèn ở giây {float(meme['at']):.1f}"
+        text += f" — {escape(str(meme.get('reason') or '')[:200])}" if meme.get("reason") else ""
+    elif isinstance(meme, dict) and meme.get("error"):
+        text += f"\n\n🎭 ⚠️ Không chèn được meme (đã đăng không meme): {escape(str(meme['error'])[:200])}"
     if bot is None:
         return
     try:

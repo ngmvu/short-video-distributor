@@ -39,6 +39,7 @@ from core.tele import (
     idea_bank_bot,
     import_bot,
     log_bot,
+    meme_bot,
     schedule_bot,
     skill_bot,
     system_bot,
@@ -191,6 +192,7 @@ TELEGRAM_BOT_COMMANDS = [
     BotCommand("quality", "Chọn chất lượng tải video 720p / 1080p"),
     BotCommand("flow", "Xem / đổi cấu hình Google Flow"),
     BotCommand("thoai", "Bóc lời thoại từ link video TikTok"),
+    BotCommand("meme", "Kho meme: thêm video/GIF meme, chọn meme chèn vào đoạn cười nhất"),
     BotCommand("lich", "Lịch tự đăng YouTube: giờ đăng, Gemini viết ý tưởng theo skill"),
     BotCommand("y", "Kho ý tưởng: /y <ý/link> · /y nguon <yt tên kênh | tt @id | fb trang>"),
     BotCommand("agent", "Flow Agent: dán lời thoại → 1 prompt tạo N đoạn, tải & ghép"),
@@ -200,6 +202,7 @@ TELEGRAM_BOT_COMMANDS = [
     BotCommand("chelogo", "Che logo ✦ bằng nhãn dán khỉ & chú (vừa đủ che logo)"),
     BotCommand("log", "Xem log: crawl thoại, lỗi, mới nhất"),
     BotCommand("account", "Tài khoản Flow: tên, kiểm tra phiên đăng nhập"),
+    BotCommand("check_api", "Kiểm tra kết nối API Facebook & YouTube trước khi đăng"),
     BotCommand("server", "Trạng thái server, dừng worker ngầm, restart"),
 ]
 
@@ -1266,7 +1269,7 @@ async def _send_choice_menu(message: Any) -> None:
 
 # Persistent bottom keyboard (like other bots). Button text -> menu action.
 MENU_BUTTONS: tuple[tuple[tuple[str, str], ...], ...] = (
-    (("✍️ Ý tưởng mới", "prompt_theme"), ("💡 Gợi ý chủ đề", "suggest_topics")),
+    (("✍️ Ý tưởng mới", "prompt_theme"), ("💡 Gợi ý chủ đề", "suggest_topics"), ("🎭 Kho meme", "meme_library")),
     (("🎬 Dán kịch bản", "paste_script"), ("⚡ Prompt Flow", "direct_prompt"), ("🤖 Agent", "agent_prompt")),
     (("📋 Hàng đợi", "view_queue"), ("🗓 Lịch đăng", "publish_schedule"), ("🧠 Kho ý tưởng", "idea_bank")),
     (("⚙️ Cấu hình", "flow_settings"), ("👤 Tài khoản Flow", "flow_accounts"), ("🖥 Server", "server_control")),
@@ -1288,7 +1291,7 @@ def main_menu_keyboard() -> ReplyKeyboardMarkup:
 
 
 # Bump when MENU_BUTTONS changes so the new bottom keyboard is pushed once automatically.
-MENU_KEYBOARD_VERSION = "14"
+MENU_KEYBOARD_VERSION = "15"
 MENU_VERSION_FILE = STORAGE_DIR / "telegram_menu_version.txt"
 
 
@@ -1334,6 +1337,7 @@ async def _run_menu_action(message: Any, action: str) -> None:
     import_bot.cancel(chat_id)
     schedule_bot.cancel(chat_id)
     idea_bank_bot.cancel(chat_id)
+    meme_bot.cancel(chat_id)
     agent_bot.cancel(chat_id)
     skill_bot.cancel(chat_id)
     session = _get_session(chat_id)
@@ -1386,6 +1390,9 @@ async def _run_menu_action(message: Any, action: str) -> None:
         return
     if action == "publish_schedule":
         await schedule_bot.send_menu(message)
+        return
+    if action == "meme_library":
+        await meme_bot.send_menu(message)
         return
     if action == "skill":
         await skill_bot.send_menu(message)
@@ -1674,6 +1681,7 @@ async def handle_cancel_command(
     import_bot.cancel(message.chat_id)
     schedule_bot.cancel(message.chat_id)
     idea_bank_bot.cancel(message.chat_id)
+    meme_bot.cancel(message.chat_id)
     agent_bot.cancel(message.chat_id)
     skill_bot.cancel(message.chat_id)
     await message.reply_text(
@@ -1745,6 +1753,8 @@ async def handle_text_message(
     if text not in MENU_BUTTON_ACTIONS and await skill_bot.handle_text(message, text):
         return
     # Kho ý tưởng first: in its add mode a pasted link is an idea, not a /thoai transcription.
+    if text not in MENU_BUTTON_ACTIONS and await meme_bot.handle_text(message, text):
+        return
     if text not in MENU_BUTTON_ACTIONS and await idea_bank_bot.handle_text(message, text):
         return
     if text not in MENU_BUTTON_ACTIONS and await agent_bot.handle_text(message, text):
@@ -2007,6 +2017,24 @@ async def handle_idea_bank_callback(update: Update, context: ContextTypes.DEFAUL
     await idea_bank_bot.handle_callback(query)
 
 
+async def handle_meme_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.message
+    if message is None or not _is_authorized_chat(message.chat_id):
+        return
+    _reset_session(message.chat_id)
+    await meme_bot.handle_command(message, list(context.args or []))
+
+
+async def handle_meme_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if query is None or query.message is None:
+        return
+    if not _is_authorized_chat(query.message.chat_id):
+        await query.answer("Bạn không có quyền sử dụng nút này.", show_alert=True)
+        return
+    await meme_bot.handle_callback(query)
+
+
 async def handle_schedule_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     if query is None or query.message is None:
@@ -2031,6 +2059,8 @@ async def handle_video_message(update: Update, context: ContextTypes.DEFAULT_TYP
     """Video in xóa-logo mode (or captioned /xoalogo) → remove logo; any other video → import."""
     message = update.message
     if message is None or not _is_authorized_chat(message.chat_id):
+        return
+    if await meme_bot.handle_video(message):  # 🎭 add mode or captioned /meme
         return
     if await watermark_bot.handle_video(message):
         return
@@ -2110,9 +2140,18 @@ async def handle_system_callback(update: Update, context: ContextTypes.DEFAULT_T
     await system_bot.handle_callback(query, update.update_id)
 
 
+async def handle_social_api_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.message
+    if message is None or not _is_authorized_chat(message.chat_id):
+        return
+    _reset_session(message.chat_id)
+    await system_bot.send_social_api_check(message)
+
+
 def register_approval_handler(application: Any) -> None:
     application.add_handler(CommandHandler(system_bot.ACCOUNT_COMMANDS, handle_account_command))
     application.add_handler(CommandHandler(system_bot.SERVER_COMMANDS, handle_server_command))
+    application.add_handler(CommandHandler(system_bot.SOCIAL_API_COMMANDS, handle_social_api_command))
     application.add_handler(
         CallbackQueryHandler(handle_system_callback, pattern=rf"^{system_bot.CALLBACK_PREFIX}")
     )
@@ -2122,6 +2161,7 @@ def register_approval_handler(application: Any) -> None:
     application.add_handler(CommandHandler(watermark_bot.STICKER_COMMANDS, handle_sticker_command))
     application.add_handler(CommandHandler(import_bot.COMMANDS, handle_import_command))
     application.add_handler(CommandHandler(schedule_bot.COMMANDS, handle_schedule_command))
+    application.add_handler(CommandHandler(meme_bot.COMMANDS, handle_meme_command))
     application.add_handler(CommandHandler(idea_bank_bot.COMMANDS, handle_idea_bank_command))
     application.add_handler(CommandHandler(agent_bot.COMMANDS, handle_agent_command))
     application.add_handler(CommandHandler(skill_bot.COMMANDS, handle_skill_command))
@@ -2144,13 +2184,16 @@ def register_approval_handler(application: Any) -> None:
         CallbackQueryHandler(handle_schedule_callback, pattern=rf"^{schedule_bot.CALLBACK_PREFIX}")
     )
     application.add_handler(
+        CallbackQueryHandler(handle_meme_callback, pattern=rf"^{meme_bot.CALLBACK_PREFIX}")
+    )
+    application.add_handler(
         CallbackQueryHandler(handle_import_callback, pattern=rf"^{import_bot.CALLBACK_PREFIX}")
     )
     application.add_handler(
         CallbackQueryHandler(handle_watermark_callback, pattern=rf"^{watermark_bot.CALLBACK_PREFIX}")
     )
     application.add_handler(
-        MessageHandler(filters.VIDEO | filters.Document.VIDEO, handle_video_message)
+        MessageHandler(filters.VIDEO | filters.ANIMATION | filters.Document.VIDEO, handle_video_message)
     )
     application.add_handler(
         CallbackQueryHandler(handle_transcribe_callback, pattern=rf"^{transcribe_bot.CALLBACK_PREFIX}")

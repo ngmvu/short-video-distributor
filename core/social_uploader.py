@@ -16,8 +16,8 @@ from googleapiclient.http import MediaFileUpload
 from core.config import get_setting, setting_path
 
 YOUTUBE_SCOPE = "https://www.googleapis.com/auth/youtube.upload"
-TIKTOK_INIT_URL = "https://open.tiktokapis.com/v2/post/publish/video/init/"
-FACEBOOK_API_VERSION = "v19.0"
+TIKTOK_INIT_URL = "https://open.tiktokapis.com/v2/post/publish/video/init.0"
+FACEBOOK_API_VERSION = "v27.0"
 REQUEST_TIMEOUT = 60
 
 
@@ -284,7 +284,7 @@ def _tiktok_upload(video_path: Path, title: str, description: str) -> dict[str, 
     }
 
 
-def _facebook_api_upload(
+def _facebook_upload(
     video_path: Path, title: str, description: str
 ) -> dict[str, Any]:
     page_id = get_setting("FB_PAGE_ID")
@@ -355,25 +355,6 @@ def _facebook_api_upload(
             "message": f"Published (video ID: {video_id}); permalink lookup failed: {error}",
         }
     return {"success": True, "id": video_id, "url": permalink}
-
-
-def _facebook_upload_method() -> str:
-    try:
-        raw = get_setting("FB_UPLOAD_METHOD", "playwright").strip().lower()
-    except (KeyError, ValueError):
-        raw = "playwright"
-    return "api" if raw == "api" else "playwright"
-
-
-def _facebook_upload(
-    video_path: Path, title: str, description: str
-) -> dict[str, Any]:
-    """Upload Facebook Reel via Playwright by default (or Graph API when FB_UPLOAD_METHOD=api)."""
-    if _facebook_upload_method() == "api":
-        return _facebook_api_upload(video_path, title, description)
-    from core.facebook_uploader import upload_facebook_reel_playwright
-
-    return upload_facebook_reel_playwright(video_path, title=title, description=description)
 
 
 def _attempt_upload(uploader: Any, *args: Any) -> dict[str, Any]:
@@ -502,3 +483,194 @@ def publish_to_social(
         }
 
     return results
+
+
+def check_youtube_api() -> dict[str, Any]:
+    """Verify YouTube OAuth token can refresh and is accepted by Google for uploads."""
+    token_file = setting_path("YOUTUBE_TOKEN_FILE", "yt_token.json")
+    if not token_file.is_file():
+        return {
+            "ok": False,
+            "platform": "youtube",
+            "error": f"Không thấy file token ({token_file.name}). Chạy: python scripts/authorize_youtube.py",
+        }
+    try:
+        credentials = Credentials.from_authorized_user_file(str(token_file))
+        if not credentials.valid or credentials.expired:
+            if not credentials.refresh_token:
+                return {
+                    "ok": False,
+                    "platform": "youtube",
+                    "error": f"Token {token_file.name} hết hạn và không có refresh_token. Chạy lại authorize_youtube.py.",
+                }
+            credentials.refresh(Request())
+            token_file.write_text(credentials.to_json(), encoding="utf-8")
+    except RefreshError as exc:
+        if "invalid_grant" in str(exc):
+            return {
+                "ok": False,
+                "platform": "youtube",
+                "error": (
+                    f"Token YouTube ({token_file.name}) đã hết hạn hoặc bị thu hồi (invalid_grant). "
+                    "Chạy lại: python scripts/authorize_youtube.py"
+                ),
+            }
+        return {"ok": False, "platform": "youtube", "error": f"Lỗi refresh token YouTube: {exc}"}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "platform": "youtube", "error": f"Không đọc được token YouTube: {exc}"}
+
+    try:
+        info_resp = requests.get(
+            "https://oauth2.googleapis.com/tokeninfo",
+            params={"access_token": credentials.token},
+            timeout=15,
+        )
+        if info_resp.status_code != 200:
+            return {
+                "ok": False,
+                "platform": "youtube",
+                "error": f"Google từ chối access token (HTTP {info_resp.status_code}): {info_resp.text[:200]}",
+            }
+        info = info_resp.json()
+    except requests.RequestException as exc:
+        return {"ok": False, "platform": "youtube", "error": f"Không kết nối được Google OAuth: {exc}"}
+
+    scopes = str(info.get("scope") or "").split()
+    has_upload = any(
+        s in scopes
+        for s in (YOUTUBE_SCOPE, "https://www.googleapis.com/auth/youtube")
+    )
+    if not has_upload:
+        return {
+            "ok": False,
+            "platform": "youtube",
+            "error": "Token thiếu quyền youtube.upload. Chạy lại: python scripts/authorize_youtube.py",
+        }
+
+    expires_in = info.get("expires_in")
+    detail = f"Token hợp lệ, đủ quyền youtube.upload (còn ~{int(expires_in) // 60} phút trước lần tự refresh kế tiếp)" if str(expires_in or "").isdigit() else "Token hợp lệ, đủ quyền youtube.upload"
+    return {
+        "ok": True,
+        "platform": "youtube",
+        "detail": detail,
+        "scopes": scopes,
+    }
+
+
+def check_facebook_api() -> dict[str, Any]:
+    """Verify FB_PAGE_ID and FB_PAGE_ACCESS_TOKEN work with Graph API Reels endpoint."""
+    try:
+        page_id = get_setting("FB_PAGE_ID", "").strip()
+    except (KeyError, ValueError):
+        page_id = ""
+    try:
+        access_token = get_setting("FB_PAGE_ACCESS_TOKEN", "").strip()
+    except (KeyError, ValueError):
+        access_token = ""
+
+    if not access_token:
+        return {
+            "ok": False,
+            "platform": "facebook",
+            "error": "Chưa cấu hình FB_PAGE_ACCESS_TOKEN trong .env.",
+        }
+
+    if not page_id:
+        hint = ""
+        try:
+            acc = requests.get(
+                f"https://graph.facebook.com/{FACEBOOK_API_VERSION}/me/accounts",
+                params={"fields": "id,name", "access_token": access_token},
+                timeout=15,
+            )
+            if acc.status_code == 200:
+                pages = acc.json().get("data") or []
+                if pages:
+                    listed = ", ".join(f"{p.get('name')} ({p.get('id')})" for p in pages[:3])
+                    hint = f" Trang tìm thấy: {listed}."
+        except requests.RequestException:
+            pass
+        return {
+            "ok": False,
+            "platform": "facebook",
+            "error": f"Chưa điền FB_PAGE_ID trong .env.{hint}",
+        }
+
+    try:
+        page_resp = requests.get(
+            f"https://graph.facebook.com/{FACEBOOK_API_VERSION}/{page_id}",
+            params={"fields": "id,name,category", "access_token": access_token},
+            timeout=15,
+        )
+        page_data = page_resp.json()
+    except requests.RequestException as exc:
+        return {"ok": False, "platform": "facebook", "error": f"Không kết nối được Graph API: {exc}"}
+    except ValueError:
+        return {
+            "ok": False,
+            "platform": "facebook",
+            "error": f"Graph API trả về dữ liệu không hợp lệ (HTTP {page_resp.status_code}).",
+        }
+
+    if page_resp.status_code != 200 or "error" in page_data:
+        err = page_data.get("error") if isinstance(page_data, dict) else {}
+        msg = err.get("message") if isinstance(err, dict) else str(page_data)[:200]
+        code = err.get("code") if isinstance(err, dict) else page_resp.status_code
+        return {
+            "ok": False,
+            "platform": "facebook",
+            "error": f"Graph API lỗi ({code}): {msg}",
+        }
+
+    page_name = str(page_data.get("name") or page_id)
+    if not page_data.get("category"):
+        return {
+            "ok": False,
+            "platform": "facebook",
+            "page_id": page_id,
+            "page_name": page_name,
+            "error": (
+                f"ID {page_id} ({page_name}) có vẻ là tài khoản cá nhân, không phải Fanpage. "
+                "Hãy dùng Page ID và Page Access Token của Fanpage."
+            ),
+        }
+
+    try:
+        reels_resp = requests.get(
+            f"https://graph.facebook.com/{FACEBOOK_API_VERSION}/{page_id}/video_reels",
+            params={"limit": 1, "access_token": access_token},
+            timeout=15,
+        )
+        reels_data = reels_resp.json()
+    except requests.RequestException as exc:
+        return {"ok": False, "platform": "facebook", "error": f"Lỗi kiểm tra quyền Reels: {exc}"}
+    except ValueError:
+        return {"ok": False, "platform": "facebook", "error": "Phản hồi kiểm tra video_reels không hợp lệ."}
+
+    if reels_resp.status_code != 200 or "error" in reels_data:
+        err = reels_data.get("error") if isinstance(reels_data, dict) else {}
+        msg = err.get("message") if isinstance(err, dict) else str(reels_data)[:200]
+        code = err.get("code") if isinstance(err, dict) else reels_resp.status_code
+        return {
+            "ok": False,
+            "platform": "facebook",
+            "page_id": page_id,
+            "page_name": page_name,
+            "error": f"Trang '{page_name}' chưa truy cập được video_reels ({code}): {msg}",
+        }
+
+    return {
+        "ok": True,
+        "platform": "facebook",
+        "page_id": page_id,
+        "page_name": page_name,
+        "detail": f"Fanpage '{page_name}' (ID: {page_id}) · Graph API {FACEBOOK_API_VERSION} sẵn sàng đăng Reels",
+    }
+
+
+def check_social_apis() -> dict[str, dict[str, Any]]:
+    """Run live API health checks for YouTube and Facebook before publishing."""
+    return {
+        "youtube": check_youtube_api(),
+        "facebook": check_facebook_api(),
+    }

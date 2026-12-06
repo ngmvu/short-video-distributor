@@ -3,7 +3,9 @@
 Configured from Telegram (/lich). For each daily post slot (e.g. 19:00):
   slot − lead_hours  → Gemini writes ideas, sent to Telegram with "🗓 Duyệt → đăng 19:00";
   approve            → the idea joins the Flow queue carrying {"schedule": {"publish_at": ...}};
-  video rendered     → logo ✦ removed → subscribe outro appended (core.outro) → uploaded to YouTube, private with publishAt = the slot
+  video rendered     → logo ✦ removed from EACH scene clip, the clean clips merged → 🎭 meme spliced in
+                       right after the funniest moment (core.meme_library, optional) → subscribe outro
+                       appended (core.outro) → uploaded to YouTube, private with publishAt = the slot
                        (public right away when the slot already passed) → link sent to Telegram.
 
 Not approved within auto_approve_minutes (default 60) → the idea Gemini scored highest
@@ -44,9 +46,10 @@ DEFAULTS: dict[str, Any] = {
     "logo_mode": "",  # "remove" (xóa ✦) | "sticker" (che bằng nhãn dán) — hiding the logo is mandatory
     "append_outro": True,  # legacy single switch; youtube_outro / facebook_outro win when present
     "youtube_enabled": True,  # YouTube Shorts via the API, scheduled for the slot
-    "facebook_enabled": True,  # Facebook Reels via Playwright
+    "facebook_enabled": True,  # Facebook Reels via Graph API
     "youtube_outro": None,  # None = follow append_outro
     "facebook_outro": False,  # Reels go out without the subscribe outro by default
+    "meme": "off",  # 🎭 "off" | "auto" (Gemini picks) | "random" | a meme id (core.meme_library)
     "auto_approve_minutes": 60,
     "generated": {},
     "batches": {},
@@ -81,6 +84,13 @@ def logo_mode(settings: dict[str, Any]) -> str:
     """How the logo is hidden (mandatory). The old "none" / remove_logo=False now mean "remove"."""
     mode = str(settings.get("logo_mode") or "").strip()
     return mode if mode in LOGO_MODES else "remove"
+
+
+def meme_choice(settings: dict[str, Any]) -> str:
+    """🎭 meme of a config / schedule block: "off" | "auto" | "random" | a meme id."""
+    return str(settings.get("meme") or "off").strip() or "off"
+
+
 _SLOT_RE = re.compile(r"^\s*([01]?\d|2[0-3])\s*(?:[:hH.]\s*([0-5]\d)?)?\s*$")
 
 
@@ -248,6 +258,7 @@ def schedule_for(publish_at: datetime, config: dict[str, Any] | None = None) -> 
         "logo_mode": logo_mode(config),
         "outro": outro,
         "append_outro": any(outro.values()),  # read by older code / reports
+        "meme": meme_choice(config),
     }
 
 
@@ -276,13 +287,68 @@ def youtube_publish_at(schedule: dict[str, Any], now: datetime | None = None) ->
     return when.astimezone(timezone.utc) if when - now > timedelta(minutes=2) else None
 
 
-def prepare_video(video_path: Path, schedule: dict[str, Any]) -> Path:
-    """The video without the Gemini sparkle — erased or covered with the sticker, as the schedule
-    prefers (the other way, then a forced sticker, as fallbacks). Raises LogoNotRemovedError when
-    nothing worked: the slot is then reported as failed instead of posting the logo."""
-    from core.watermark import ensure_logo_free
+def clean_merged_path(video_path: Path) -> Path:
+    """Where the merge of the logo-free scene clips goes: "<stem>-nologo.mp4" next to the video."""
+    from core.watermark import NOLOGO_SUFFIX
 
-    return ensure_logo_free(video_path, prefer=logo_mode(schedule))
+    return Path(video_path).with_name(f"{Path(video_path).stem}{NOLOGO_SUFFIX}.mp4")
+
+
+def prepare_video(
+    video_path: Path, schedule: dict[str, Any], scene_clips: list[Path] | None = None
+) -> Path:
+    """The video without the Gemini sparkle — erased or covered with the sticker, as the schedule
+    prefers (the other way, then a forced sticker, as fallbacks).
+
+    With several scene clips (Flow renders one per scene) the logo is removed from EACH clip first
+    and the clean clips are merged — every clip gets its own logo search. Raises
+    LogoNotRemovedError when a clip (or the single video) can't be cleaned: the slot is then
+    reported as failed instead of posting the logo."""
+    from core.watermark import LogoNotRemovedError, ensure_logo_free, is_logo_free
+
+    prefer = logo_mode(schedule)
+    clips = [Path(c) for c in (scene_clips or []) if Path(c).is_file()]
+    if len(clips) < 2 or is_logo_free(video_path):
+        return ensure_logo_free(video_path, prefer=prefer)
+    from core.flow_runner import merge_clips
+
+    clean_clips = []
+    for index, clip in enumerate(clips, start=1):
+        try:
+            clean_clips.append(ensure_logo_free(clip, prefer=prefer))
+        except LogoNotRemovedError as exc:
+            raise LogoNotRemovedError(f"Cảnh {index} ({clip.name}): {exc}") from exc
+    merged = merge_clips(clean_clips, clean_merged_path(video_path))
+    if merged is None:
+        raise LogoNotRemovedError(
+            "Đã xóa logo từng cảnh nhưng ffmpeg không ghép lại được các cảnh nên CHƯA ĐĂNG."
+        )
+    LOGGER.info("Đã xóa logo %d cảnh rồi ghép: %s", len(clean_clips), merged.name)
+    return merged
+
+
+def add_meme(
+    video_path: Path, schedule: dict[str, Any], idea: dict[str, Any] | None = None
+) -> tuple[Path, dict[str, Any] | None]:
+    """🎭 Splice the schedule's meme in right after the funniest moment (core.meme_library).
+
+    Returns (video, info): info None when no meme is wanted / the library is empty, {"error"} when
+    splicing failed (the video then goes out without a meme), else {"name", "at", "reason"}."""
+    choice = meme_choice(schedule)
+    if choice == "off":
+        return video_path, None
+    from core import meme_library
+
+    try:
+        plan = meme_library.plan_meme(Path(video_path), choice, idea)
+        if plan is None:
+            return video_path, None
+        output = meme_library.insert_meme(Path(video_path), meme_library.meme_path(plan["meme"]), plan["at"])
+        meme_library.mark_used(plan["meme"]["id"])
+    except Exception as exc:  # noqa: BLE001 — a meme is a bonus: never block the post
+        LOGGER.warning("Không chèn được meme (%s); đăng không có meme.", exc)
+        return video_path, {"error": str(exc)[:200]}
+    return output, {"name": plan["meme"]["name"], "at": plan["at"], "reason": plan.get("reason") or ""}
 
 
 def wants_outro(schedule: dict[str, Any], platform: str) -> bool:
@@ -307,8 +373,12 @@ def add_outro(video_path: Path, schedule: dict[str, Any]) -> tuple[Path, bool]:
         return video_path, False
 
 
-def publish_scheduled(item: dict[str, Any], video_path: Path) -> dict[str, Any]:
-    """Upload a rendered scheduled item to YouTube (API, publishAt = slot) and Facebook (Playwright)."""
+def publish_scheduled(
+    item: dict[str, Any], video_path: Path, scene_clips: list[Path] | None = None
+) -> dict[str, Any]:
+    """Upload a rendered scheduled item to YouTube (API, publishAt = slot) and Facebook Reels (Graph API).
+
+    Order: logo off each scene clip → merge → 🎭 meme → outro (per platform) → upload."""
     from core.social_uploader import publish_to_social, parse_hashtags
 
     schedule = item.get("schedule") or {}
@@ -318,7 +388,8 @@ def publish_scheduled(item: dict[str, Any], video_path: Path) -> dict[str, Any]:
     fb_post = social_posts.get("facebook") or {}
     platforms = [str(p).lower() for p in (schedule.get("platforms") or ["youtube"])]
     publish_at = youtube_publish_at(schedule)
-    clean_path = prepare_video(Path(video_path), schedule)
+    clean_path = prepare_video(Path(video_path), schedule, scene_clips)
+    clean_path, meme_info = add_meme(clean_path, schedule, idea)
     yt_enabled = "youtube" in platforms
     fb_enabled = "facebook" in platforms
     # One outro render shared by every platform that wants it; the others get the clean video.
@@ -366,6 +437,7 @@ def publish_scheduled(item: dict[str, Any], video_path: Path) -> dict[str, Any]:
     else:
         status = {"success": False, "skipped": True, "message": "Không đăng YouTube (tắt trong 🗓 Lịch đăng)"}
     status["video"] = final_path.name
+    status["meme"] = meme_info
     status["outro"] = paths.get("youtube", (final_path, False))[1]
     status["publish_at"] = publish_at.isoformat() if publish_at and yt_enabled else None
     if fb_enabled:
