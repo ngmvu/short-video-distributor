@@ -1265,15 +1265,18 @@ async def _send_choice_menu(message: Any) -> None:
 
 # Persistent bottom keyboard (like other bots). Button text -> menu action.
 MENU_BUTTONS: tuple[tuple[tuple[str, str], ...], ...] = (
-    (("✍️ Ý tưởng mới", "prompt_theme"), ("💡 Gợi ý chủ đề", "suggest_topics"), ("🎭 Kho meme", "meme_library")),
+    (("✍️ Ý tưởng mới", "prompt_theme"), ("🎭 Kho meme", "meme_library")),
     (("🎬 Dán kịch bản", "paste_script"), ("⚡ Prompt Flow", "direct_prompt"), ("🤖 Agent", "agent_prompt")),
-    (("📋 Hàng đợi", "view_queue"), ("🗓 Lịch đăng", "publish_schedule"), ("🧠 Kho ý tưởng", "idea_bank")),
+    (("📋 Hàng đợi", "view_queue"), ("🗓 Lịch đăng", "publish_schedule"), ("Quét idea from social", "idea_bank")),
     (("⚙️ Cấu hình", "flow_settings"), ("👤 Tài khoản Flow", "flow_accounts"), ("🖥 Server", "server_control")),
-    (("📥 Import video", "import_video"), ("🧽 Xóa logo ✦", "remove_watermark"), ("🧾 Skill", "skill")),
+    (("🧽 Xóa logo ✦", "remove_watermark"), ("🧾 Skill", "skill")),
     (("🎵 Bóc thoại TikTok", "tiktok_transcribe"), ("📜 Log", "view_logs"), ("❌ Hủy", "cancel")),
 )
 MENU_BUTTON_ACTIONS: dict[str, str] = {
-    label: action for row in MENU_BUTTONS for label, action in row
+    # old keyboards still on phones until the new one arrives
+    "🧠 Kho ý tưởng": "idea_bank",
+    "📥 Import video": "remove_watermark",
+    **{label: action for row in MENU_BUTTONS for label, action in row},
 }
 
 
@@ -1287,7 +1290,7 @@ def main_menu_keyboard() -> ReplyKeyboardMarkup:
 
 
 # Bump when MENU_BUTTONS changes so the new bottom keyboard is pushed once automatically.
-MENU_KEYBOARD_VERSION = "15"
+MENU_KEYBOARD_VERSION = "17"
 MENU_VERSION_FILE = STORAGE_DIR / "telegram_menu_version.txt"
 
 
