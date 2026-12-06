@@ -2517,7 +2517,7 @@ async def _legacy_generate_video(item_id: str, idea: dict[str, Any]) -> Path:
                     "Run scripts/save_flow_auth.py, sign in in its Chromium window, "
                     "open the configured project, and save the session again."
                 ) from error
-            await _ensure_direct_video_composer(page, selectors)
+            await flow_ui.set_agent_mode(page, False)
             try:
                 await _configure_video_settings(page, selectors)
                 try:
