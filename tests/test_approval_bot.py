@@ -386,7 +386,7 @@ class TelegramInteractiveBotTests(unittest.TestCase):
             [command.command for command in TELEGRAM_BOT_COMMANDS],
             [
                 "gemini", "choice", "new", "direct", "hang_doi", "quality", "flow",
-                "thoai", "meme", "lich", "y", "quet", "agent", "skill", "import", "xoalogo", "chelogo", "log", "account", "check_api", "don_dep", "server",
+                "thoai", "meme", "lich", "y", "quet", "agent", "skill", "import", "xoalogo", "chelogo", "log", "account", "check_api", "don_dep", "code", "server",
             ],
         )
 

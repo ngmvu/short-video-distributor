@@ -44,6 +44,7 @@ from core.tele import (
     skill_bot,
     system_bot,
     transcribe_bot,
+    vibe_bot,
     watermark_bot,
 )
 from core.gemini.idea_generator import (
@@ -205,6 +206,7 @@ TELEGRAM_BOT_COMMANDS = [
     BotCommand("account", "Tài khoản Flow: tên, kiểm tra phiên đăng nhập"),
     BotCommand("check_api", "Kiểm tra kết nối API Facebook & YouTube trước khi đăng"),
     BotCommand("don_dep", "Dọn dẹp xóa video trong storage/downloads giải phóng bộ nhớ"),
+    BotCommand("code", "Vibe code qua Antigravity: nhắn yêu cầu sửa code ngay từ Telegram"),
     BotCommand("server", "Trạng thái server, dừng worker ngầm, restart"),
 ]
 
@@ -1752,6 +1754,8 @@ async def handle_text_message(
     session = _get_session(chat_id)
 
     # Skill import first: in that mode every message is part of the pasted SKILL.md.
+    if text not in MENU_BUTTON_ACTIONS and await vibe_bot.handle_text(message, text):
+        return
     if text not in MENU_BUTTON_ACTIONS and await skill_bot.handle_text(message, text):
         return
     # Kho ý tưởng first: in its add mode a pasted link is an idea, not a /thoai transcription.
@@ -2166,11 +2170,33 @@ async def handle_cleanup_command(update: Update, context: ContextTypes.DEFAULT_T
     await system_bot.send_cleanup(message)
 
 
+async def handle_vibe_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.message
+    if message is None or not _is_authorized_chat(message.chat_id):
+        return
+    _reset_session(message.chat_id)
+    await vibe_bot.handle_command(message, list(context.args or []))
+
+
+async def handle_vibe_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if query is None or query.message is None:
+        return
+    if not _is_authorized_chat(query.message.chat_id):
+        await query.answer("Bạn không có quyền sử dụng nút này.", show_alert=True)
+        return
+    await vibe_bot.handle_callback(query)
+
+
 def register_approval_handler(application: Any) -> None:
     application.add_handler(CommandHandler(system_bot.ACCOUNT_COMMANDS, handle_account_command))
     application.add_handler(CommandHandler(system_bot.SERVER_COMMANDS, handle_server_command))
     application.add_handler(CommandHandler(system_bot.SOCIAL_API_COMMANDS, handle_social_api_command))
     application.add_handler(CommandHandler(system_bot.CLEANUP_COMMANDS, handle_cleanup_command))
+    application.add_handler(CommandHandler(vibe_bot.COMMANDS, handle_vibe_command))
+    application.add_handler(
+        CallbackQueryHandler(handle_vibe_callback, pattern=rf"^{vibe_bot.CALLBACK_PREFIX}")
+    )
     application.add_handler(
         CallbackQueryHandler(handle_system_callback, pattern=rf"^{system_bot.CALLBACK_PREFIX}")
     )

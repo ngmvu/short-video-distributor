@@ -82,6 +82,33 @@ class AntigravityBridgeTests(unittest.TestCase):
         self.assertIn("Nhà này tao là nóc!", ideas[0]["scenes"][0]["prompt"])
         self.assertIn("youtube", ideas[0]["social_posts"])
 
+    def test_vibe_code_dispatch_and_consume_report(self) -> None:
+        from core.tele import vibe_bot
+
+        ag.save_bridge_config("127.0.0.1:43210", "secret-csrf", "proj-1", "flash")
+        fake_resp = MagicMock(status_code=200, content=b"{}")
+        fake_resp.json.return_value = {"conversation": {"id": "conv-vibe1"}}
+        with patch.dict("os.environ", {"ANTIGRAVITY_LS_ADDRESS": "", "ANTIGRAVITY_CSRF_TOKEN": "", "ANTIGRAVITY_PROJECT_ID": ""}), \
+                patch.object(ag.requests, "post", return_value=fake_resp) as post:
+            res = ag.dispatch_vibe_code_to_antigravity("Đổi timeout sang 60s", req_id="r1")
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["conversation_id"], "conv-vibe1")
+        self.assertIn("telegram-vibecode", post.call_args.kwargs["json"]["tags"])
+
+        out = Path(res["output_file"])
+        self.assertIsNone(ag.consume_vibe_output_file(out))
+        out.write_text("Đã sửa timeout thành 60s, test pass.", encoding="utf-8")
+        report = ag.consume_vibe_output_file(out)
+        self.assertIn("Đã sửa timeout", report)
+        self.assertFalse(out.exists())
+
+        vibe_bot._waiting.clear()
+        msg = MagicMock(chat_id=42, reply_text=AsyncMock())
+        asyncio.run(vibe_bot.start_mode(msg))
+        self.assertTrue(vibe_bot.is_waiting(42))
+        vibe_bot.cancel(42)
+        self.assertFalse(vibe_bot.is_waiting(42))
+
 
 if __name__ == "__main__":
     unittest.main()

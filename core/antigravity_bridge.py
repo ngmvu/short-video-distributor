@@ -305,3 +305,99 @@ def dispatch_script_to_antigravity(
         pass
     LOGGER.info("Đã đẩy ý tưởng '%s' sang Antigravity conversation %s.", idea_text[:60], conv_id)
     return {"ok": True, "conversation_id": conv_id, "title": body["title"], "output_file": str(out_file)}
+
+
+# ---------------------------------------------------------------- Vibe coding via Telegram
+
+
+def vibe_output_file_for(req_id: str) -> Path:
+    safe_id = "".join(ch for ch in (req_id or "vibe") if ch.isalnum() or ch in {"-", "_"})[:24] or "vibe"
+    return STORAGE_DIR / f"antigravity_vibe_{safe_id}.txt"
+
+
+def consume_vibe_output_file(out_file: Path) -> str | None:
+    """If Antigravity has written its text report at `out_file`, return it and remove the temp file."""
+    if not out_file.is_file() or out_file.stat().st_size == 0:
+        return None
+    try:
+        text = out_file.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not text:
+        return None
+    try:
+        out_file.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return text
+
+
+def build_vibe_code_prompt(instruction: str, req_id: str) -> str:
+    """Build a prompt for Antigravity to edit/debug code in this repo and report back via file."""
+    out_file = vibe_output_file_for(req_id)
+    return (
+        f"Bạn đang nhận yêu cầu VIBE CODE TỪ TELEGRAM cho dự án tại `{ROOT_DIR}`.\n\n"
+        f"YÊU CẦU CỦA CHỦ DỰ ÁN:\n{instruction.strip()}\n\n"
+        "HƯỚNG DẪN THỰC HIỆN:\n"
+        "1. Đọc code liên quan trong workspace, thực hiện đúng yêu cầu (sửa code / thêm tính năng / sửa lỗi / giải thích).\n"
+        "2. Nếu có sửa code, chạy unit test liên quan bằng `.\\.venv\\Scripts\\python.exe -m unittest ...` để kiểm tra.\n"
+        "3. KHÔNG chạy lệnh gửi Telegram; thay vào đó, sau khi xong hãy dùng `write_file` (Overwrite=true) ghi bản báo cáo "
+        f"ngắn gọn bằng tiếng Việt (những file đã sửa, tóm tắt thay đổi, kết quả test, lỗi nếu có) vào đúng file:\n"
+        f"   `{out_file}`\n"
+        "4. Bot Telegram đang tự động theo dõi file đó và sẽ gửi báo cáo về điện thoại của chủ dự án ngay khi bạn ghi xong."
+    )
+
+
+def dispatch_vibe_code_to_antigravity(
+    instruction: str,
+    req_id: str,
+    model: str | None = None,
+    timeout: int = 20,
+) -> dict[str, Any]:
+    """Create a local Antigravity conversation to execute a coding request from Telegram."""
+    cfg = load_bridge_config()
+    if not cfg["ls_address"] or not cfg["csrf_token"]:
+        raise AntigravityBridgeError(
+            "Chưa có thông tin kết nối Antigravity (storage/antigravity_bridge.json). "
+            "Hãy mở Antigravity IDE trên máy chủ và chạy scripts/save_antigravity_bridge.py từ phiên Antigravity."
+        )
+
+    out_file = vibe_output_file_for(req_id)
+    try:
+        out_file.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+    prompt_text = build_vibe_code_prompt(instruction, req_id)
+    first_line = next((ln.strip() for ln in instruction.splitlines() if ln.strip()), "Vibe code")
+    body: dict[str, Any] = {
+        "title": f"Vibe code (Tele): {first_line[:45]}",
+        "model": (model or cfg["model"] or "flash").strip(),
+        "tags": ["telegram-vibecode", "automation"],
+        "prompt": [{"text": prompt_text}],
+    }
+    if cfg["project_id"]:
+        body["projectId"] = cfg["project_id"]
+
+    url = f"http://{cfg['ls_address']}/product.v1.ConversationService/CreateConversation"
+    headers = {
+        "Content-Type": "application/json",
+        "Connect-Protocol-Version": "1",
+        "x-antigravity-csrf-token": cfg["csrf_token"],
+    }
+    try:
+        resp = requests.post(url, json=body, headers=headers, timeout=timeout)
+    except requests.RequestException as exc:
+        raise AntigravityBridgeError(
+            f"Không kết nối được tới Antigravity cục bộ ({cfg['ls_address']}): {exc}"
+        ) from exc
+
+    if resp.status_code != 200:
+        raise AntigravityBridgeError(
+            f"Antigravity từ chối yêu cầu (HTTP {resp.status_code}): {resp.text[:200]}"
+        )
+    data = resp.json() if resp.content else {}
+    conv = data.get("conversation") if isinstance(data, dict) else {}
+    conv_id = str((conv or {}).get("id") or "")
+    LOGGER.info("Đã đẩy yêu cầu vibe code '%s' sang Antigravity conversation %s.", first_line[:60], conv_id)
+    return {"ok": True, "conversation_id": conv_id, "output_file": str(out_file)}
