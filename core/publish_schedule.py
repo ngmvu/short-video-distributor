@@ -50,6 +50,8 @@ DEFAULTS: dict[str, Any] = {
     "facebook_delivery": "telegram",  # "telegram" (gửi video + caption/hashtag lên Tele tự đăng) | "api" (Graph API)
     "youtube_outro": None,  # None = follow append_outro
     "facebook_outro": False,  # Reels go out without the subscribe outro by default
+    "tiktok_enabled": False,  # TikTok via TikTok Studio in Chrome (core.tiktok_web_uploader) — log in once first
+    "tiktok_outro": False,
     "meme": "off",  # 🎭 "off" | "auto" (Gemini picks) | "random" | a meme id (core.meme_library)
     "auto_approve_minutes": 60,
     "generated": {},
@@ -57,12 +59,13 @@ DEFAULTS: dict[str, Any] = {
 }
 LOGO_MODES = ("remove", "sticker")
 LOGO_MODE_LABELS = {"remove": "Xóa", "sticker": "Nhãn dán", "none": "Giữ nguyên"}
-PLATFORMS = ("youtube", "facebook")
-PLATFORM_LABELS = {"youtube": "YouTube", "facebook": "Facebook Reels"}
+PLATFORMS = ("youtube", "facebook", "tiktok")
+PLATFORM_LABELS = {"youtube": "YouTube", "facebook": "Facebook Reels", "tiktok": "TikTok"}
 
 
 def platform_enabled(config: dict[str, Any], platform: str) -> bool:
-    return bool(config.get(f"{platform}_enabled", True))
+    """YouTube / Facebook default on; TikTok (browser posting, needs a login) only when switched on."""
+    return bool(config.get(f"{platform}_enabled", platform != "tiktok"))
 
 
 def platform_outro(config: dict[str, Any], platform: str) -> bool:
@@ -411,16 +414,18 @@ def publish_scheduled(
     social_posts = idea.get("social_posts") or {}
     yt_post = social_posts.get("youtube") or {}
     fb_post = social_posts.get("facebook") or {}
+    tt_post = social_posts.get("tiktok") or {}
     platforms = [str(p).lower() for p in (schedule.get("platforms") or ["youtube"])]
     publish_at = youtube_publish_at(schedule)
     clean_path = prepare_video(Path(video_path), schedule, scene_clips)
     clean_path, meme_info = add_meme(clean_path, schedule, idea)
     yt_enabled = "youtube" in platforms
     fb_enabled = "facebook" in platforms
+    tt_enabled = "tiktok" in platforms
     # One outro render shared by every platform that wants it; the others get the clean video.
     outro_path: tuple[Path, bool] | None = None
     paths: dict[str, tuple[Path, bool]] = {}
-    for platform in ("youtube", "facebook"):
+    for platform in PLATFORMS:
         if platform not in platforms:
             continue
         if wants_outro(schedule, platform):
@@ -428,7 +433,7 @@ def publish_scheduled(
             paths[platform] = outro_path
         else:
             paths[platform] = (clean_path, False)
-    final_path = paths.get("youtube", paths.get("facebook", (clean_path, False)))[0]
+    final_path = next(iter(paths.values()), (clean_path, False))[0]
     configs = {
         "youtube": {
             "enabled": yt_enabled,
@@ -437,7 +442,12 @@ def publish_scheduled(
             "hashtags": parse_hashtags(str(yt_post.get("hashtags") or "")),
             "publish_at": publish_at,
         },
-        "tiktok": {"enabled": False},
+        "tiktok": {
+            "enabled": tt_enabled,
+            "title": str(tt_post.get("title") or idea.get("title") or final_path.stem),
+            "caption": str(tt_post.get("caption") or tt_post.get("title") or idea.get("title") or ""),
+            "hashtags": parse_hashtags(str(tt_post.get("hashtags") or yt_post.get("hashtags") or "")),
+        },
         "facebook": {
             "enabled": fb_enabled,
             "title": str(fb_post.get("title") or idea.get("title") or final_path.stem),
@@ -482,4 +492,6 @@ def publish_scheduled(
             }
         else:
             status["facebook"] = {**(statuses.get("facebook") or {}), "outro": paths["facebook"][1]}
+    if tt_enabled:
+        status["tiktok"] = {**(statuses.get("tiktok") or {}), "outro": paths["tiktok"][1]}
     return status

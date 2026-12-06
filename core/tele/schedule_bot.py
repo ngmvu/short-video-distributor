@@ -63,13 +63,17 @@ def cancel(chat_id: str | int) -> None:
 # ---------------------------------------------------------------- config view
 
 def _platform_line(config: dict[str, Any], platform: str) -> str:
-    icon = {"youtube": "▶️", "facebook": "📘"}[platform]
+    icon = {"youtube": "▶️", "facebook": "📘", "tiktok": "🎵"}[platform]
     fb_name = (
         "Facebook Reels (gửi Tele tự đăng)"
         if ps.facebook_delivery(config) == "telegram"
         else "Facebook Reels (Graph API)"
     )
-    name = {"youtube": "YouTube (API, hẹn đúng giờ)", "facebook": fb_name}[platform]
+    name = {
+        "youtube": "YouTube (API, hẹn đúng giờ)",
+        "facebook": fb_name,
+        "tiktok": "TikTok (Chrome tự đăng khi video xong — đăng nhập 1 lần: scripts/tiktok_login.py)",
+    }[platform]
     if not ps.platform_enabled(config, platform):
         return f"{icon} {name}: <b>Tắt</b>"
     outro = "có outro mời đăng ký" if ps.platform_outro(config, platform) else "không outro"
@@ -101,6 +105,7 @@ def config_text(config: dict[str, Any], now: datetime | None = None) -> str:
         + " — không được thì cách kia; vẫn không được thì không đăng",
         _platform_line(config, "youtube"),
         _platform_line(config, "facebook"),
+        _platform_line(config, "tiktok"),
         _meme_line(config),
         f"🤖 Không duyệt sau <b>{_auto_label(config.get('auto_approve_minutes'))}</b> → "
         "tự duyệt ý tưởng Gemini chấm điểm cao nhất"
@@ -175,7 +180,7 @@ def config_markup(config: dict[str, Any]) -> InlineKeyboardMarkup:
                     callback_data=f"{p}outro_{key}",
                 ),
             ]
-            for key, icon, name in (("youtube", "▶️", "YT"), ("facebook", "📘", "FB"))
+            for key, icon, name in (("youtube", "▶️", "YT"), ("facebook", "📘", "FB"), ("tiktok", "🎵", "TT"))
         ],
         [
             InlineKeyboardButton(f"🎭 Meme: {_short(meme_library.choice_label(ps.meme_choice(config)))}",
@@ -297,8 +302,8 @@ async def handle_callback(query: Any) -> None:
         await query.answer()
         await _refresh(query)
         return
-    if action in {"on_youtube", "on_facebook", "fb"}:  # "fb": button of older menus
-        platform = "facebook" if action in {"on_facebook", "fb"} else "youtube"
+    if action in {"on_youtube", "on_facebook", "on_tiktok", "fb"}:  # "fb": button of older menus
+        platform = "facebook" if action == "fb" else action.removeprefix("on_")
         turn_on = not ps.platform_enabled(config, platform)
         others = [p for p in ps.PLATFORMS if p != platform and ps.platform_enabled(config, p)]
         if not turn_on and not others:
@@ -308,8 +313,8 @@ async def handle_callback(query: Any) -> None:
         await query.answer(f"{ps.PLATFORM_LABELS[platform]}: {'Bật' if turn_on else 'Tắt'}")
         await _refresh(query)
         return
-    if action in {"outro_youtube", "outro_facebook", "outro"}:  # "outro": button of older menus
-        platform = "facebook" if action == "outro_facebook" else "youtube"
+    if action in {"outro_youtube", "outro_facebook", "outro_tiktok", "outro"}:  # "outro": older menus
+        platform = "youtube" if action == "outro" else action.removeprefix("outro_")
         ps.update_config(**{f"{platform}_outro": not ps.platform_outro(config, platform)})
         await query.answer()
         await _refresh(query)

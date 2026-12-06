@@ -218,7 +218,32 @@ def _youtube_upload(
     }
 
 
+def _optional_setting(name: str) -> str:
+    try:
+        return str(get_setting(name, "") or "").strip()
+    except (KeyError, ValueError):
+        return ""
+
+
+def tiktok_upload_method() -> str:
+    """"browser" (TikTok Studio in Chrome, core.tiktok_web_uploader) or "api" (Content Posting API).
+
+    TIKTOK_UPLOAD_METHOD wins; otherwise the API only when TIKTOK_ACCESS_TOKEN is set."""
+    method = _optional_setting("TIKTOK_UPLOAD_METHOD").lower()
+    if method in {"api", "browser"}:
+        return method
+    return "api" if _optional_setting("TIKTOK_ACCESS_TOKEN") else "browser"
+
+
 def _tiktok_upload(video_path: Path, title: str, description: str) -> dict[str, Any]:
+    if tiktok_upload_method() == "browser":
+        from core.tiktok_web_uploader import build_caption, upload_video
+
+        return upload_video(video_path, build_caption(description, title))
+    return _tiktok_api_upload(video_path, title, description)
+
+
+def _tiktok_api_upload(video_path: Path, title: str, description: str) -> dict[str, Any]:
     access_token = get_setting("TIKTOK_ACCESS_TOKEN")
     file_size = video_path.stat().st_size
     chunk_size = max(5 * 1024 * 1024, min(file_size, 64 * 1024 * 1024))

@@ -335,8 +335,9 @@ async def _publish_scheduled_item(
         LOGGER.exception("Đăng YouTube theo lịch thất bại cho %s.", item["id"])
         status = {"success": False, "error": str(exc)}
     report_statuses: dict[str, Any] = {} if status.get("skipped") else {"youtube": status}
-    if isinstance(status.get("facebook"), dict):
-        report_statuses["facebook"] = status["facebook"]
+    for platform in ("facebook", "tiktok"):
+        if isinstance(status.get(platform), dict):
+            report_statuses[platform] = status[platform]
     await asyncio.to_thread(
         save_publish_report,
         {
@@ -374,6 +375,14 @@ async def _publish_scheduled_item(
         else:
             fb_err = fb_status.get("error") or fb_status.get("message") or "không rõ lỗi"
             text += f"\n\n{fb_label}: ❌ Thất bại: {escape(str(fb_err)[:300])}"
+    tt_status = status.get("tiktok")
+    if isinstance(tt_status, dict):
+        tt_label = f"🎵 <b>TikTok</b>{outro_note(tt_status.get('outro'))}"
+        if tt_status.get("success"):
+            text += f"\n\n{tt_label}: ✅ Đã đăng (TikTok Studio)."
+        else:
+            tt_err = tt_status.get("error") or tt_status.get("message") or "không rõ lỗi"
+            text += f"\n\n{tt_label}: ❌ Chưa đăng: {escape(str(tt_err)[:400])}"
     meme = status.get("meme")
     if isinstance(meme, dict) and meme.get("name"):
         text += f"\n\n🎭 Meme <b>{escape(str(meme['name']))}</b> chèn ở giây {float(meme['at']):.1f}"
