@@ -195,6 +195,7 @@ TELEGRAM_BOT_COMMANDS = [
     BotCommand("meme", "Kho meme: thêm video/GIF meme, chọn meme chèn vào đoạn cười nhất"),
     BotCommand("lich", "Lịch tự đăng YouTube: giờ đăng, Gemini viết ý tưởng theo skill"),
     BotCommand("y", "Kho ý tưởng: /y <ý/link> · /y nguon <yt tên kênh | tt @id | fb trang>"),
+    BotCommand("quet", "Menu quét video hay nhất từ Facebook / TikTok / YouTube → tạo prompt"),
     BotCommand("agent", "Flow Agent: dán lời thoại → 1 prompt tạo N đoạn, tải & ghép"),
     BotCommand("skill", "Skill viết kịch bản: xem phiên bản, import SKILL.md mới"),
     BotCommand("import", "Import video từ Telegram → xóa logo / đăng MXH"),
@@ -2008,6 +2009,14 @@ async def handle_idea_bank_command(update: Update, context: ContextTypes.DEFAULT
     await idea_bank_bot.handle_command(message, list(context.args or []))
 
 
+async def handle_scan_menu_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.message
+    if message is None or not _is_authorized_chat(message.chat_id):
+        return
+    _reset_session(message.chat_id)
+    await idea_bank_bot.send_scan_menu(message)
+
+
 async def handle_idea_bank_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     if query is None or query.message is None:
@@ -2173,6 +2182,7 @@ def register_approval_handler(application: Any) -> None:
     application.add_handler(CommandHandler(schedule_bot.COMMANDS, handle_schedule_command))
     application.add_handler(CommandHandler(meme_bot.COMMANDS, handle_meme_command))
     application.add_handler(CommandHandler(idea_bank_bot.COMMANDS, handle_idea_bank_command))
+    application.add_handler(CommandHandler(idea_bank_bot.SCAN_COMMANDS, handle_scan_menu_command))
     application.add_handler(CommandHandler(agent_bot.COMMANDS, handle_agent_command))
     application.add_handler(CommandHandler(skill_bot.COMMANDS, handle_skill_command))
     application.add_handler(

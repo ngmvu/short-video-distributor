@@ -25,6 +25,7 @@ from core import idea_bank as bank
 
 LOGGER = logging.getLogger("short_video_distributor.idea_bank_bot")
 COMMANDS = ["y", "kho", "kho_y_tuong"]
+SCAN_COMMANDS = ["quet", "scan"]
 CALLBACK_PREFIX = "kho:"
 LIST_LIMIT = 12
 MAX_LINKS = 5
@@ -49,12 +50,17 @@ def _short(text: str, size: int = 110) -> str:
 
 
 def menu_text(note: str = "") -> str:
+    from core import antigravity_bridge as ag
+
     entries = bank.load()
     pending = bank.unused(entries)
     counts = bank.stats(entries)
+    writer_mode = ag.script_writer_mode()
+    writer_label = ag.WRITER_LABELS[writer_mode]
     lines = [
         f"🧠 <b>Kho ý tưởng</b> — <b>{counts['total']}</b> ý chưa dùng "
         f"(✍️ {counts['user']} · 🔗 {counts['link']} · 📈 {counts['trend']})",
+        f"✍️ Bộ viết kịch bản khi duyệt: <b>{html.escape(writer_label)}</b>",
         "Tới giờ, 🗓 Lịch đăng dùng ý ✍️ bạn tự gõ trước; không có thì quét video hài khỉ mới "
         "từ 📡 nguồn (YouTube/TikTok/Facebook) rồi tách voice rút tình huống.",
     ]
@@ -77,8 +83,11 @@ def menu_text(note: str = "") -> str:
 
 
 def menu_markup() -> InlineKeyboardMarkup:
+    from core import antigravity_bridge as ag
+
     p = CALLBACK_PREFIX
     pending = bank.unused()[:LIST_LIMIT]
+    writer_short = "🤖 Antigravity" if ag.script_writer_mode() == ag.WRITER_ANTIGRAVITY else "✨ Gemini API"
     rows: list[list[InlineKeyboardButton]] = []
     delete_buttons = [
         InlineKeyboardButton(f"✖️ {number}", callback_data=f"{p}del:{entry['id']}")
@@ -89,12 +98,13 @@ def menu_markup() -> InlineKeyboardMarkup:
     rows += [
         [
             InlineKeyboardButton("➕ Thêm ý / dán link", callback_data=f"{p}add"),
-            InlineKeyboardButton("🐒 Quét 3 ý hài khỉ", callback_data=f"{p}social"),
+            InlineKeyboardButton("🔍 Menu quét FB/TT/YT", callback_data=f"{p}scanmenu"),
         ],
         [
+            InlineKeyboardButton(f"✍️ Viết bằng: {writer_short}", callback_data=f"{p}writer"),
             InlineKeyboardButton("📡 Nguồn quét", callback_data=f"{p}src"),
-            InlineKeyboardButton("✅ Xong", callback_data=f"{p}close"),
         ],
+        [InlineKeyboardButton("✅ Xong", callback_data=f"{p}close")],
     ]
     return InlineKeyboardMarkup(rows)
 
@@ -231,14 +241,79 @@ def _harvest_report(entries: list[dict[str, Any]]) -> str:
     return f"🐒 <b>Đã tách voice & rút {len(entries)} ý hài khỉ mới</b>\n" + "\n".join(lines)
 
 
-async def start_social_harvest(message: Any, limit: int = 3) -> None:
+_PLATFORM_DISPLAY = {
+    "facebook": "📘 Facebook",
+    "tiktok": "🎵 TikTok",
+    "youtube": "▶️ YouTube",
+    "all": "🌐 Tất cả (FB + TikTok + YT)",
+}
+
+
+def scan_menu_text(note: str = "") -> str:
+    from core import antigravity_bridge as ag
+    from core import social_harvester
+
+    fb_n = len(social_harvester.sources_for_platform("facebook"))
+    tt_n = len(social_harvester.sources_for_platform("tiktok"))
+    yt_n = len(social_harvester.sources_for_platform("youtube"))
+    writer_label = ag.WRITER_LABELS[ag.script_writer_mode()]
+    lines = [
+        "🔍 <b>Quét content hài khỉ hay nhất từ MXH</b>",
+        "Chọn nền tảng để quét → lọc video nhiều view & hợp kênh nhất → tách voice → "
+        "gửi thẻ để bạn chọn rồi tạo prompt qua <b>Antigravity Bridge</b> (0 API key):",
+        "",
+        f"• 📘 <b>Facebook</b>: {fb_n} nguồn đang bật",
+        f"• 🎵 <b>TikTok</b>: {tt_n} nguồn đang bật",
+        f"• ▶️ <b>YouTube</b>: {yt_n} nguồn đang bật",
+        "",
+        f"✍️ Bộ tạo kịch bản đang chọn: <b>{html.escape(writer_label)}</b>",
+    ]
+    if note:
+        lines += ["", note]
+    return "\n".join(lines)
+
+
+def scan_menu_markup() -> InlineKeyboardMarkup:
+    from core import antigravity_bridge as ag
+
+    p = CALLBACK_PREFIX
+    writer_short = "🤖 Antigravity" if ag.script_writer_mode() == ag.WRITER_ANTIGRAVITY else "✨ Gemini API"
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("📘 Facebook", callback_data=f"{p}scan:facebook"),
+                InlineKeyboardButton("🎵 TikTok", callback_data=f"{p}scan:tiktok"),
+                InlineKeyboardButton("▶️ YouTube", callback_data=f"{p}scan:youtube"),
+            ],
+            [InlineKeyboardButton("🌐 Quét tất cả (Top 3 hay nhất)", callback_data=f"{p}scan:all")],
+            [
+                InlineKeyboardButton(f"✍️ {writer_short}", callback_data=f"{p}writer_scan"),
+                InlineKeyboardButton("📡 Quản lý nguồn", callback_data=f"{p}src"),
+            ],
+            [
+                InlineKeyboardButton("🧠 Kho ý tưởng", callback_data=f"{p}list"),
+                InlineKeyboardButton("✅ Đóng", callback_data=f"{p}close"),
+            ],
+        ]
+    )
+
+
+async def send_scan_menu(message: Any, note: str = "") -> None:
+    await message.reply_text(
+        scan_menu_text(note), parse_mode=ParseMode.HTML, reply_markup=scan_menu_markup()
+    )
+
+
+async def start_social_harvest(message: Any, limit: int = 3, platform: str = "all") -> None:
     limit = max(1, min(MAX_HARVEST, limit))
+    plat_label = _PLATFORM_DISPLAY.get(platform, platform)
     queued = " Đang có lượt khác chạy, sẽ chạy ngay sau." if _link_lock.locked() else ""
     await message.reply_text(
-        f"⏳ Đang quét video hài khỉ từ các nguồn YouTube/TikTok/Facebook rồi tách voice, rút {limit} tình huống… "
-        f"(mỗi video khoảng 1–2 phút).{queued}"
+        f"⏳ Đang quét <b>{html.escape(plat_label)}</b> tìm {limit} video hài khỉ hay nhất rồi tách voice… "
+        f"(mỗi video khoảng 1–2 phút).{queued}",
+        parse_mode=ParseMode.HTML,
     )
-    task = asyncio.create_task(_run_social_harvest_job(message, limit))
+    task = asyncio.create_task(_run_social_harvest_job(message, limit, platform))
     _background_tasks.add(task)
     task.add_done_callback(_background_tasks.discard)
 
@@ -351,46 +426,63 @@ async def _run_link_job(message: Any, links: list[str]) -> None:
         LOGGER.exception("Không gửi được kết quả kho ý tưởng lên Telegram.")
 
 
-def _harvest_entry_text(entry: dict[str, Any]) -> str:
+def _harvest_entry_text(entry: dict[str, Any], rank: int = 0) -> str:
     meta = entry.get("meta") if isinstance(entry.get("meta"), dict) else {}
     title = str(meta.get("title") or "Video hài khỉ").strip()
     platform = str(meta.get("platform") or "social").strip()
     url = str(meta.get("url") or "").strip()
+    views = int(meta.get("views") or 0)
+    rank_tag = f"🏆 #{rank} Hay nhất · " if rank == 1 else (f"#{rank} · " if rank else "")
     lines = [
-        f"🐒 <b>Ý tưởng quét từ nguồn ({html.escape(platform)})</b>",
-        f"📹 <b>{html.escape(_short(title, 90))}</b>",
+        f"🐒 <b>{rank_tag}Ý tưởng từ {_PLATFORM_DISPLAY.get(platform, platform)}</b>",
+        f"📹 <b>{html.escape(_short(title, 90))}</b>"
+        + (f" · 👁 {views:,} view" if views > 0 else ""),
     ]
     if url:
         lines.append(f"🔗 {html.escape(url)}")
     lines += [
         "",
-        f"💡 <b>Tình huống đề xuất:</b>\n<i>{html.escape(entry['text'])}</i>",
+        f"💡 <b>Nội dung / Tình huống:</b>\n<i>{html.escape(_short(entry['text'], 500))}</i>",
         "",
-        "Bấm <b>✅ Duyệt → Gemini viết kịch bản</b> để tạo kịch bản 3 cảnh, hoặc <b>❌ Bỏ qua</b>.",
+        "Bấm <b>✅ Duyệt</b> để gửi tạo kịch bản 3 cảnh, hoặc <b>❌ Bỏ qua</b>.",
     ]
     return "\n".join(lines)
 
 
 def _harvest_entry_markup(entry_id: str) -> InlineKeyboardMarkup:
+    from core import antigravity_bridge as ag
+
     p = CALLBACK_PREFIX
+    is_ag = ag.script_writer_mode() == ag.WRITER_ANTIGRAVITY
+    approve_label = "✅ Duyệt → 🤖 Antigravity viết" if is_ag else "✅ Duyệt → ✨ Gemini viết"
     return InlineKeyboardMarkup(
         [
             [
-                InlineKeyboardButton("✅ Duyệt → Gemini viết kịch bản", callback_data=f"{p}gen:{entry_id}"),
+                InlineKeyboardButton(approve_label, callback_data=f"{p}gen:{entry_id}"),
                 InlineKeyboardButton("❌ Bỏ qua", callback_data=f"{p}skip:{entry_id}"),
             ]
         ]
     )
 
 
-async def _run_social_harvest_job(message: Any, limit: int = 3) -> None:
+async def _run_social_harvest_job(message: Any, limit: int = 3, platform: str = "all") -> None:
+    from core import antigravity_bridge as ag
     from core import social_harvester
 
     entries: list[dict[str, Any]] = []
     error_text = ""
+    skip_gemini = ag.script_writer_mode() == ag.WRITER_ANTIGRAVITY
     async with _link_lock:
         try:
-            entries = await asyncio.to_thread(social_harvester.harvest_ideas_from_social, limit)
+            entries = await asyncio.to_thread(
+                social_harvester.harvest_ideas_from_social,
+                limit,
+                None,
+                None,
+                None,
+                platform,
+                skip_gemini,
+            )
         except Exception as exc:  # noqa: BLE001
             LOGGER.exception("Quét ý tưởng hài khỉ từ MXH thất bại.")
             error_text = f"❌ Quét ý tưởng hài khỉ thất bại: {html.escape(str(exc)[:300])}"
@@ -404,18 +496,21 @@ async def _run_social_harvest_job(message: Any, limit: int = 3) -> None:
             LOGGER.exception("Không gửi được thông báo lỗi quét hài khỉ lên Telegram.")
         return
     if not entries:
+        plat_label = _PLATFORM_DISPLAY.get(platform, platform)
         try:
             await message.reply_text(
-                _harvest_report([]), parse_mode=ParseMode.HTML, disable_web_page_preview=True,
-                reply_markup=_add_mode_markup(),
+                f"🐒 Chưa tìm thấy video hài khỉ mới nào ở <b>{html.escape(plat_label)}</b> "
+                "(hoặc chưa thêm nguồn cho nền tảng này trong 📡 Nguồn quét).",
+                parse_mode=ParseMode.HTML, disable_web_page_preview=True,
+                reply_markup=scan_menu_markup(),
             )
         except Exception:  # noqa: BLE001
             LOGGER.exception("Không gửi được kết quả quét hài khỉ lên Telegram.")
         return
-    for entry in entries:
+    for rank, entry in enumerate(entries, start=1):
         try:
             await message.reply_text(
-                _harvest_entry_text(entry)[:3900],
+                _harvest_entry_text(entry, rank=rank)[:3900],
                 parse_mode=ParseMode.HTML,
                 disable_web_page_preview=True,
                 reply_markup=_harvest_entry_markup(entry["id"]),
@@ -426,14 +521,56 @@ async def _run_social_harvest_job(message: Any, limit: int = 3) -> None:
 
 
 async def _generate_script_from_bank_entry(query: Any, entry_id: str) -> None:
-    """User approved a scanned idea → ask Gemini to write the 3-scene script and send for video approval."""
-    from core.gemini.idea_generator import generate_skill_ideas
-    from core.tele.approval_bot import send_draft_ideas
+    """User approved a scanned idea → send to Antigravity (0 API key) or Gemini API to write the 3-scene script."""
+    from core import antigravity_bridge as ag
 
     entry = next((e for e in bank.load() if e.get("id") == entry_id), None)
     if entry is None:
         await query.answer("Ý tưởng này không còn trong kho.", show_alert=True)
         return
+
+    meta = entry.get("meta") if isinstance(entry.get("meta"), dict) else {}
+    if ag.script_writer_mode() == ag.WRITER_ANTIGRAVITY:
+        await query.answer("🤖 Đang gửi sang Antigravity viết kịch bản…")
+        try:
+            res = await asyncio.to_thread(
+                ag.dispatch_script_to_antigravity,
+                entry["text"],
+                entry_id,
+                str(meta.get("title") or ""),
+                str(meta.get("url") or ""),
+            )
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.warning("Không gửi được ý tưởng %s sang Antigravity: %s", entry_id, exc)
+            try:
+                await query.edit_message_text(
+                    f"❌ <b>Chưa gửi được sang Antigravity:</b> {html.escape(str(exc)[:300])}\n\n"
+                    f"<i>{html.escape(_short(entry['text'], 260))}</i>\n"
+                    "Bạn có thể mở Antigravity trên máy này hoặc đổi bộ viết sang ✨ Gemini API trong /y.",
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=_harvest_entry_markup(entry_id),
+                )
+            except BadRequest:
+                pass
+            return
+        bank.mark_used(entry_id, "antigravity_approved")
+        conv_short = str(res.get("conversation_id") or "")[:8]
+        try:
+            await query.edit_message_text(
+                f"🤖 <b>Đã gửi sang Antigravity viết kịch bản (0 Gemini API key)!</b>"
+                + (f" (phiên <code>{html.escape(conv_short)}</code>)" if conv_short else "")
+                + f"\n<i>{html.escape(_short(entry['text'], 260))}</i>\n\n"
+                "⏳ Đợi ~20–40 giây, kịch bản 3 cảnh sẽ tự động gửi lại Telegram để bạn bấm tạo video Flow.",
+                parse_mode=ParseMode.HTML,
+                disable_web_page_preview=True,
+            )
+        except BadRequest:
+            pass
+        return
+
+    from core.gemini.idea_generator import generate_skill_ideas
+    from core.tele.approval_bot import send_draft_ideas
+
     await query.answer("⏳ Đang gửi Gemini viết kịch bản…")
     try:
         await query.edit_message_text(
@@ -523,6 +660,48 @@ async def handle_callback(query: Any) -> None:
         removed = bank.remove(arg)
         await query.answer("Đã xóa" if removed else "Ý này không còn trong kho")
         await _refresh(query)
+        return
+    if action == "scanmenu":
+        await query.answer()
+        try:
+            await query.edit_message_text(
+                scan_menu_text(), parse_mode=ParseMode.HTML, reply_markup=scan_menu_markup()
+            )
+        except BadRequest as exc:
+            if "not modified" not in str(exc).lower():
+                raise
+        return
+    if action == "scan":
+        plat = arg if arg in {"facebook", "tiktok", "youtube", "all"} else "all"
+        await query.answer(f"🔍 Đang quét {_PLATFORM_DISPLAY.get(plat, plat)}…")
+        await start_social_harvest(query.message, 3, platform=plat)
+        return
+    if action == "writer_scan":
+        from core import antigravity_bridge as ag
+
+        new_mode = ag.toggle_script_writer_mode()
+        label = ag.WRITER_LABELS[new_mode]
+        await query.answer(f"Đã đổi sang {label}")
+        try:
+            await query.edit_message_text(
+                scan_menu_text(f"✍️ Đã chuyển sang <b>{html.escape(label)}</b>."),
+                parse_mode=ParseMode.HTML,
+                reply_markup=scan_menu_markup(),
+            )
+        except BadRequest as exc:
+            if "not modified" not in str(exc).lower():
+                raise
+        return
+    if action == "writer":
+        from core import antigravity_bridge as ag
+
+        new_mode = ag.toggle_script_writer_mode()
+        label = ag.WRITER_LABELS[new_mode]
+        await query.answer(f"Đã đổi sang {label}")
+        note = f"✍️ Đã chuyển bộ viết kịch bản sang <b>{html.escape(label)}</b>."
+        if new_mode == ag.WRITER_ANTIGRAVITY and not ag.is_bridge_configured():
+            note += "\n⚠️ Chưa thấy thông tin kết nối Antigravity (storage/antigravity_bridge.json)."
+        await _refresh(query, note)
         return
     if action == "social":
         await query.answer("🐒 Đang quét video hài khỉ & tách voice…")

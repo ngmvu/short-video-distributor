@@ -157,6 +157,15 @@ def active_sources() -> list[str]:
     return [s for s in load_sources() if s not in off]
 
 
+def sources_for_platform(platform: str | None) -> list[str]:
+    """Active sources filtered to 'facebook' | 'tiktok' | 'youtube' (or all when empty/'all')."""
+    active = active_sources()
+    plat = (platform or "").strip().lower()
+    if not plat or plat == "all":
+        return active
+    return [s for s in active if _detect_platform(s) == plat]
+
+
 def source_key(source: str) -> str:
     """Short stable id of a source for Telegram buttons (callback data is limited to 64 bytes)."""
     import hashlib
@@ -748,9 +757,12 @@ def harvest_ideas_from_social(
     sources: list[str] | None = None,
     model_size: str | None = None,
     language: str | None = None,
+    platform: str | None = None,
+    skip_gemini_extract: bool = False,
 ) -> list[dict[str, Any]]:
-    """Discover fresh monkey-comedy links, extract voice with Whisper, distill situation with Gemini,
-    and save to idea_bank. Returns the list of newly added idea_bank entries.
+    """Discover top monkey-comedy links (ranked by relevance & views), extract voice with Whisper,
+    distill situation (with Gemini, or raw title+transcript when skip_gemini_extract=True for
+    Antigravity bridge), and save to idea_bank. Returns newly added entries.
     """
     from core import idea_bank
     from core.gemini.idea_generator import extract_situation_from_video
@@ -758,9 +770,13 @@ def harvest_ideas_from_social(
 
     if limit <= 0:
         return []
+    resolved_sources = sources if sources is not None else sources_for_platform(platform)
+    if not resolved_sources:
+        LOGGER.info("Không có nguồn nào đang bật cho nền tảng '%s'.", platform or "all")
+        return []
     seen_urls, seen_ids = _existing_bank_keys()
     candidates = discover_video_links(
-        sources=sources,
+        sources=resolved_sources,
         max_per_source=max(30, limit * 6),  # flat listing is cheap; seen videos are skipped
         seen_urls=seen_urls,
         seen_ids=seen_ids,
@@ -801,15 +817,18 @@ def harvest_ideas_from_social(
             if not transcript and not title:
                 mark_seen(candidate, "empty")
                 continue
-            try:
-                situation = extract_situation_from_video(title, transcript)
-            except Exception as exc:  # noqa: BLE001
-                LOGGER.warning("Gemini chưa rút được tình huống từ %s: %s", candidate.url, exc)
-                mark_seen(candidate, "error")
-                continue
-            if not situation:
-                mark_seen(candidate, "no_comedy")
-                continue
+            if skip_gemini_extract:
+                situation = f"{title} — Lời thoại bóc voice: {transcript}" if transcript else title
+            else:
+                try:
+                    situation = extract_situation_from_video(title, transcript)
+                except Exception as exc:  # noqa: BLE001
+                    LOGGER.warning("Gemini chưa rút được tình huống từ %s: %s", candidate.url, exc)
+                    mark_seen(candidate, "error")
+                    continue
+                if not situation:
+                    mark_seen(candidate, "no_comedy")
+                    continue
             entry, created = idea_bank.add(
                 situation,
                 "link",
@@ -820,6 +839,7 @@ def harvest_ideas_from_social(
                     "platform": candidate.platform,
                     "uploader": result.video.uploader or candidate.uploader,
                     "views": result.video.view_count or candidate.view_count,
+                    "relevance_score": candidate.relevance_score,
                     "transcript_preview": transcript[:240],
                     "harvested": True,
                 },
@@ -831,4 +851,10 @@ def harvest_ideas_from_social(
     finally:
         release_whisper_models()
 
+    added_entries.sort(
+        key=lambda e: (
+            -int((e.get("meta") or {}).get("relevance_score") or 0),
+            -int((e.get("meta") or {}).get("views") or 0),
+        )
+    )
     return added_entries

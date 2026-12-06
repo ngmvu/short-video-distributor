@@ -121,7 +121,8 @@ class IdeaBankTests(unittest.TestCase):
         query.edit_message_text = AsyncMock()
         query.get_bot.return_value = MagicMock()
         fake_ideas = [{"title": "Thơ sợ vợ", "scenes": []}]
-        with patch("core.gemini.idea_generator.generate_skill_ideas", return_value=fake_ideas) as gen, \
+        with patch("core.antigravity_bridge.script_writer_mode", return_value="gemini"), \
+                patch("core.gemini.idea_generator.generate_skill_ideas", return_value=fake_ideas) as gen, \
                 patch("core.tele.approval_bot.send_draft_ideas", new_callable=AsyncMock) as send_drafts:
             asyncio.run(idea_bank_bot.handle_callback(query))
 
