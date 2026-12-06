@@ -332,17 +332,31 @@ def consume_vibe_output_file(out_file: Path) -> str | None:
     return text
 
 
+def _project_file_index() -> str:
+    """List key workspace files via Python so Antigravity can use read_file directly without run_command."""
+    files: list[str] = []
+    for pattern in ("*.py", "core/**/*.py", "scripts/*.py", "tests/*.py", "video-hai-two-shot-creator/*.md"):
+        for path in sorted(ROOT_DIR.glob(pattern)):
+            if path.is_file() and "__pycache__" not in path.parts:
+                files.append(str(path.relative_to(ROOT_DIR)).replace("\\", "/"))
+    return "\n".join(f"- {f}" for f in files[:120])
+
+
 def build_vibe_code_prompt(instruction: str, req_id: str) -> str:
     """Build a prompt for Antigravity to edit/debug code in this repo and report back via file."""
     out_file = vibe_output_file_for(req_id)
+    file_index = _project_file_index()
     return (
         f"Bạn đang nhận yêu cầu VIBE CODE TỪ TELEGRAM cho dự án tại `{ROOT_DIR}`.\n\n"
         f"YÊU CẦU CỦA CHỦ DỰ ÁN:\n{instruction.strip()}\n\n"
+        f"DANH SÁCH FILE CHÍNH TRONG DỰ ÁN (dùng sẵn danh sách này với `read_file` / `edit_file` / `write_file`):\n"
+        f"{file_index}\n\n"
         "HƯỚNG DẪN THỰC HIỆN:\n"
-        "1. Đọc code liên quan trong workspace, thực hiện đúng yêu cầu (sửa code / thêm tính năng / sửa lỗi / giải thích).\n"
-        "2. Nếu có sửa code, chạy unit test liên quan bằng `.\\.venv\\Scripts\\python.exe -m unittest ...` để kiểm tra.\n"
-        "3. KHÔNG chạy lệnh gửi Telegram; thay vào đó, sau khi xong hãy dùng `write_file` (Overwrite=true) ghi bản báo cáo "
-        f"ngắn gọn bằng tiếng Việt (những file đã sửa, tóm tắt thay đổi, kết quả test, lỗi nếu có) vào đúng file:\n"
+        "1. QUAN TRỌNG: Ưu tiên TUYỆT ĐỐI dùng `read_file`, `edit_file`, `write_file`. "
+        "KHÔNG chạy `run_command` chỉ để liệt kê/tìm file (`Get-ChildItem`, `ls`, `rg`, `dir`) để tránh bật hộp thoại Allow trên IDE.\n"
+        "2. Đọc đúng file liên quan, thực hiện yêu cầu sửa code / thêm tính năng / giải thích một cách chính xác.\n"
+        "3. KHÔNG chạy lệnh gửi Telegram; sau khi hoàn tất hãy dùng `write_file` (Overwrite=true) ghi bản báo cáo "
+        f"ngắn gọn bằng tiếng Việt (những file đã sửa, tóm tắt thay đổi, lưu ý nếu có) vào đúng file:\n"
         f"   `{out_file}`\n"
         "4. Bot Telegram đang tự động theo dõi file đó và sẽ gửi báo cáo về điện thoại của chủ dự án ngay khi bạn ghi xong."
     )
