@@ -293,6 +293,20 @@ def save_publish_report(report: dict[str, Any]) -> None:
         write_json_atomic(PUBLISH_REPORTS_FILE, reports[:100])
 
 
+def update_publish_report_status(item_id: str, target: str, status: dict[str, Any]) -> bool:
+    """Put a delayed post's result (⏰ core.scheduled_posts) into the item's latest publish report."""
+    ensure_storage()
+    with FileLock(str(PUBLISH_REPORTS_LOCK_FILE)):
+        reports = read_json(PUBLISH_REPORTS_FILE, [])
+        for report in reports:
+            if isinstance(report, dict) and report.get("item_id") == item_id:
+                statuses = report.setdefault("statuses", {})
+                statuses[target] = {k: v for k, v in status.items() if k != "caption"}
+                write_json_atomic(PUBLISH_REPORTS_FILE, reports)
+                return True
+    return False
+
+
 def save_video_social_metadata(
     video_name: str,
     social_posts: dict[str, Any],

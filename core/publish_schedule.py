@@ -47,11 +47,16 @@ DEFAULTS: dict[str, Any] = {
     "append_outro": True,  # legacy single switch; youtube_outro / facebook_outro win when present
     "youtube_enabled": True,  # YouTube Shorts via the API, scheduled for the slot
     "facebook_enabled": True,  # Facebook Reels (gửi Tele tự đăng hoặc Graph API)
-    "facebook_delivery": "telegram",  # "telegram" (gửi video + caption/hashtag lên Tele tự đăng) | "api" (Graph API)
+    "facebook_delivery": "telegram",  # legacy: "telegram" = 👤 personal only, "api" = 📄 Page only
+    # Facebook accounts to post to (None → from facebook_delivery): "personal" = video + caption sent to
+    # Telegram to post by hand; "page" = Graph API Reels, hook-first cut + its own caption (core.fb_captions)
+    "facebook_accounts": None,
     "youtube_outro": None,  # None = follow append_outro
     "facebook_outro": False,  # Reels go out without the subscribe outro by default
     "tiktok_enabled": False,  # TikTok via TikTok Studio in Chrome (core.tiktok_web_uploader) — log in once first
     "tiktok_outro": False,
+    # ⏰ minutes after the slot each target posts: {"youtube": 0, "facebook": 0, "facebook_page": 60, "tiktok": 30}
+    "post_offsets": {},
     "meme": "off",  # 🎭 "off" | "auto" (Gemini picks) | "random" | a meme id (core.meme_library)
     "auto_approve_minutes": 60,
     "generated": {},
@@ -77,11 +82,97 @@ def platform_outro(config: dict[str, Any], platform: str) -> bool:
 
 
 def platforms_label(schedule_or_config: dict[str, Any]) -> str:
-    """'YouTube + Facebook Reels' for a schedule block (platforms list) or a config."""
+    """'YouTube + Facebook Reels (👤 Vũ + 📄 Khỉ Mốc TV)' for a schedule block (platforms list) or a config."""
+    from core import fb_captions
+
     platforms = schedule_or_config.get("platforms")
     if not isinstance(platforms, list):
         platforms = [p for p in PLATFORMS if platform_enabled(schedule_or_config, p)]
-    return " + ".join(PLATFORM_LABELS.get(p, p) for p in platforms) or "(chưa chọn nơi đăng)"
+    names = []
+    for platform in platforms:
+        name = PLATFORM_LABELS.get(platform, platform)
+        if platform == "facebook":
+            accounts = facebook_accounts(schedule_or_config)
+            name += f" ({' + '.join(fb_captions.account_label(a) for a in accounts)})" if accounts else ""
+        names.append(name)
+    return " + ".join(names) or "(chưa chọn nơi đăng)"
+
+
+FB_ACCOUNTS = ("personal", "page")
+# Where a video goes: "facebook" = 👤 personal profile (by hand via Telegram), "facebook_page" = 📄 Page (API).
+TARGETS = ("youtube", "facebook", "facebook_page", "tiktok")
+OFFSET_CHOICES = (0, 15, 30, 60, 90, 120, 180, 240)
+
+
+def target_label(target: str) -> str:
+    from core import fb_captions
+
+    return {
+        "youtube": "▶️ YouTube",
+        "facebook": f"{fb_captions.account_label('personal')} · Facebook",
+        "facebook_page": f"{fb_captions.account_label('page')} · Facebook",
+        "tiktok": "🎵 TikTok",
+    }.get(target, target)
+
+
+def post_offset(config: dict[str, Any], target: str) -> int:
+    """Minutes after the slot `target` posts (0 = at the slot)."""
+    offsets = config.get("post_offsets") if isinstance(config.get("post_offsets"), dict) else {}
+    try:
+        return max(0, int(offsets.get(target) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def offset_label(minutes: int) -> str:
+    if minutes <= 0:
+        return "đúng giờ"
+    hours, rest = divmod(int(minutes), 60)
+    if not hours:
+        return f"+{rest} phút"
+    return f"+{hours} tiếng" + (f" {rest}" if rest else "")
+
+
+def schedule_targets(settings: dict[str, Any]) -> list[str]:
+    """Targets of a schedule block (or a config): YouTube, 👤 FB personal, 📄 FB Page, TikTok."""
+    platforms = settings.get("platforms")
+    if not isinstance(platforms, list):
+        platforms = [p for p in PLATFORMS if platform_enabled(settings, p)]
+    platforms = [str(p).lower() for p in platforms]
+    targets = [t for t in ("youtube",) if t in platforms]
+    if "facebook" in platforms:
+        accounts = facebook_accounts(settings)
+        targets += [t for t, a in (("facebook", "personal"), ("facebook_page", "page")) if a in accounts]
+    return targets + [t for t in ("tiktok",) if t in platforms]
+
+
+def target_times(schedule: dict[str, Any]) -> dict[str, datetime]:
+    """Aware post time of every target of a schedule block (blocks made before ⏰ offsets: the slot)."""
+    base = _aware(schedule.get("publish_at"))
+    raw = schedule.get("post_at") if isinstance(schedule.get("post_at"), dict) else {}
+    times = {}
+    for target in schedule_targets(schedule):
+        when = _aware(raw.get(target)) or base
+        if when is not None:
+            times[target] = when
+    return times
+
+
+def _aware(iso: Any) -> datetime | None:
+    try:
+        when = datetime.fromisoformat(str(iso))
+    except (TypeError, ValueError):
+        return None
+    return when if when.tzinfo else when.astimezone()
+
+
+def facebook_accounts(settings: dict[str, Any]) -> list[str]:
+    """Which Facebook accounts a config / schedule block posts to: "personal" and/or "page".
+    Older configs only had facebook_delivery: "telegram" → personal, "api" → Page."""
+    raw = settings.get("facebook_accounts")
+    if isinstance(raw, list):
+        return [a for a in FB_ACCOUNTS if a in raw]
+    return ["page"] if facebook_delivery(settings) == "api" else ["personal"]
 
 
 def logo_mode(settings: dict[str, Any]) -> str:
@@ -332,6 +423,10 @@ def slot_plan(
             "score": None,
             "platforms": platforms_label(config),
             "candidates": [],
+            # ⏰ when each target posts (config offsets; a chosen video uses its own schedule block)
+            "times": {
+                t: (publish_at + timedelta(minutes=post_offset(config, t))) for t in schedule_targets(config)
+            },
         }
         chosen = next(
             (
@@ -346,6 +441,9 @@ def slot_plan(
             result.update(title=str(idea.get("title") or chosen), score=viral_score(idea), item_id=chosen)
             if isinstance(source.get("schedule"), dict):
                 result["platforms"] = platforms_label(source["schedule"])
+                result["times"] = {
+                    t: when.astimezone().replace(tzinfo=None) for t, when in target_times(source["schedule"]).items()
+                }
             report = reports.get(chosen)
             if chosen in queue_pos:
                 pos = queue_pos[chosen]
@@ -355,7 +453,10 @@ def slot_plan(
             elif report:
                 statuses = report.get("statuses") if isinstance(report.get("statuses"), dict) else {}
                 result["statuses"] = statuses
-                ok = [p for p, s in statuses.items() if isinstance(s, dict) and (s.get("success") or s.get("manual"))]
+                ok = [
+                    p for p, s in statuses.items()
+                    if isinstance(s, dict) and (s.get("success") or s.get("manual") or s.get("pending"))
+                ]
                 result["state"] = "published" if ok else "failed"
                 result["posted_to"] = ok
                 if not ok:
@@ -411,12 +512,17 @@ def schedule_for(publish_at: datetime, config: dict[str, Any] | None = None) -> 
     return {
         "publish_at": publish_at.astimezone().isoformat(timespec="seconds"),
         "platforms": platforms,
-        "facebook_delivery": facebook_delivery(config),
+        "facebook_delivery": "telegram" if "personal" in facebook_accounts(config) else "api",
+        "facebook_accounts": facebook_accounts(config),
         "remove_logo": True,
         "logo_mode": logo_mode(config),
         "outro": outro,
         "append_outro": any(outro.values()),  # read by older code / reports
         "meme": meme_choice(config),
+        "post_at": {
+            target: (publish_at + timedelta(minutes=post_offset(config, target))).astimezone().isoformat(timespec="seconds")
+            for target in schedule_targets({**config, "platforms": platforms})
+        },
     }
 
 
@@ -456,13 +562,11 @@ def describe_time(iso: str) -> str:
 
 
 def youtube_publish_at(schedule: dict[str, Any], now: datetime | None = None) -> datetime | None:
-    """UTC publish time for YouTube, or None when the slot already passed (publish right away)."""
-    try:
-        when = datetime.fromisoformat(str(schedule.get("publish_at")))
-    except (TypeError, ValueError):
+    """UTC publish time for YouTube (slot + its ⏰ offset), or None when it already passed (publish right away)."""
+    raw = schedule.get("post_at") if isinstance(schedule.get("post_at"), dict) else {}
+    when = _aware(raw.get("youtube")) or _aware(schedule.get("publish_at"))
+    if when is None:
         return None
-    if when.tzinfo is None:
-        when = when.astimezone()
     now = now or datetime.now(timezone.utc)
     # YouTube needs publishAt comfortably in the future.
     return when.astimezone(timezone.utc) if when - now > timedelta(minutes=2) else None
@@ -554,27 +658,103 @@ def add_outro(video_path: Path, schedule: dict[str, Any]) -> tuple[Path, bool]:
         return video_path, False
 
 
-def publish_scheduled(
-    item: dict[str, Any], video_path: Path, scene_clips: list[Path] | None = None
-) -> dict[str, Any]:
-    """Upload a rendered scheduled item to YouTube (API, publishAt = slot) and Facebook Reels (Graph API).
+class PostJobError(RuntimeError):
+    """A target cannot get its video / caption ready (the other targets still go out)."""
 
-    Order: logo off each scene clip → merge → 🎭 meme → outro (per platform) → upload."""
-    from core.social_uploader import publish_to_social, parse_hashtags
+
+def build_post_job(
+    target: str,
+    item: dict[str, Any],
+    paths: dict[str, tuple[Path, bool]],
+    meme_info: dict[str, Any] | None,
+    clean_path: Path,
+    personal_too: bool = False,
+) -> dict[str, Any]:
+    """Everything one non-YouTube target needs to post later (core.scheduled_posts.run_job).
+
+    📄 Page: the hook-first cut (the funniest bit, then the whole video) and its own caption +
+    hashtags, checked against the 👤 personal post. When the personal profile gets the same video,
+    an unchanged copy is never sent to the Page."""
+    from core import fb_captions
+    from core.social_uploader import parse_hashtags
+
+    idea = item.get("idea") or {}
+    platform = "facebook" if target.startswith("facebook") else target
+    video, outro = paths[platform]
+    job: dict[str, Any] = {
+        "target": target,
+        "item_id": item.get("id"),
+        "title": str(idea.get("title") or item.get("id") or ""),
+        "video_path": str(video),
+        "outro": outro,
+    }
+    if target == "facebook":
+        return {**job, "account": fb_captions.account_label("personal"), "caption": format_facebook_manual_caption(idea)}
+    if target == "tiktok":
+        posts = idea.get("social_posts") or {}
+        tt, yt = posts.get("tiktok") or {}, posts.get("youtube") or {}
+        return {
+            **job,
+            "post_title": str(tt.get("title") or idea.get("title") or Path(video).stem),
+            "caption": str(tt.get("caption") or tt.get("title") or idea.get("title") or ""),
+            "hashtags": parse_hashtags(str(tt.get("hashtags") or yt.get("hashtags") or "")),
+        }
+    if target != "facebook_page":
+        raise PostJobError(f"không biết nơi đăng {target}")
+
+    from core import meme_library
+
+    hook = None
+    try:
+        if isinstance(meme_info, dict) and meme_info.get("at") is not None:
+            # the meme went in right after the funniest line: what comes before it is unchanged
+            at, reason = float(meme_info["at"]), str(meme_info.get("reason") or "")
+        else:
+            moment = meme_library.funniest_moment(Path(clean_path), idea)
+            at, reason = float(moment["at"]), moment["reason"]
+        video, start, end = meme_library.hook_first(Path(video), at)
+        hook = {"start": start, "end": end, "reason": reason}
+    except Exception as exc:  # noqa: BLE001
+        LOGGER.warning("Không dựng được bản hook-first cho Page (%s).", exc)
+        if personal_too:
+            raise PostJobError(
+                f"không dựng được bản hook-first ({exc}) — không đăng Page để khỏi trùng video tài khoản cá nhân"
+            ) from exc
+    personal = fb_captions.personal_post(idea)
+    post = fb_captions.page_post(idea, personal)
+    return {
+        **job,
+        "account": fb_captions.account_label("page"),
+        "video_path": str(video),
+        "hook": hook,
+        "caption": post["caption"],
+        "hashtags": post["hashtags"],
+        "full_caption": fb_captions.full_text(post),
+        "caption_source": post.get("source"),
+        "distinct": not fb_captions.check_distinct(personal, post),
+    }
+
+
+def publish_scheduled(
+    item: dict[str, Any], video_path: Path, scene_clips: list[Path] | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Post a rendered scheduled item to every target at its own ⏰ time.
+
+    Order: logo off each scene clip → merge → 🎭 meme → outro (per platform) → per target:
+    YouTube uploads now with publishAt = its time; 👤 FB personal / 📄 FB Page / TikTok post now when
+    their time has come, else they wait in core.scheduled_posts and the bot posts them on time."""
+    from core import scheduled_posts
+    from core.social_uploader import parse_hashtags, publish_to_social
 
     schedule = item.get("schedule") or {}
     idea = item.get("idea") or {}
-    social_posts = idea.get("social_posts") or {}
-    yt_post = social_posts.get("youtube") or {}
-    fb_post = social_posts.get("facebook") or {}
-    tt_post = social_posts.get("tiktok") or {}
+    yt_post = (idea.get("social_posts") or {}).get("youtube") or {}
     platforms = [str(p).lower() for p in (schedule.get("platforms") or ["youtube"])]
-    publish_at = youtube_publish_at(schedule)
+    targets = schedule_targets({**schedule, "platforms": platforms})
+    times = target_times({**schedule, "platforms": platforms})
     clean_path = prepare_video(Path(video_path), schedule, scene_clips)
     clean_path, meme_info = add_meme(clean_path, schedule, idea)
-    yt_enabled = "youtube" in platforms
-    fb_enabled = "facebook" in platforms
-    tt_enabled = "tiktok" in platforms
     # One outro render shared by every platform that wants it; the others get the clean video.
     outro_path: tuple[Path, bool] | None = None
     paths: dict[str, tuple[Path, bool]] = {}
@@ -587,64 +767,69 @@ def publish_scheduled(
         else:
             paths[platform] = (clean_path, False)
     final_path = next(iter(paths.values()), (clean_path, False))[0]
-    configs = {
-        "youtube": {
-            "enabled": yt_enabled,
-            "title": str(yt_post.get("title") or idea.get("title") or final_path.stem),
-            "caption": str(yt_post.get("caption") or ""),
-            "hashtags": parse_hashtags(str(yt_post.get("hashtags") or "")),
-            "publish_at": publish_at,
-        },
-        "tiktok": {
-            "enabled": tt_enabled,
-            "title": str(tt_post.get("title") or idea.get("title") or final_path.stem),
-            "caption": str(tt_post.get("caption") or tt_post.get("title") or idea.get("title") or ""),
-            "hashtags": parse_hashtags(str(tt_post.get("hashtags") or yt_post.get("hashtags") or "")),
-        },
-        "facebook": {
-            "enabled": fb_enabled,
-            "title": str(fb_post.get("title") or idea.get("title") or final_path.stem),
-            "caption": str(fb_post.get("caption") or yt_post.get("caption") or ""),
-            "hashtags": parse_hashtags(str(fb_post.get("hashtags") or yt_post.get("hashtags") or "")),
-        },
-    }
-    fb_manual = fb_enabled and str(schedule.get("facebook_delivery") or "").strip().lower() == "telegram"
-    statuses: dict[str, dict[str, Any]] = {}
-    # Same file for every auto-upload platform → one upload call; different files → one call per file.
-    by_file: dict[Path, list[str]] = {}
-    for platform, (path, _) in paths.items():
-        if platform == "facebook" and fb_manual:
-            continue
-        by_file.setdefault(path, []).append(platform)
-    for path, group in by_file.items():
-        group_configs = {
-            name: {**cfg, "enabled": cfg.get("enabled", False) and name in group}
-            for name, cfg in configs.items()
-        }
-        result = publish_to_social(str(path), title=str(idea.get("title") or ""), platform_configs=group_configs)
-        statuses.update({name: result.get(name) or {} for name in group})
-    if yt_enabled:
-        status = dict(statuses.get("youtube") or {})
+
+    if "youtube" in targets:
+        publish_at = youtube_publish_at({**schedule, "platforms": platforms})
+        status = dict(publish_to_social(
+            str(paths["youtube"][0]),
+            title=str(idea.get("title") or ""),
+            platform_configs={
+                "youtube": {
+                    "enabled": True,
+                    "title": str(yt_post.get("title") or idea.get("title") or final_path.stem),
+                    "caption": str(yt_post.get("caption") or ""),
+                    "hashtags": parse_hashtags(str(yt_post.get("hashtags") or "")),
+                    "publish_at": publish_at,
+                },
+                "tiktok": {"enabled": False},
+                "facebook": {"enabled": False},
+            },
+        ).get("youtube") or {})
+        status["publish_at"] = publish_at.isoformat() if publish_at else None
     else:
-        status = {"success": False, "skipped": True, "message": "Không đăng YouTube (tắt trong 🗓 Lịch đăng)"}
+        status = {"success": False, "skipped": True, "publish_at": None,
+                  "message": "Không đăng YouTube (tắt trong 🗓 Lịch đăng)"}
     status["video"] = final_path.name
     status["meme"] = meme_info
     status["outro"] = paths.get("youtube", (final_path, False))[1]
-    status["publish_at"] = publish_at.isoformat() if publish_at and yt_enabled else None
-    if fb_enabled:
-        if fb_manual:
-            fb_path, fb_outro = paths["facebook"]
-            status["facebook"] = {
-                "success": True,
-                "manual": True,
-                "video_path": str(fb_path),
-                "video": fb_path.name,
-                "outro": fb_outro,
-                "caption": format_facebook_manual_caption(idea),
-                "message": "Gửi video + caption & hashtag lên Telegram để bạn tự đăng Facebook.",
-            }
+
+    now = now or datetime.now(timezone.utc)
+    for target in targets:
+        if target == "youtube":
+            continue
+        try:
+            job = build_post_job(target, item, paths, meme_info, clean_path, personal_too="facebook" in targets)
+        except PostJobError as exc:
+            platform = "facebook" if target.startswith("facebook") else target
+            status[target] = {"success": False, "error": str(exc), "outro": paths.get(platform, (None, False))[1]}
+            continue
+        when = times.get(target)
+        if when is not None and when - now > timedelta(minutes=1):
+            job["post_at"] = when.isoformat(timespec="seconds")
+            scheduled_posts.add(job)
+            status[target] = {**scheduled_posts.public(job), "pending": True, "success": None}
         else:
-            status["facebook"] = {**(statuses.get("facebook") or {}), "outro": paths["facebook"][1]}
-    if tt_enabled:
-        status["tiktok"] = {**(statuses.get("tiktok") or {}), "outro": paths["tiktok"][1]}
+            status[target] = scheduled_posts.run_job(job)
     return status
+
+
+def target_status_line(target: str, status: dict[str, Any]) -> str:
+    """One HTML line of the Telegram report for a target's status."""
+    from html import escape
+
+    label = f"<b>{escape(target_label(target))}</b>" + (" (có outro)" if status.get("outro") else " (không outro)")
+    if status.get("pending"):
+        return f"{label}: ⏰ Hẹn đăng {escape(describe_time(str(status.get('post_at'))))}."
+    if status.get("manual"):
+        return f"{label}: 📲 Đã gửi video + caption &amp; hashtag bên dưới để bạn tự đăng."
+    if status.get("success"):
+        extra = ""
+        hook = status.get("hook")
+        if isinstance(hook, dict):
+            extra += f"\n   🪝 Hook đầu video: đoạn {float(hook['start']):.1f}–{float(hook['end']):.1f}s"
+        if status.get("caption_source"):
+            extra += f"\n   ✍️ Caption riêng ({escape(str(status['caption_source']))})"
+        url = escape(str(status.get("url") or ""))
+        return f"{label}: ✅ Đã đăng.{(' ' + url) if url else ''}{extra}"
+    reason = status.get("error") or status.get("message") or "không rõ lỗi"
+    return f"{label}: ❌ Chưa đăng: {escape(str(reason)[:400])}"

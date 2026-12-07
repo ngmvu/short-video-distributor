@@ -335,7 +335,7 @@ async def _publish_scheduled_item(
         LOGGER.exception("Đăng YouTube theo lịch thất bại cho %s.", item["id"])
         status = {"success": False, "error": str(exc)}
     report_statuses: dict[str, Any] = {} if status.get("skipped") else {"youtube": status}
-    for platform in ("facebook", "tiktok"):
+    for platform in ("facebook", "facebook_page", "tiktok"):
         if isinstance(status.get(platform), dict):
             report_statuses[platform] = status[platform]
     await asyncio.to_thread(
@@ -365,24 +365,12 @@ async def _publish_scheduled_item(
     else:
         reason = status.get("error") or status.get("message") or "không rõ lỗi"
         text = f"🗓 <b>YouTube</b> — {escape(title)}\n❌ Đăng theo lịch {slot} thất bại: {escape(str(reason)[:400])}"
+    from core.publish_schedule import target_status_line
+
+    for target in ("facebook", "facebook_page", "tiktok"):
+        if isinstance(status.get(target), dict):
+            text += "\n\n" + target_status_line(target, status[target])
     fb_status = status.get("facebook")
-    if isinstance(fb_status, dict):
-        fb_label = f"📘 <b>Facebook Reels</b>{outro_note(fb_status.get('outro'))}"
-        if fb_status.get("manual"):
-            text += f"\n\n{fb_label}: 📲 Đã gửi video + caption & hashtag bên dưới để bạn tự đăng."
-        elif fb_status.get("success"):
-            text += f"\n\n{fb_label}: ✅ Đã đăng.\n{escape(str(fb_status.get('url') or ''))}"
-        else:
-            fb_err = fb_status.get("error") or fb_status.get("message") or "không rõ lỗi"
-            text += f"\n\n{fb_label}: ❌ Thất bại: {escape(str(fb_err)[:300])}"
-    tt_status = status.get("tiktok")
-    if isinstance(tt_status, dict):
-        tt_label = f"🎵 <b>TikTok</b>{outro_note(tt_status.get('outro'))}"
-        if tt_status.get("success"):
-            text += f"\n\n{tt_label}: ✅ Đã đăng (TikTok Studio)."
-        else:
-            tt_err = tt_status.get("error") or tt_status.get("message") or "không rõ lỗi"
-            text += f"\n\n{tt_label}: ❌ Chưa đăng: {escape(str(tt_err)[:400])}"
     meme = status.get("meme")
     if isinstance(meme, dict) and meme.get("name"):
         text += f"\n\n🎭 Meme <b>{escape(str(meme['name']))}</b> chèn ở giây {float(meme['at']):.1f}"
@@ -400,45 +388,16 @@ async def _publish_scheduled_item(
     except Exception:  # noqa: BLE001
         LOGGER.warning("Không gửi được kết quả đăng theo lịch lên Telegram.", exc_info=True)
 
-    if isinstance(fb_status, dict) and fb_status.get("manual"):
+    if isinstance(fb_status, dict) and fb_status.get("manual") and not fb_status.get("pending"):
         await _send_facebook_manual_pack(bot, chat_id, title, fb_status)
 
 
 async def _send_facebook_manual_pack(
     bot: Bot, chat_id: str, title: str, fb_status: dict[str, Any]
 ) -> None:
-    """Send the ready-to-post Facebook Reels video + copy-ready caption & hashtags to Telegram."""
-    from html import escape
+    from core.tele.notifier import send_facebook_manual_pack
 
-    from core.tele.notifier import _send_single_video_file
-
-    fb_video_raw = fb_status.get("video_path")
-    fb_video = Path(str(fb_video_raw)) if fb_video_raw else None
-    if fb_video is not None and fb_video.is_file():
-        try:
-            await _send_single_video_file(
-                fb_video,
-                f"📘 Video sẵn sàng đăng Facebook Reels: {title}",
-                bot,
-                chat_id,
-                get_setting("TELEGRAM_BOT_TOKEN"),
-            )
-        except Exception:  # noqa: BLE001
-            LOGGER.warning("Không gửi được video Facebook Reels lên Telegram (%s).", fb_video, exc_info=True)
-    caption_text = str(fb_status.get("caption") or "").strip()
-    if caption_text:
-        try:
-            await bot.send_message(
-                chat_id=chat_id,
-                text=(
-                    f"📋 <b>Caption & Hashtag đăng Facebook (chạm để copy):</b>\n\n"
-                    f"<pre>{escape(caption_text[:3500])}</pre>"
-                ),
-                parse_mode=ParseMode.HTML,
-                disable_web_page_preview=True,
-            )
-        except Exception:  # noqa: BLE001
-            LOGGER.warning("Không gửi được caption/hashtag Facebook lên Telegram.", exc_info=True)
+    await send_facebook_manual_pack(bot, chat_id, title, fb_status)
 
 
 async def _notify_processing_failure(item_id: str, bot: Bot | None) -> None:

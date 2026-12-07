@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import core.storage as storage
 from core import idea_bank
 from core import publish_schedule as ps
+from core import scheduled_posts
 from core.gemini import idea_generator
 from core.tele import approval_bot, schedule_bot
 
@@ -68,6 +69,10 @@ class StorageIsolation(unittest.TestCase):
             patch.object(storage, "ensure_storage", lambda: None),
             patch.object(approval_bot, "DRAFTS_FILE", self.drafts),
             patch("core.config.get_setting", return_value="42"),
+            patch.object(scheduled_posts, "POSTS_FILE", root / "scheduled_posts.json"),
+            patch.object(scheduled_posts, "STORAGE_DIR", root),
+            patch.object(storage, "PUBLISH_REPORTS_FILE", root / "publish_reports.json"),
+            patch.object(storage, "PUBLISH_REPORTS_LOCK_FILE", root / "publish_reports.lock"),
         ]
         for p in self.patches:
             p.start()
@@ -190,53 +195,131 @@ class ScheduleConfigTests(StorageIsolation):
         default = ps.schedule_for(when)
         self.assertEqual(default["platforms"], ["youtube", "facebook"])
         self.assertEqual(default["outro"], {"youtube": True, "facebook": False})  # Reels: no outro by default
+        self.assertEqual(default["facebook_accounts"], ["personal"])  # old facebook_delivery "telegram"
         ps.update_config(youtube_enabled=False, facebook_outro=True)
         only_fb = ps.schedule_for(when)
         self.assertEqual(only_fb["platforms"], ["facebook"])
         self.assertEqual(only_fb["outro"], {"facebook": True})
-        self.assertEqual(ps.platforms_label(only_fb), "Facebook Reels")
+        self.assertEqual(ps.platforms_label(only_fb), "Facebook Reels (👤 Cá nhân)")
         ps.update_config(youtube_enabled=True, append_outro=False, youtube_outro=None)
         self.assertFalse(ps.schedule_for(when)["outro"]["youtube"])  # old single switch still respected
 
-    def _publish(self, schedule: dict, results: list[dict]) -> tuple[dict, MagicMock]:
+    def test_each_target_gets_its_own_time(self) -> None:
+        ps.update_config(facebook_accounts=["personal", "page"], tiktok_enabled=True,
+                         post_offsets={"facebook_page": 60, "tiktok": 30})
+        block = ps.schedule_for(_at(19, 0))
+        self.assertEqual(ps.schedule_targets(block), ["youtube", "facebook", "facebook_page", "tiktok"])
+        times = {t: w.astimezone().replace(tzinfo=None) for t, w in ps.target_times(block).items()}
+        self.assertEqual(times, {"youtube": _at(19), "facebook": _at(19), "facebook_page": _at(20),
+                                 "tiktok": _at(19, 30)})
+        self.assertIn("📄 Page", ps.platforms_label(block))
+        old_block = {"publish_at": _at(19).astimezone().isoformat(), "platforms": ["facebook"],
+                     "facebook_delivery": "api"}  # queued before this change
+        self.assertEqual(list(ps.target_times(old_block)), ["facebook_page"])
+
+    def _publish(self, schedule: dict, results: list[dict], hours: float = -1) -> tuple[dict, MagicMock]:
+        """hours: slot time from now (default: already passed → every target posts right away)."""
         item = {"id": "x", "idea": _idea("Khỉ bán vàng", 8), "schedule": {
-            "publish_at": (datetime.now() + timedelta(hours=2)).astimezone().isoformat(), **schedule}}
+            "publish_at": (datetime.now() + timedelta(hours=hours)).astimezone().isoformat(), **schedule}}
         with patch.object(ps, "prepare_video", return_value=Path("clean.mp4")), \
                 patch.object(ps, "add_outro", return_value=(Path("clean-outro.mp4"), True)) as outro, \
-                patch("core.social_uploader.publish_to_social", side_effect=results) as publish:
+                patch("core.social_uploader.publish_to_social", side_effect=results) as publish, \
+                patch("core.social_uploader.check_facebook_api", return_value={"ok": True}), \
+                patch("core.meme_library.funniest_moment", return_value={"at": 21.5, "reason": "câu chốt"}), \
+                patch("core.meme_library.hook_first",
+                      side_effect=lambda video, at: (Path(Path(video).stem + "-hook.mp4"), at - 3, at)), \
+                patch("core.fb_captions._gemini_page_post", side_effect=RuntimeError("no key")), \
+                patch.object(Path, "is_file", return_value=True):
             status = ps.publish_scheduled(item, Path("raw.mp4"))
         self.assertLessEqual(outro.call_count, 1)  # the outro is rendered at most once
         return status, publish
 
-    def test_youtube_gets_the_outro_and_facebook_the_clean_video(self) -> None:
+    def test_youtube_gets_the_outro_and_the_page_a_hook_first_clean_video(self) -> None:
         status, publish = self._publish(
-            {"platforms": ["youtube", "facebook"], "outro": {"youtube": True, "facebook": False}},
+            {"platforms": ["youtube", "facebook"], "facebook_accounts": ["page"],
+             "outro": {"youtube": True, "facebook": False}},
             [{"youtube": {"success": True, "url": "yt"}}, {"facebook": {"success": True, "url": "fb"}}],
         )
         calls = {call.args[0]: call.kwargs["platform_configs"] for call in publish.call_args_list}
-        self.assertEqual(set(calls), {"clean-outro.mp4", "clean.mp4"})
+        self.assertEqual(set(calls), {"clean-outro.mp4", "clean-hook.mp4"})
         self.assertTrue(calls["clean-outro.mp4"]["youtube"]["enabled"])
         self.assertFalse(calls["clean-outro.mp4"]["facebook"]["enabled"])
-        self.assertTrue(calls["clean.mp4"]["facebook"]["enabled"])
-        self.assertFalse(calls["clean.mp4"]["youtube"]["enabled"])
+        page = calls["clean-hook.mp4"]["facebook"]
+        self.assertTrue(page["enabled"])
+        self.assertFalse(calls["clean-hook.mp4"]["youtube"]["enabled"])
         self.assertTrue(status["success"] and status["outro"])
-        self.assertEqual(status["facebook"], {"success": True, "url": "fb", "outro": False})
+        self.assertEqual(status["facebook_page"]["url"], "fb")
+        self.assertEqual(status["facebook_page"]["hook"], {"start": 18.5, "end": 21.5, "reason": "câu chốt"})
+        self.assertTrue(status["facebook_page"]["distinct"])
+        self.assertNotIn("haihuoc", page["hashtags"])  # the personal post's tags are not reused
 
-    def test_same_video_for_both_platforms_is_one_upload_call(self) -> None:
+    def test_page_is_not_sent_an_unchanged_copy_of_the_personal_video(self) -> None:
+        with patch("core.meme_library.hook_first", side_effect=RuntimeError("ffmpeg")):
+            item = {"id": "x", "idea": _idea("Khỉ bán vàng", 8), "schedule": {
+                "publish_at": (datetime.now() - timedelta(hours=1)).astimezone().isoformat(),
+                "platforms": ["facebook"], "facebook_accounts": ["personal", "page"], "outro": {}}}
+            with patch.object(ps, "prepare_video", return_value=Path("clean.mp4")), \
+                    patch("core.meme_library.funniest_moment", return_value={"at": 21.5, "reason": ""}), \
+                    patch.object(Path, "is_file", return_value=True), \
+                    patch("core.social_uploader.publish_to_social") as publish:
+                status = ps.publish_scheduled(item, Path("raw.mp4"))
+        publish.assert_not_called()
+        self.assertFalse(status["facebook_page"]["success"])
+        self.assertIn("hook-first", status["facebook_page"]["error"])
+        self.assertTrue(status["facebook"]["manual"])  # the personal pack still goes out
+
+    def test_targets_wait_for_their_time_then_the_bot_posts_them(self) -> None:
+        now = datetime.now().astimezone()
+        schedule = {
+            "platforms": ["youtube", "facebook", "tiktok"], "facebook_accounts": ["personal", "page"],
+            "outro": {}, "post_at": {
+                "youtube": (now + timedelta(hours=2)).isoformat(),
+                "facebook": (now + timedelta(hours=3)).isoformat(),
+                "facebook_page": (now - timedelta(minutes=5)).isoformat(),
+                "tiktok": (now + timedelta(minutes=30)).isoformat(),
+            },
+        }
         status, publish = self._publish(
-            {"platforms": ["youtube", "facebook"], "outro": {"youtube": True, "facebook": True}},
-            [{"youtube": {"success": True}, "facebook": {"success": True}}],
+            schedule, [{"youtube": {"success": True}}, {"facebook": {"success": True, "url": "fb"}}], hours=2,
         )
-        self.assertEqual(publish.call_count, 1)
-        self.assertEqual(publish.call_args.args[0], "clean-outro.mp4")
-        self.assertTrue(status["facebook"]["outro"])
+        self.assertEqual(publish.call_count, 2)  # YouTube (scheduled on YouTube) + the Page, now
+        self.assertIsNotNone(publish.call_args_list[0].kwargs["platform_configs"]["youtube"]["publish_at"])
+        self.assertTrue(status["facebook_page"]["success"])
+        self.assertTrue(status["facebook"]["pending"] and status["tiktok"]["pending"])
+        self.assertEqual({j["target"] for j in scheduled_posts.waiting()}, {"facebook", "tiktok"})
+        storage.save_publish_report({"item_id": "x", "statuses": {"facebook": status["facebook"]}})
+
+        bot = MagicMock(send_message=AsyncMock())
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp) / "clean-nologo.mp4"
+            video.write_bytes(b"mp4")
+            jobs = scheduled_posts.load()
+            for job in jobs:
+                job["video_path"] = str(video)
+            scheduled_posts._save(jobs)
+            with patch("core.social_uploader.publish_to_social",
+                       return_value={"tiktok": {"success": True}}) as later, \
+                    patch("core.tele.notifier._send_single_video_file", new_callable=AsyncMock) as send_vid:
+                self.assertEqual(_run(schedule_bot.run_due_posts(bot, now + timedelta(minutes=40))), 1)
+                later.assert_called_once()  # TikTok at +30 min; the personal post still waits
+                self.assertEqual([j["target"] for j in scheduled_posts.waiting()], ["facebook"])
+                self.assertEqual(_run(schedule_bot.run_due_posts(bot, now + timedelta(hours=4))), 1)
+        send_vid.assert_awaited_once()  # 👤 the personal video went to Telegram at its time
+        texts = [c.kwargs["text"] for c in bot.send_message.await_args_list]
+        self.assertTrue(any("tới giờ đăng" in t and "📲" in t for t in texts))
+        self.assertTrue(any("TikTok" in t and "✅ Đã đăng" in t for t in texts))
+        self.assertEqual(scheduled_posts.waiting(), [])
+        report = storage.read_json(storage.PUBLISH_REPORTS_FILE, [])[0]
+        self.assertTrue(report["statuses"]["facebook"]["manual"])
+        self.assertNotIn("pending", report["statuses"]["facebook"])
 
     def test_report_for_facebook_only_does_not_mention_a_youtube_failure(self) -> None:
         import main
 
         item = {"id": "x", "idea": {"title": "Khỉ bán vàng"}, "schedule": {"publish_at": _at(19, 0).isoformat()}}
         status = {"success": False, "skipped": True, "video": "clean.mp4",
-                  "facebook": {"success": True, "url": "https://fb.com/reel/1", "outro": False}}
+                  "facebook_page": {"success": True, "url": "https://fb.com/reel/1", "outro": False,
+                                    "hook": {"start": 18.5, "end": 21.5}}}
         bot = MagicMock(send_message=AsyncMock())
         with patch("core.publish_schedule.publish_scheduled", return_value=status), \
                 patch.object(main, "save_publish_report") as report, \
@@ -244,19 +327,21 @@ class ScheduleConfigTests(StorageIsolation):
             _run(main._publish_scheduled_item(item, Path("raw.mp4"), bot))
         text = bot.send_message.call_args.kwargs["text"]
         self.assertNotIn("YouTube", text)
-        self.assertIn("📘 <b>Facebook Reels</b> (không outro): ✅ Đã đăng.", text)
-        self.assertEqual(set(report.call_args.args[0]["statuses"]), {"facebook"})
+        self.assertIn("<b>📄 Page · Facebook</b> (không outro): ✅ Đã đăng.", text)
+        self.assertIn("Hook đầu video: đoạn 18.5–21.5s", text)
+        self.assertEqual(set(report.call_args.args[0]["statuses"]), {"facebook_page"})
 
     def test_facebook_only_skips_youtube(self) -> None:
         status, publish = self._publish(
-            {"platforms": ["facebook"], "outro": {"facebook": False}}, [{"facebook": {"success": True}}],
+            {"platforms": ["facebook"], "facebook_accounts": ["page"], "outro": {"facebook": False}},
+            [{"facebook": {"success": True}}],
         )
         configs = publish.call_args.kwargs["platform_configs"]
         self.assertFalse(configs["youtube"]["enabled"])
         self.assertTrue(configs["facebook"]["enabled"])
         self.assertTrue(status["skipped"])
         self.assertIsNone(status["publish_at"])
-        self.assertTrue(status["facebook"]["success"])
+        self.assertTrue(status["facebook_page"]["success"])
 
     def test_facebook_manual_telegram_delivery_skips_fb_api_and_sends_video_caption(self) -> None:
         import main
@@ -300,8 +385,33 @@ class ScheduleConfigTests(StorageIsolation):
             send_vid.assert_awaited_once()
             self.assertEqual(bot.send_message.await_count, 2)
             caption_msg = bot.send_message.await_args_list[1].kwargs["text"]
-            self.assertIn("Caption &amp; Hashtag" if "&amp;" in caption_msg else "Caption & Hashtag", caption_msg)
+            self.assertIn("Caption & Hashtag", caption_msg)
             self.assertIn("#haihuoc #reelsfb", caption_msg)
+
+    def test_page_caption_and_hashtags_differ_from_the_personal_post(self) -> None:
+        from core import fb_captions
+
+        idea = _idea("Khỉ bán vàng", 8)
+        idea.update(viral_quote="Vàng lên thì cháu giàu, vàng xuống thì chú nghèo!", hook_summary="Chú khoe mua vàng")
+        idea["social_posts"]["facebook"] = {"caption": "Chú tưởng hời ai ngờ dính bẫy 😂",
+                                            "hashtags": "#haihuoc #reelsfb #khilay"}
+        personal = fb_captions.personal_post(idea)
+        self.assertEqual(personal["hashtags"], ["haihuoc", "reelsfb", "khilay"])
+        same = {"caption": "Chú tưởng hời ai ngờ dính bẫy 😂!", "hashtags": ["haihuoc", "reelsfb", "khilay"]}
+        self.assertTrue(fb_captions.check_distinct(personal, same))
+        copied = {"caption": "Chú tưởng hời ai ngờ dính bẫy", "hashtags": ["a", "b", "c"]}
+        with patch.object(fb_captions, "_gemini_page_post", return_value={**copied, "source": "Gemini"}), \
+                patch.dict("os.environ", {"FB_PAGE_NAME": "Khỉ Mốc TV"}):
+            post = fb_captions.page_post(idea, personal)  # Gemini copied the caption → template instead
+        self.assertEqual(post["source"], "mẫu dự phòng")
+        self.assertEqual(fb_captions.check_distinct(personal, post), [])
+        self.assertIn("KhiMocTV", post["hashtags"])
+        self.assertNotIn("khilay", post["hashtags"])
+        self.assertIn("Vàng lên thì cháu giàu", post["caption"])
+        good = {"caption": "Cháu bán vàng kiểu này thì chú chỉ có nước khóc 🤣\nBạn đứng về phe ai?",
+                "hashtags": ["khimoc", "cuoibebung", "videohai", "giaitri", "haihuoc"]}
+        with patch.object(fb_captions, "_gemini_page_post", return_value={**good, "source": "Gemini"}):
+            self.assertEqual(fb_captions.page_post(idea, personal)["source"], "Gemini")
 
 
 class ScheduleBotTests(StorageIsolation):
@@ -341,7 +451,21 @@ class ScheduleBotTests(StorageIsolation):
         self.assertTrue(ps.platform_enabled(ps.load_config(), "facebook"))
         text = schedule_bot.config_text(ps.load_config())
         self.assertIn("▶️ YouTube (API, hẹn đúng giờ): <b>Tắt</b>", text)
-        self.assertIn("📘 Facebook Reels (gửi Tele tự đăng): <b>Bật</b> · có outro mời đăng ký", text)
+        self.assertIn("📘 Facebook Reels: <b>Bật</b> · có outro mời đăng ký", text)
+        self.assertIn("👤 Cá nhân: <b>Bật</b> · gửi Tele để bạn tự đăng · ⏰ đúng giờ", text)
+        self.assertIn("📄 Page: <b>Tắt</b>", text)
+        press("lich:fbacc_page")
+        press("lich:fbacc_personal")  # allowed: the Page is still on
+        self.assertEqual(ps.facebook_accounts(ps.load_config()), ["page"])
+        self.assertTrue(press("lich:fbacc_page").answer.call_args.kwargs.get("show_alert"))  # last one stays
+        press("lich:off_facebook_page")
+        press("lich:off_facebook_page")
+        self.assertEqual(ps.post_offset(ps.load_config(), "facebook_page"), 30)
+        text = schedule_bot.config_text(ps.load_config())
+        self.assertIn("📄 Page: <b>Bật</b> · Graph API · video hook-first + caption &amp; hashtag riêng · ⏰ +30 phút",
+                      text)
+        buttons = [b.text for row in schedule_bot.config_markup(ps.load_config()).inline_keyboard for b in row]
+        self.assertIn("⏰📄 +30'", buttons)
 
     def test_plan_shows_which_video_goes_out_in_each_slot(self) -> None:
         now = _at(11)
@@ -400,7 +524,7 @@ class ScheduleBotTests(StorageIsolation):
 
         self.assertIn("⏰ <b>06:30</b>", text)
         self.assertIn("🎞 <b>Khỉ trả giá</b> · ⭐ 8.5/10", text)
-        self.assertIn("✅ Đã đăng ▶️✅ 📘📨", text)
+        self.assertIn("📤 ▶️✅ 👤📨", text)
         self.assertIn("🎬 Đang tạo video", text)
         self.assertIn("hàng đợi tạo video #2", text)
         self.assertIn("• Khỉ đi xem bói · ⭐ 8/10", text)

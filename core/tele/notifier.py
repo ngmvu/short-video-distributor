@@ -416,3 +416,31 @@ async def send_video_file(
     await _send_single_video_file(
         Path(path), caption, bot, str(chat_id), get_setting("TELEGRAM_BOT_TOKEN"), reply_markup
     )
+
+
+async def send_facebook_manual_pack(bot: Bot, chat_id: str, title: str, fb_status: dict[str, Any]) -> None:
+    """👤 Personal Facebook (no API): send the ready video + copy-ready caption & hashtags to Telegram."""
+    from telegram.constants import ParseMode
+
+    raw = fb_status.get("video_path")
+    video = Path(str(raw)) if raw else None
+    account = str(fb_status.get("account") or "Facebook").strip()
+    if video is not None and video.is_file():
+        try:
+            await _send_single_video_file(
+                video, f"📘 Video sẵn sàng đăng {account}: {title}", bot, chat_id, get_setting("TELEGRAM_BOT_TOKEN"),
+            )
+        except Exception:  # noqa: BLE001
+            LOGGER.warning("Không gửi được video Facebook lên Telegram (%s).", video, exc_info=True)
+    caption = str(fb_status.get("caption") or "").strip()
+    if caption:
+        try:
+            await bot.send_message(
+                chat_id=chat_id,
+                text=f"📋 <b>Caption & Hashtag đăng {html.escape(account)} (chạm để copy):</b>\n\n"
+                f"<pre>{html.escape(caption[:3500])}</pre>",
+                parse_mode=ParseMode.HTML,
+                disable_web_page_preview=True,
+            )
+        except Exception:  # noqa: BLE001
+            LOGGER.warning("Không gửi được caption/hashtag Facebook lên Telegram.", exc_info=True)

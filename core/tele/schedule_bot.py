@@ -63,21 +63,41 @@ def cancel(chat_id: str | int) -> None:
 # ---------------------------------------------------------------- config view
 
 def _platform_line(config: dict[str, Any], platform: str) -> str:
+    from core import fb_captions
+
     icon = {"youtube": "▶️", "facebook": "📘", "tiktok": "🎵"}[platform]
-    fb_name = (
-        "Facebook Reels (gửi Tele tự đăng)"
-        if ps.facebook_delivery(config) == "telegram"
-        else "Facebook Reels (Graph API)"
-    )
     name = {
         "youtube": "YouTube (API, hẹn đúng giờ)",
-        "facebook": fb_name,
-        "tiktok": "TikTok (Chrome tự đăng khi video xong — đăng nhập 1 lần: scripts/tiktok_login.py)",
+        "facebook": "Facebook Reels",
+        "tiktok": "TikTok (Chrome tự đăng — đăng nhập 1 lần: scripts/tiktok_login.py)",
     }[platform]
     if not ps.platform_enabled(config, platform):
         return f"{icon} {name}: <b>Tắt</b>"
     outro = "có outro mời đăng ký" if ps.platform_outro(config, platform) else "không outro"
-    return f"{icon} {name}: <b>Bật</b> · {outro}"
+    line = f"{icon} {name}: <b>Bật</b> · {outro}"
+    if platform != "facebook":
+        return f"{line} · ⏰ {ps.offset_label(ps.post_offset(config, platform))}"
+    accounts = ps.facebook_accounts(config)
+    for account, target, how in (
+        ("personal", "facebook", "gửi Tele để bạn tự đăng"),
+        ("page", "facebook_page", "Graph API · video hook-first + caption &amp; hashtag riêng"),
+    ):
+        state = (
+            f"<b>Bật</b> · {how} · ⏰ {ps.offset_label(ps.post_offset(config, target))}"
+            if account in accounts else "<b>Tắt</b>"
+        )
+        line += f"\n   {html.escape(fb_captions.account_label(account))}: {state}"
+    return line
+
+
+def _offset_short(minutes: int) -> str:
+    if minutes <= 0:
+        return "đúng giờ"
+    hours, rest = divmod(minutes, 60)
+    return f"+{rest}'" if not hours else f"+{hours}h" + (f"{rest:02d}" if rest else "")
+
+
+_TARGET_ICONS = {"youtube": "▶️", "facebook": "👤", "facebook_page": "📄", "tiktok": "🎵"}
 
 
 def _meme_line(config: dict[str, Any]) -> str:
@@ -134,8 +154,9 @@ def config_text(config: dict[str, Any], now: datetime | None = None) -> str:
         "\nQuy trình: tới giờ → ý bạn tự gõ vào 🧠 kho (nếu có), không thì 🐒 quét video hài khỉ mới từ 📡 nguồn "
         f"→ tách voice → Gemini rút tình huống & viết theo {skill_label} → gửi Tele, bạn bấm 🗓 Duyệt "
         "(hoặc tự duyệt) → Flow tạo video → xóa logo TỪNG CẢNH rồi ghép → 🎭 chèn meme (nếu bật) → "
-        "ghép outro (nơi nào bật) → đăng YouTube hẹn đúng giờ, "
-        "Facebook Reels đăng ngay khi video xong. Duyệt trễ sau giờ đăng thì YouTube đăng ngay khi xong.\n"
+        "ghép outro (nơi nào bật) → mỗi nơi đăng theo ⏰ giờ riêng (giờ khung + độ lệch bấm ở hàng ⏰): "
+        "YouTube hẹn giờ ngay trên YouTube; 👤 FB cá nhân (gửi Tele), 📄 Page, TikTok chờ tới giờ thì bot đăng. "
+        "Video xong trễ hơn giờ hẹn thì đăng ngay.\n"
         "🐒 <b>Quét & viết ngay</b>: quét luôn bây giờ, gửi kịch bản để duyệt cho khung giờ tới."
     )
     return "\n".join(lines)
@@ -147,7 +168,6 @@ def _short(text: str, limit: int = 20) -> str:
 
 # ---------------------------------------------------------------- 📅 which video goes out when
 
-_PLATFORM_ICONS = {"youtube": "▶️", "facebook": "📘", "tiktok": "🎵"}
 _DAY_NAMES = ("Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7", "Chủ nhật")
 
 
@@ -181,10 +201,14 @@ def _plan_status(row: dict[str, Any]) -> str:
         for platform, status in (row.get("statuses") or {}).items():
             if not isinstance(status, dict):
                 continue
-            icon = _PLATFORM_ICONS.get(platform, "•")
-            mark = "📨" if status.get("manual") else "✅" if status.get("success") else "❌"
+            icon = _TARGET_ICONS.get(platform, "•")
+            if status.get("pending"):
+                when = ps._aware(status.get("post_at"))
+                mark = f"⏰{when.astimezone():%H:%M}" if when else "⏰"
+            else:
+                mark = "📨" if status.get("manual") else "✅" if status.get("success") else "❌"
             parts.append(f"{icon}{mark}")
-        return "✅ Đã đăng " + " ".join(parts)
+        return "📤 " + " ".join(parts) + "  (✅ đã đăng · 📨 đã gửi Tele · ⏰ hẹn giờ · ❌ lỗi)"
     if state == "failed":
         return "❌ Đăng lỗi: " + html.escape(_short(str(row.get("error") or "không rõ lỗi"), 120))
     if state == "skipped":
@@ -211,6 +235,9 @@ def plan_text(config: dict[str, Any], now: datetime | None = None) -> str:
             day = when.date()
             lines.append(f"\n<b>{_day_title(day, now.date())}</b>")
         lines.append(f"⏰ <b>{when:%H:%M}</b> → {html.escape(row['platforms'])}")
+        times = row.get("times") or {}
+        if any(t.replace(second=0, microsecond=0) != when for t in times.values()):
+            lines.append("   🕒 " + " · ".join(f"{_TARGET_ICONS.get(k, k)} {t:%H:%M}" for k, t in times.items()))
         if row.get("title"):
             score = f" · ⭐ {row['score']:g}/10" if row.get("score") else ""
             lines.append(f"   🎞 <b>{html.escape(_short(row['title'], 70))}</b>{score}")
@@ -230,7 +257,7 @@ def plan_markup() -> InlineKeyboardMarkup:
 
 
 def config_markup(config: dict[str, Any]) -> InlineKeyboardMarkup:
-    from core import meme_library
+    from core import fb_captions, meme_library
 
     p = CALLBACK_PREFIX
     rows = [
@@ -269,6 +296,21 @@ def config_markup(config: dict[str, Any]) -> InlineKeyboardMarkup:
             ]
             for key, icon, name in (("youtube", "▶️", "YT"), ("facebook", "📘", "FB"), ("tiktok", "🎵", "TT"))
         ],
+        [
+            InlineKeyboardButton(
+                f"{fb_captions.ACCOUNT_ICONS[account]} {_short(fb_captions.account_name(account), 14)}: "
+                + ("✅" if account in ps.facebook_accounts(config) else "⬜"),
+                callback_data=f"{p}fbacc_{account}",
+            )
+            for account in fb_captions.ACCOUNTS
+        ],
+        [
+            InlineKeyboardButton(
+                f"⏰{_TARGET_ICONS[target]} {_offset_short(ps.post_offset(config, target))}",
+                callback_data=f"{p}off_{target}",
+            )
+            for target in ps.schedule_targets(config)
+        ] or [InlineKeyboardButton("⏰ (chưa bật nơi đăng)", callback_data=f"{p}noop")],
         [
             InlineKeyboardButton(f"🎭 Meme: {_short(meme_library.choice_label(ps.meme_choice(config)))}",
                                  callback_data="meme:pick:l"),
@@ -402,6 +444,28 @@ async def handle_callback(query: Any) -> None:
             return
         ps.update_config(**{f"{platform}_enabled": turn_on})
         await query.answer(f"{ps.PLATFORM_LABELS[platform]}: {'Bật' if turn_on else 'Tắt'}")
+        await _refresh(query)
+        return
+    if action in {"fbacc_personal", "fbacc_page"}:
+        from core import fb_captions
+
+        account = action.removeprefix("fbacc_")
+        accounts = ps.facebook_accounts(config)
+        turn_on = account not in accounts
+        if not turn_on and len(accounts) <= 1:
+            await query.answer("Facebook phải đăng ít nhất 1 tài khoản — muốn bỏ hẳn thì tắt 📘 FB.", show_alert=True)
+            return
+        accounts = [a for a in ps.FB_ACCOUNTS if (a in accounts) != (a == account)]
+        ps.update_config(facebook_accounts=accounts)
+        await query.answer(f"{fb_captions.account_label(account)}: {'Bật' if turn_on else 'Tắt'}")
+        await _refresh(query)
+        return
+    if action.startswith("off_") and action.removeprefix("off_") in ps.TARGETS:
+        target = action.removeprefix("off_")
+        offsets = dict(config.get("post_offsets") or {})
+        offsets[target] = _next(ps.OFFSET_CHOICES, ps.post_offset(config, target))
+        ps.update_config(post_offsets=offsets)
+        await query.answer(f"{ps.target_label(target)}: đăng {ps.offset_label(offsets[target])} so với giờ khung")
         await _refresh(query)
         return
     if action in {"outro_youtube", "outro_facebook", "outro_tiktok", "outro"}:  # "outro": older menus
@@ -682,4 +746,34 @@ async def tick(bot: Any, now: datetime | None = None) -> int:
         _spawn(generate_for_slot(bot, publish_at))
         started += 1
     await auto_approve_overdue(bot, now)
+    await run_due_posts(bot, now)
     return started
+
+
+async def run_due_posts(bot: Any, now: datetime | None = None) -> int:
+    """⏰ Post every waiting target (👤 FB personal pack, 📄 Page, TikTok) whose own time has come."""
+    from core import scheduled_posts
+    from core.config import get_setting
+    from core.storage import update_publish_report_status
+    from core.tele.notifier import send_facebook_manual_pack
+
+    jobs = await asyncio.to_thread(scheduled_posts.claim_due, now)
+    chat_id = get_setting("TELEGRAM_CHAT_ID") if jobs else ""
+    for job in jobs:
+        title = str(job.get("title") or job.get("item_id") or "")
+        try:
+            status = await asyncio.to_thread(scheduled_posts.run_job, job)
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.exception("Đăng hẹn giờ %s thất bại.", job.get("target"))
+            status = {**scheduled_posts.public(job), "success": False, "error": str(exc)}
+        await asyncio.to_thread(scheduled_posts.finish, job["id"], status)
+        await asyncio.to_thread(update_publish_report_status, str(job.get("item_id")), job["target"], status)
+        text = f"⏰ <b>{html.escape(title)}</b> — tới giờ đăng\n" + ps.target_status_line(job["target"], status)
+        try:
+            await bot.send_message(chat_id=chat_id, text=text, parse_mode=ParseMode.HTML,
+                                   disable_web_page_preview=True)
+        except Exception:  # noqa: BLE001
+            LOGGER.warning("Không gửi được kết quả đăng hẹn giờ lên Telegram.", exc_info=True)
+        if status.get("manual"):
+            await send_facebook_manual_pack(bot, chat_id, title, status)
+    return len(jobs)

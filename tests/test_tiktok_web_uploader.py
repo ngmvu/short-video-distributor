@@ -263,12 +263,12 @@ class ScheduleTikTokTests(StorageIsolation):
         idea = _idea("Khỉ", 8)
         idea["social_posts"]["tiktok"] = {"title": "hook", "caption": "Chú bị lừa 😂", "hashtags": "#haihuoc #khi"}
         item = {"id": "x", "idea": idea, "schedule": {
-            "publish_at": (datetime.now() + timedelta(hours=2)).astimezone().isoformat(),
+            "publish_at": (datetime.now() - timedelta(hours=1)).astimezone().isoformat(),
             "platforms": ["youtube", "tiktok"], "outro": {"youtube": True, "tiktok": False}}}
         results = [{"youtube": {"success": True}}, {"tiktok": {"success": False, "error": "captcha"}}]
         with patch.object(ps, "prepare_video", return_value=Path("clean.mp4")), \
                 patch.object(ps, "add_outro", return_value=(Path("clean-outro.mp4"), True)), \
-                patch("core.social_uploader.publish_to_social", side_effect=results) as publish:
+                patch("core.social_uploader.publish_to_social", side_effect=results) as publish,                 patch.object(Path, "is_file", return_value=True):
             status = ps.publish_scheduled(item, Path("raw.mp4"))
         calls = {c.args[0]: c.kwargs["platform_configs"] for c in publish.call_args_list}
         tiktok = calls["clean.mp4"]["tiktok"]
@@ -276,7 +276,10 @@ class ScheduleTikTokTests(StorageIsolation):
         self.assertEqual(tiktok["caption"], "Chú bị lừa 😂")
         self.assertEqual(tiktok["hashtags"], ["haihuoc", "khi"])
         self.assertFalse(calls["clean-outro.mp4"]["tiktok"]["enabled"])
-        self.assertEqual(status["tiktok"], {"success": False, "error": "captcha", "outro": False})
+        self.assertEqual(
+            {k: status["tiktok"][k] for k in ("success", "error", "outro", "target")},
+            {"success": False, "error": "captcha", "outro": False, "target": "tiktok"},
+        )
 
         import main
 
@@ -285,5 +288,5 @@ class ScheduleTikTokTests(StorageIsolation):
                 patch.object(main, "save_publish_report") as report, \
                 patch.object(main, "get_setting", return_value="42"):
             asyncio.run(main._publish_scheduled_item(item, Path("raw.mp4"), bot))
-        self.assertIn("🎵 <b>TikTok</b> (không outro): ❌ Chưa đăng: captcha", bot.send_message.call_args.kwargs["text"])
+        self.assertIn("<b>🎵 TikTok</b> (không outro): ❌ Chưa đăng: captcha", bot.send_message.call_args.kwargs["text"])
         self.assertIn("tiktok", report.call_args.args[0]["statuses"])

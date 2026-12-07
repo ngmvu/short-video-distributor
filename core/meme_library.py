@@ -450,3 +450,104 @@ def insert_meme(video: Path, meme_file: Path, at: float, dst: Path | None = None
         tmp.unlink(missing_ok=True)
     LOGGER.info("Đã chèn meme %s vào %s ở giây %.1f (%.1fs).", meme_file.name, dst.name, at, length)
     return dst
+
+
+# ---------------------------------------------------------------- hook-first cut (📄 Facebook Page)
+
+HOOK_SUFFIX = "-hook"
+
+
+def hook_seconds() -> float:
+    """Length of the funniest bit replayed at the start (env FB_PAGE_HOOK_SECONDS, 1.5–6, default 3)."""
+    try:
+        value = float(os.getenv("FB_PAGE_HOOK_SECONDS", "3"))
+    except ValueError:
+        value = 3.0
+    return max(1.5, min(6.0, value))
+
+
+def funniest_moment(video: Path, idea: dict[str, Any] | None = None) -> dict[str, Any]:
+    """{"at", "reason", "duration"}: the second right after the funniest line (AI watching the video,
+    else the script's meme_plan, else the punchline near the end) — no meme library needed."""
+    from core.outro import OutroError, _probe
+
+    try:
+        duration = float(_probe(Path(video))["duration"])
+    except OutroError as exc:
+        raise MemeError(str(exc)) from exc
+    answer: dict[str, Any] = {}
+    try:
+        answer = find_funniest_moment(Path(video), duration, idea, [])
+    except Exception as exc:  # noqa: BLE001 — quota / network: use the script plan or the punchline
+        LOGGER.warning("AI không tìm được đoạn cười nhất (%s) — dùng phương án dự phòng.", exc)
+    gaps = pauses(Path(video))
+    seconds = answer.get("seconds")
+    if seconds is None or not 0.5 <= float(seconds) <= duration + 0.5:
+        answer = _fallback_from_script_meme_plan(idea, duration, gaps) or {}
+        seconds = answer.get("seconds")
+    if seconds is None or not 0.5 <= float(seconds) <= duration + 0.5:
+        # the punchline is the last line of the last scene, before the laugh at the very end
+        seconds = max(0.5, duration - 2.0)
+        answer["reason"] = "câu chốt cuối video (AI không chỉ được chỗ cười nhất)"
+    at = min(snap_to_pause(float(seconds), gaps), duration)
+    return {"at": round(at, 2), "reason": str(answer.get("reason") or "đoạn cười nhất theo AI"), "duration": duration}
+
+
+def _hook_filter(main: dict[str, Any], start: float, end: float) -> str:
+    w, h, fps = main["width"], main["height"], main["fps"]
+    fit = f"scale={w}:{h},setsar=1,fps={fps},format=yuv420p"
+    audio = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
+    length = end - start
+    parts = [
+        "[0:v]split=2[hv][fv]",
+        f"[hv]trim=start={start:.3f}:end={end:.3f},setpts=PTS-STARTPTS,{fit}[v0]",
+        f"[fv]setpts=PTS-STARTPTS,{fit}[v1]",
+    ]
+    if main["has_audio"]:
+        parts += [
+            "[0:a]asplit=2[ha][fa]",
+            f"[ha]atrim=start={start:.3f}:end={end:.3f},asetpts=PTS-STARTPTS,{audio}[a0]",
+            f"[fa]asetpts=PTS-STARTPTS,{audio}[a1]",
+        ]
+    else:
+        parts += [
+            f"anullsrc=r=48000:cl=stereo,atrim=duration={length:.3f}[a0]",
+            f"anullsrc=r=48000:cl=stereo,atrim=duration={main['duration']:.3f}[a1]",
+        ]
+    parts.append("[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]")
+    return ";".join(parts)
+
+
+def hook_first(video: Path, at: float, dst: Path | None = None, length: float | None = None) -> tuple[Path, float, float]:
+    """video[at-length : at] (the funniest bit) + the whole video → "<stem>-hook.mp4".
+
+    Returns (path, hook_start, hook_end). The file keeps the input's -nologo / -sticker stem, so
+    the publish-time logo check still passes."""
+    from core.outro import OutroError, _probe
+
+    video = Path(video)
+    dst = dst or video.with_name(f"{video.stem}{HOOK_SUFFIX}.mp4")
+    try:
+        main = _probe(video)
+    except OutroError as exc:
+        raise MemeError(str(exc)) from exc
+    end = max(0.0, min(float(at), main["duration"]))
+    start = max(0.0, end - (length or hook_seconds()))
+    if end - start < 1.0:
+        raise MemeError(f"đoạn hook quá ngắn ({end - start:.1f}s) — chỗ cười nhất ở ngay đầu video")
+    tmp = dst.with_name(dst.stem + ".part.mp4")
+    cmd = [
+        "ffmpeg", "-v", "error", "-y", "-i", str(video),
+        "-filter_complex", _hook_filter(main, start, end), "-map", "[v]", "-map", "[a]",
+        "-c:v", "libx264", "-crf", os.getenv("WATERMARK_CRF", "16"), "-preset", "medium",
+        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(tmp),
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True)
+        if proc.returncode != 0:
+            raise MemeError(f"ffmpeg dựng hook lỗi: {proc.stderr.decode(errors='replace')[-300:]}")
+        tmp.replace(dst)
+    finally:
+        tmp.unlink(missing_ok=True)
+    LOGGER.info("Đã dựng bản hook-first %s (hook %.1f–%.1fs).", dst.name, start, end)
+    return dst, round(start, 2), round(end, 2)
