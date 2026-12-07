@@ -87,6 +87,10 @@ class DiscoveredVideo:
     view_count: int = 0
     source: str = ""
     relevance_score: int = 0
+    like_count: int = 0
+    comment_count: int = 0
+    age_days: float | None = None
+    viral_score: float = 0.0
 
 
 def _lock() -> FileLock:
@@ -634,6 +638,7 @@ _OFF_TOPIC_TERMS = (
     "baby monkey",
     "remix",
     "dance",
+    "gacha",
 )
 
 
@@ -769,10 +774,6 @@ def harvest_ideas_from_social(
     distill situation (with Gemini, or raw title+transcript when skip_gemini_extract=True for
     Antigravity bridge), and save to idea_bank. Returns newly added entries.
     """
-    from core import idea_bank
-    from core.gemini.idea_generator import extract_situation_from_video
-    from core.link_transcriber import release_whisper_models, transcribe_link
-
     if limit <= 0:
         return []
     resolved_sources = sources if sources is not None else sources_for_platform(platform)
@@ -790,15 +791,40 @@ def harvest_ideas_from_social(
         LOGGER.info("Không tìm thấy video hài khỉ mới nào từ các nguồn MXH.")
         return []
 
+    added_entries = _harvest_candidates(candidates, limit, model_size, language, skip_gemini_extract)
+    added_entries.sort(
+        key=lambda e: (
+            PLATFORM_PRIORITY.get(str((e.get("meta") or {}).get("platform") or ""), 9),
+            -int((e.get("meta") or {}).get("relevance_score") or 0),
+            -int((e.get("meta") or {}).get("views") or 0),
+        )
+    )
+    return added_entries
+
+
+def _harvest_candidates(
+    candidates: list[DiscoveredVideo],
+    limit: int,
+    model_size: str | None = None,
+    language: str | None = None,
+    skip_gemini_extract: bool = False,
+    max_attempts: int | None = None,
+) -> list[dict[str, Any]]:
+    """Transcribe candidates in the given order and add their comic situation to the idea bank
+    until `limit` new ideas are added. Returns the new bank entries in that order."""
+    from core import idea_bank
+    from core.gemini.idea_generator import extract_situation_from_video
+    from core.link_transcriber import release_whisper_models, transcribe_link
+
     resolved_model = model_size or get_setting("WHISPER_MODEL", "base") or "base"
     resolved_lang = language if language is not None else (os.getenv("TRANSCRIBE_LANGUAGE", "vi") or "vi")
     if resolved_lang == "auto":
         resolved_lang = None
 
     added_entries: list[dict[str, Any]] = []
-    max_attempts = max(limit * 3, 5)
+    attempts = max_attempts if max_attempts is not None else max(limit * 3, 5)
     try:
-        for candidate in candidates[:max_attempts]:
+        for candidate in candidates[:attempts]:
             if len(added_entries) >= limit:
                 break
             LOGGER.info(
@@ -834,33 +860,156 @@ def harvest_ideas_from_social(
                 if not situation:
                     mark_seen(candidate, "no_comedy")
                     continue
-            entry, created = idea_bank.add(
-                situation,
-                "link",
-                {
-                    "url": candidate.url,
-                    "video_id": result.video.video_id or candidate.video_id,
-                    "title": title,
-                    "platform": candidate.platform,
-                    "uploader": result.video.uploader or candidate.uploader,
-                    "views": result.video.view_count or candidate.view_count,
-                    "relevance_score": candidate.relevance_score,
-                    "transcript_preview": transcript[:240],
-                    "harvested": True,
-                },
-            )
+            meta: dict[str, Any] = {
+                "url": candidate.url,
+                "video_id": result.video.video_id or candidate.video_id,
+                "title": title,
+                "platform": candidate.platform,
+                "uploader": result.video.uploader or candidate.uploader,
+                "views": result.video.view_count or candidate.view_count,
+                "relevance_score": candidate.relevance_score,
+                "transcript_preview": transcript[:240],
+                "harvested": True,
+            }
+            if candidate.viral_score:
+                meta.update(
+                    viral_score=candidate.viral_score,
+                    likes=candidate.like_count,
+                    comments=candidate.comment_count,
+                    age_days=candidate.age_days,
+                )
+            entry, created = idea_bank.add(situation, "link", meta)
             mark_seen(candidate, "added" if created else "duplicate")
             if created:
                 added_entries.append(entry)
                 LOGGER.info("Đã rút ý tưởng hài khỉ từ %s: %s", candidate.url, entry["text"][:100])
     finally:
         release_whisper_models()
-
-    added_entries.sort(
-        key=lambda e: (
-            PLATFORM_PRIORITY.get(str((e.get("meta") or {}).get("platform") or ""), 9),
-            -int((e.get("meta") or {}).get("relevance_score") or 0),
-            -int((e.get("meta") or {}).get("views") or 0),
-        )
-    )
     return added_entries
+
+
+# ---------------------------------------------------------------- best content (viral score)
+
+BEST_POOL = 12  # candidates whose full stats are fetched before ranking
+BEST_WORKERS = 4
+
+
+def _fetch_stats(video: DiscoveredVideo) -> DiscoveredVideo:
+    """Full yt-dlp metadata of one video (no download): views, likes, comments, upload time.
+    Flat channel listings often miss these (Facebook / TikTok always do)."""
+    import time
+    from dataclasses import replace
+
+    from core.link_transcriber import _base_options, _yt_dlp
+
+    try:
+        options = {**_base_options(video.platform), "skip_download": True, "ignoreerrors": True}
+        with _yt_dlp().YoutubeDL(options) as ydl:
+            info = ydl.extract_info(video.url, download=False)
+    except Exception as exc:  # noqa: BLE001 — one bad video must not stop the ranking
+        LOGGER.info("Không lấy được số liệu của %s: %s", video.url, exc)
+        return video
+    if not isinstance(info, dict):
+        return video
+    timestamp = info.get("timestamp") or info.get("release_timestamp")
+    age_days = video.age_days
+    if timestamp:
+        age_days = max(0.0, (time.time() - float(timestamp)) / 86400)
+    elif info.get("upload_date"):
+        from datetime import datetime, timezone
+
+        try:
+            uploaded = datetime.strptime(str(info["upload_date"]), "%Y%m%d").replace(tzinfo=timezone.utc)
+            age_days = max(0.0, (datetime.now(timezone.utc) - uploaded).total_seconds() / 86400)
+        except ValueError:
+            pass
+    duration = float(info.get("duration") or video.duration or 0)
+    return replace(
+        video,
+        title=str(info.get("title") or video.title),
+        uploader=str(info.get("uploader") or info.get("channel") or video.uploader),
+        duration=duration,
+        view_count=int(info.get("view_count") or video.view_count or 0),
+        like_count=int(info.get("like_count") or 0),
+        comment_count=int(info.get("comment_count") or 0),
+        age_days=age_days,
+    )
+
+
+def compute_viral_score(video: DiscoveredVideo) -> float:
+    """0–100: reach (views, log scale) + how much viewers react (likes/comments per view)
+    + freshness + how on-topic it is. A new clip with strong reactions beats an old big one."""
+    import math
+
+    views = max(0, video.view_count)
+    reach = min(45.0, math.log10(views + 1) * 7.5)  # 1M views ≈ 45
+    reactions = video.like_count + 3 * video.comment_count  # a comment is worth more than a like
+    engagement = min(30.0, (reactions / views) * 300) if views else min(15.0, math.log10(reactions + 1) * 4)
+    if video.age_days is None:
+        freshness = 5.0
+    elif video.age_days <= 7:
+        freshness = 15.0
+    elif video.age_days <= 30:
+        freshness = 10.0
+    elif video.age_days <= 90:
+        freshness = 5.0
+    else:
+        freshness = 0.0
+    topic = min(10.0, video.relevance_score / 6)
+    return round(reach + engagement + freshness + topic, 1)
+
+
+def rank_best(candidates: list[DiscoveredVideo], pool: int = BEST_POOL) -> list[DiscoveredVideo]:
+    """Fetch full stats for the most promising `pool` candidates and sort them by viral score."""
+    from concurrent.futures import ThreadPoolExecutor
+    from dataclasses import replace
+
+    if not candidates:
+        return []
+    # On-topic first, then whatever views the flat listing already gave, across all platforms.
+    shortlist = sorted(candidates, key=lambda v: (-v.relevance_score, -v.view_count))[:max(1, pool)]
+    with ThreadPoolExecutor(max_workers=BEST_WORKERS) as executor:
+        enriched = list(executor.map(_fetch_stats, shortlist))
+    scored = [
+        replace(v, viral_score=compute_viral_score(v))
+        for v in enriched
+        if v.duration <= MAX_DURATION_SECONDS
+    ]
+    scored.sort(key=lambda v: -v.viral_score)
+    return scored
+
+
+def find_best_content(
+    top_n: int = 3,
+    platform: str | None = "all",
+    pool: int = BEST_POOL,
+    skip_gemini_extract: bool = False,
+) -> list[dict[str, Any]]:
+    """Scan every active source, rank the new videos by viral score (views, likes, comments,
+    freshness) and turn the best `top_n` into idea-bank entries, best first."""
+    if top_n <= 0:
+        return []
+    resolved_sources = sources_for_platform(platform)
+    if not resolved_sources:
+        LOGGER.info("Không có nguồn nào đang bật cho nền tảng '%s'.", platform or "all")
+        return []
+    seen_urls, seen_ids = _existing_bank_keys()
+    candidates = discover_video_links(
+        sources=resolved_sources,
+        max_per_source=max(30, top_n * 6),
+        seen_urls=seen_urls,
+        seen_ids=seen_ids,
+    )
+    ranked = rank_best(candidates, pool=max(pool, top_n * 3))
+    if not ranked:
+        LOGGER.info("Không tìm thấy video hài khỉ mới nào để xếp hạng.")
+        return []
+    LOGGER.info(
+        "Top content theo điểm viral: %s",
+        ", ".join(f"{v.viral_score:g} {v.title[:30]!r}" for v in ranked[:5]),
+    )
+    entries = _harvest_candidates(
+        ranked, top_n, skip_gemini_extract=skip_gemini_extract, max_attempts=len(ranked),
+    )
+    entries.sort(key=lambda e: -float((e.get("meta") or {}).get("viral_score") or 0))
+    return entries

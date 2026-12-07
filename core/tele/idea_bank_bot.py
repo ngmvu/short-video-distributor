@@ -5,6 +5,8 @@
   /y <link TikTok/YT>   transcribe the video, Gemini keeps only the situation, add it
   /y                    show the bank; "➕ Thêm ý" keeps the chat in add mode until ✅ Xong
   /y nguon [kênh]       list / add the 📡 sources 🗓 Lịch đăng scans (yt <tên> · tt @id · fb <trang> · từ khóa)
+  /y top                🔥 rank new videos of every source by viral score; 🎬 Tạo video ngay on a card
+                        writes the script and queues the video without the draft approval step
 
 Callback data: "kho:<action>[:<arg>]"
 """
@@ -30,6 +32,8 @@ CALLBACK_PREFIX = "kho:"
 LIST_LIMIT = 12
 MAX_LINKS = 5
 MAX_HARVEST = 5
+BEST_TOP = 3
+BEST_BUTTON = "🔥 Top content hay nhất → tạo video"
 _waiting: set[str] = set()
 _source_waiting: set[str] = set()
 _link_lock = asyncio.Lock()
@@ -96,6 +100,7 @@ def menu_markup() -> InlineKeyboardMarkup:
     for start in range(0, len(delete_buttons), 6):
         rows.append(delete_buttons[start:start + 6])
     rows += [
+        [InlineKeyboardButton(BEST_BUTTON, callback_data=f"{p}best:all")],
         [
             InlineKeyboardButton("➕ Thêm ý / dán link", callback_data=f"{p}add"),
             InlineKeyboardButton("🔍 Menu quét FB/TT/YT", callback_data=f"{p}scanmenu"),
@@ -267,6 +272,9 @@ def scan_menu_text(note: str = "") -> str:
         f"• 🎵 <b>TikTok</b> (ưu tiên #3): {tt_n} nguồn đang bật",
         "",
         f"✍️ Bộ tạo kịch bản đang chọn: <b>{html.escape(writer_label)}</b>",
+        "",
+        f"<b>{BEST_BUTTON}</b>: quét mọi nguồn, chấm điểm viral (view · like · comment · độ mới) "
+        f"rồi đưa ra top {BEST_TOP} — bấm <b>🎬 Tạo video ngay</b> là viết kịch bản và vào hàng đợi Flow luôn.",
     ]
     if note:
         lines += ["", note]
@@ -280,6 +288,7 @@ def scan_menu_markup() -> InlineKeyboardMarkup:
     writer_short = "🤖 Antigravity" if ag.script_writer_mode() == ag.WRITER_ANTIGRAVITY else "✨ Gemini API"
     return InlineKeyboardMarkup(
         [
+            [InlineKeyboardButton(BEST_BUTTON, callback_data=f"{p}best:all")],
             [
                 InlineKeyboardButton("📘 Facebook (mặc định)", callback_data=f"{p}scan:facebook"),
                 InlineKeyboardButton("▶️ YouTube", callback_data=f"{p}scan:youtube"),
@@ -320,6 +329,85 @@ async def start_social_harvest(message: Any, limit: int = 3, platform: str = "fa
     task = asyncio.create_task(_run_social_harvest_job(message, limit, platform))
     _background_tasks.add(task)
     task.add_done_callback(_background_tasks.discard)
+
+
+async def start_best_content(message: Any, platform: str = "all", top_n: int = BEST_TOP) -> None:
+    """🔥 Scan every active source, rank by viral score and send the top cards (🎬 Tạo video ngay)."""
+    plat_label = _PLATFORM_DISPLAY.get(platform, platform)
+    queued = " Đang có lượt quét khác chạy, sẽ chạy ngay sau." if _link_lock.locked() else ""
+    await message.reply_text(
+        f"🔥 Đang quét <b>{html.escape(plat_label)}</b>, chấm điểm viral (view · like · comment · độ mới) "
+        f"để tìm top {top_n} content hay nhất rồi tách voice… (khoảng 3–6 phút).{queued}",
+        parse_mode=ParseMode.HTML,
+    )
+    task = asyncio.create_task(_run_best_content_job(message, platform, top_n))
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+
+
+async def _run_best_content_job(message: Any, platform: str = "all", top_n: int = BEST_TOP) -> None:
+    from core import antigravity_bridge as ag
+    from core import social_harvester
+
+    skip_gemini = ag.script_writer_mode() == ag.WRITER_ANTIGRAVITY
+    async with _link_lock:
+        try:
+            entries = await asyncio.to_thread(
+                social_harvester.find_best_content, top_n, platform, social_harvester.BEST_POOL, skip_gemini,
+            )
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.exception("Tìm top content hay nhất thất bại.")
+            await _safe_reply(message, f"❌ Tìm top content thất bại: {html.escape(str(exc)[:300])}",
+                              reply_markup=scan_menu_markup())
+            return
+    if not entries:
+        await _safe_reply(
+            message,
+            "🐒 Không còn video hài khỉ mới nào để xếp hạng (đã quét hết hoặc đã có trong kho). "
+            "Thêm 📡 nguồn mới, hoặc ♻️ xóa lịch sử quét trong 📡 Nguồn quét.",
+            reply_markup=scan_menu_markup(),
+        )
+        return
+    await _safe_reply(
+        message,
+        f"🔥 <b>Top {len(entries)} content hay nhất vừa quét</b> (xếp theo điểm viral). "
+        "Bấm <b>🎬 Tạo video ngay</b> để viết kịch bản và đưa thẳng vào hàng đợi Flow.",
+    )
+    for rank, entry in enumerate(entries, start=1):
+        await _safe_reply(
+            message, _harvest_entry_text(entry, rank=rank)[:3900], reply_markup=_best_entry_markup(entry["id"]),
+        )
+        await asyncio.sleep(0.25)
+
+
+async def _safe_reply(message: Any, text: str, reply_markup: Any = None) -> None:
+    try:
+        await message.reply_text(
+            text[:3900], parse_mode=ParseMode.HTML, disable_web_page_preview=True, reply_markup=reply_markup,
+        )
+    except Exception:  # noqa: BLE001
+        LOGGER.exception("Không gửi được tin nhắn quét content lên Telegram.")
+
+
+def _best_entry_markup(entry_id: str) -> InlineKeyboardMarkup:
+    p = CALLBACK_PREFIX
+    return InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton("🎬 Tạo video ngay", callback_data=f"{p}make:{entry_id}")],
+            [
+                InlineKeyboardButton("✍️ Xem kịch bản trước", callback_data=f"{p}gen:{entry_id}"),
+                InlineKeyboardButton("❌ Bỏ qua", callback_data=f"{p}skip:{entry_id}"),
+            ],
+        ]
+    )
+
+
+def _format_count(value: int) -> str:
+    if value >= 1_000_000:
+        return f"{value / 1_000_000:.1f}M".replace(".0M", "M")
+    if value >= 1_000:
+        return f"{value / 1_000:.1f}K".replace(".0K", "K")
+    return str(value)
 
 
 async def send_menu(message: Any, note: str = "") -> None:
@@ -436,19 +524,34 @@ def _harvest_entry_text(entry: dict[str, Any], rank: int = 0) -> str:
     platform = str(meta.get("platform") or "social").strip()
     url = str(meta.get("url") or "").strip()
     views = int(meta.get("views") or 0)
+    score = float(meta.get("viral_score") or 0)
     rank_tag = f"🏆 #{rank} Hay nhất · " if rank == 1 else (f"#{rank} · " if rank else "")
     lines = [
         f"🐒 <b>{rank_tag}Ý tưởng từ {_PLATFORM_DISPLAY.get(platform, platform)}</b>",
         f"📹 <b>{html.escape(_short(title, 90))}</b>"
-        + (f" · 👁 {views:,} view" if views > 0 else ""),
+        + (f" · 👁 {views:,} view" if views > 0 and not score else ""),
     ]
+    if score:
+        stats = [f"🔥 <b>{score:g}/100</b> điểm viral"]
+        if views:
+            stats.append(f"👁 {_format_count(views)}")
+        if int(meta.get("likes") or 0):
+            stats.append(f"❤️ {_format_count(int(meta['likes']))}")
+        if int(meta.get("comments") or 0):
+            stats.append(f"💬 {_format_count(int(meta['comments']))}")
+        if meta.get("age_days") is not None:
+            days = int(float(meta["age_days"]))
+            stats.append("🕒 hôm nay" if days < 1 else f"🕒 {days} ngày trước")
+        lines.append(" · ".join(stats))
     if url:
         lines.append(f"🔗 {html.escape(url)}")
     lines += [
         "",
         f"💡 <b>Nội dung / Tình huống:</b>\n<i>{html.escape(_short(entry['text'], 500))}</i>",
         "",
-        "Bấm <b>✅ Duyệt</b> để gửi tạo kịch bản 3 cảnh, hoặc <b>❌ Bỏ qua</b>.",
+        "Bấm <b>🎬 Tạo video ngay</b> (viết kịch bản → hàng đợi Flow luôn) hoặc <b>✍️ Xem kịch bản trước</b>."
+        if score
+        else "Bấm <b>✅ Duyệt</b> để gửi tạo kịch bản 3 cảnh, hoặc <b>❌ Bỏ qua</b>.",
     ]
     return "\n".join(lines)
 
@@ -525,7 +628,7 @@ async def _run_social_harvest_job(message: Any, limit: int = 3, platform: str = 
 
 
 async def _watch_antigravity_output(
-    bot: Any, out_file: Any, idea_text: str, timeout_seconds: int = 240
+    bot: Any, out_file: Any, idea_text: str, timeout_seconds: int = 240, auto_produce: bool = False
 ) -> None:
     """Poll for Antigravity's JSON output file (zero terminal commands on IDE) and send draft to Telegram."""
     from pathlib import Path
@@ -545,7 +648,7 @@ async def _watch_antigravity_output(
             continue
         if ideas:
             LOGGER.info("Đã nhận %d kịch bản từ Antigravity (%s); đang gửi lên Telegram.", len(ideas), target.name)
-            await send_draft_ideas(ideas, bot=bot)
+            await send_draft_ideas(ideas, bot=bot, auto_produce=auto_produce)
             return
     LOGGER.warning("Hết thời gian chờ Antigravity ghi file %s cho ý tưởng '%s'.", target.name, idea_text[:60])
     if bot is not None:
@@ -562,8 +665,12 @@ async def _watch_antigravity_output(
             pass
 
 
-async def _generate_script_from_bank_entry(query: Any, entry_id: str) -> None:
-    """User approved a scanned idea → send to Antigravity (0 API key) or Gemini API to write the 3-scene script."""
+async def _generate_script_from_bank_entry(query: Any, entry_id: str, make_now: bool = False) -> None:
+    """User approved a scanned idea → send to Antigravity (0 API key) or Gemini API to write the 3-scene script.
+
+    make_now (🎬 Tạo video ngay): the script skips the draft approval and goes straight into the
+    video queue; the finished video comes back on Telegram.
+    """
     from core import antigravity_bridge as ag
 
     entry = next((e for e in bank.load() if e.get("id") == entry_id), None)
@@ -572,6 +679,12 @@ async def _generate_script_from_bank_entry(query: Any, entry_id: str) -> None:
         return
 
     meta = entry.get("meta") if isinstance(entry.get("meta"), dict) else {}
+    retry_markup = _best_entry_markup(entry_id) if make_now else _harvest_entry_markup(entry_id)
+    next_step = (
+        "kịch bản 3 cảnh sẽ tự vào hàng đợi tạo video, xong video bot gửi về Telegram."
+        if make_now
+        else "bot sẽ gửi kịch bản 3 cảnh về Telegram để bạn duyệt."
+    )
     if ag.script_writer_mode() == ag.WRITER_ANTIGRAVITY:
         await query.answer("🤖 Đang gửi sang Antigravity viết kịch bản…")
         try:
@@ -590,7 +703,7 @@ async def _generate_script_from_bank_entry(query: Any, entry_id: str) -> None:
                     f"<i>{html.escape(_short(entry['text'], 260))}</i>\n"
                     "Bạn có thể mở Antigravity trên máy này hoặc đổi bộ viết sang ✨ Gemini API trong /y.",
                     parse_mode=ParseMode.HTML,
-                    reply_markup=_harvest_entry_markup(entry_id),
+                    reply_markup=retry_markup,
                 )
             except BadRequest:
                 pass
@@ -602,7 +715,9 @@ async def _generate_script_from_bank_entry(query: Any, entry_id: str) -> None:
             from pathlib import Path
 
             watcher = asyncio.create_task(
-                _watch_antigravity_output(query.get_bot(), Path(out_file_raw), entry["text"])
+                _watch_antigravity_output(
+                    query.get_bot(), Path(out_file_raw), entry["text"], auto_produce=make_now,
+                )
             )
             _background_tasks.add(watcher)
             watcher.add_done_callback(_background_tasks.discard)
@@ -611,7 +726,7 @@ async def _generate_script_from_bank_entry(query: Any, entry_id: str) -> None:
                 f"🤖 <b>Đã gửi sang Antigravity viết kịch bản (0 Gemini API key)!</b>"
                 + (f" (phiên <code>{html.escape(conv_short)}</code>)" if conv_short else "")
                 + f"\n<i>{html.escape(_short(entry['text'], 260))}</i>\n\n"
-                "⏳ Đợi ~20–40 giây, bot sẽ tự đọc file JSON và gửi kịch bản 3 cảnh về Telegram (không cần bấm Allow trên IDE).",
+                f"⏳ Đợi ~20–40 giây, bot tự đọc file JSON (không cần bấm Allow trên IDE) — {next_step}",
                 parse_mode=ParseMode.HTML,
                 disable_web_page_preview=True,
             )
@@ -641,7 +756,7 @@ async def _generate_script_from_bank_entry(query: Any, entry_id: str) -> None:
                 f"❌ <b>Gemini viết kịch bản thất bại:</b> {html.escape(str(exc)[:300])}\n\n"
                 f"<i>{html.escape(_short(entry['text'], 260))}</i>",
                 parse_mode=ParseMode.HTML,
-                reply_markup=_harvest_entry_markup(entry_id),
+                reply_markup=retry_markup,
             )
         except BadRequest:
             pass
@@ -649,23 +764,30 @@ async def _generate_script_from_bank_entry(query: Any, entry_id: str) -> None:
     for idea in ideas:
         if isinstance(idea, dict):
             idea.setdefault("auto_meme", True)
-    bank.mark_used(entry_id, "telegram_approved")
+    bank.mark_used(entry_id, "make_now" if make_now else "telegram_approved")
     try:
         await query.edit_message_text(
-            f"✅ <b>Đã duyệt &amp; tạo xong kịch bản bằng Gemini!</b>\n"
-            f"<i>{html.escape(_short(entry['text'], 260))}</i>",
+            (
+                "🎬 <b>Đã viết xong kịch bản bằng Gemini và đưa vào hàng đợi tạo video!</b>\n"
+                if make_now
+                else "✅ <b>Đã duyệt &amp; tạo xong kịch bản bằng Gemini!</b>\n"
+            )
+            + f"<i>{html.escape(_short(entry['text'], 260))}</i>",
             parse_mode=ParseMode.HTML,
             disable_web_page_preview=True,
         )
     except BadRequest:
         pass
-    await send_draft_ideas(ideas, bot=query.get_bot())
+    await send_draft_ideas(ideas, bot=query.get_bot(), auto_produce=make_now)
 
 
 # ---------------------------------------------------------------- entry points
 
 async def handle_command(message: Any, args: list[str]) -> None:
-    """/y [ý tưởng | link | nguon <url>] — with text: add it; without: show the bank."""
+    """/y [ý tưởng | link | nguon <url> | top] — with text: add it; without: show the bank."""
+    if args and args[0].lower() in {"top", "hot", "best", "hay"}:
+        await start_best_content(message)
+        return
     if args and args[0].lower() in {"quet", "quét", "scan"}:
         limit = int(args[1]) if len(args) >= 2 and args[1].isdigit() else 3
         await start_social_harvest(message, limit)
@@ -763,6 +885,14 @@ async def handle_callback(query: Any) -> None:
         return
     if action == "gen":
         await _generate_script_from_bank_entry(query, arg)
+        return
+    if action == "make":
+        await _generate_script_from_bank_entry(query, arg, make_now=True)
+        return
+    if action == "best":
+        plat = arg if arg in {"facebook", "tiktok", "youtube"} else "all"
+        await query.answer("🔥 Đang tìm top content hay nhất…")
+        await start_best_content(query.message, plat)
         return
     if action == "skip":
         bank.remove(arg)

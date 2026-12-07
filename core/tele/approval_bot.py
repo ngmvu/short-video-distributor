@@ -361,8 +361,10 @@ def _find_draft_and_index(draft_id: str) -> tuple[dict[str, Any] | None, int]:
 
 
 async def send_draft_ideas(
-    ideas: list[dict[str, Any]], bot: Bot | None = None
-) -> None:
+    ideas: list[dict[str, Any]], bot: Bot | None = None, auto_produce: bool = False
+) -> list[dict[str, Any]]:
+    """Save the scripts as drafts and send their cards. With auto_produce the drafts skip the
+    approve step: they go straight into the video queue (video sent to Telegram, not posted)."""
     chat_id = get_setting("TELEGRAM_CHAT_ID")
     new_drafts = [
         {"id": uuid.uuid4().hex[:16], "idea": idea, "state": "pending"}
@@ -384,12 +386,19 @@ async def send_draft_ideas(
     else:
         combined = new_drafts
     save_drafts(combined)
+    if auto_produce:
+        for draft in new_drafts:
+            if enqueue_draft_with_options(draft["id"], publish=False, notify_progress=True) > 0:
+                draft["state"] = "approved"
 
     if bot is None:
         async with Bot(get_setting("TELEGRAM_BOT_TOKEN")) as standalone_bot:
             await _send_drafts(standalone_bot, chat_id, new_drafts)
-        return
-    await _send_drafts(bot, chat_id, new_drafts)
+    else:
+        await _send_drafts(bot, chat_id, new_drafts)
+    if auto_produce and any(d["state"] == "approved" for d in new_drafts):
+        _auto_start_video_worker_if_needed(publish=False)
+    return new_drafts
 
 
 async def send_existing_drafts(bot: Bot | None = None) -> int:

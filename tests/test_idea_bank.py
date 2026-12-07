@@ -130,6 +130,52 @@ class IdeaBankTests(unittest.TestCase):
         send_drafts.assert_awaited_once()
         self.assertEqual(idea_bank.stats()["total"], 0)  # marked used after approval
 
+    def test_best_content_cards_make_the_video_right_away(self) -> None:
+        entry, _ = idea_bank.add(
+            "Khỉ đi chợ trả giá bằng thơ",
+            "link",
+            {"url": "https://www.tiktok.com/@a/video/1", "title": "Khỉ trả giá", "platform": "tiktok",
+             "views": 1_250_000, "likes": 98_000, "comments": 4_100, "age_days": 2.4, "viral_score": 87.5},
+        )
+        message = MagicMock()
+        message.chat_id = 42
+        message.reply_text = AsyncMock()
+        with patch("core.antigravity_bridge.script_writer_mode", return_value="gemini"), \
+                patch("core.social_harvester.find_best_content", return_value=[entry]) as best:
+            asyncio.run(idea_bank_bot._run_best_content_job(message))
+        best.assert_called_once()
+        self.assertFalse(best.call_args.args[3])  # Gemini writer → Gemini extracts the situation
+        card = message.reply_text.await_args_list[-1]
+        text = card.args[0]
+        self.assertIn("🏆 #1", text)
+        self.assertIn("87.5/100", text)
+        self.assertIn("👁 1.2M", text)
+        self.assertIn("❤️ 98K", text)
+        self.assertIn("💬 4.1K", text)
+        self.assertIn("2 ngày trước", text)
+        buttons = [b.callback_data for row in card.kwargs["reply_markup"].inline_keyboard for b in row]
+        self.assertEqual(buttons, [f"kho:make:{entry['id']}", f"kho:gen:{entry['id']}", f"kho:skip:{entry['id']}"])
+
+        query = MagicMock()
+        query.data = f"kho:make:{entry['id']}"
+        query.message = message
+        query.answer = AsyncMock()
+        query.edit_message_text = AsyncMock()
+        query.get_bot.return_value = MagicMock()
+        with patch("core.antigravity_bridge.script_writer_mode", return_value="gemini"), \
+                patch("core.gemini.idea_generator.generate_skill_ideas", return_value=[{"title": "x", "scenes": []}]), \
+                patch("core.tele.approval_bot.send_draft_ideas", new_callable=AsyncMock) as send_drafts:
+            asyncio.run(idea_bank_bot.handle_callback(query))
+        self.assertTrue(send_drafts.await_args.kwargs["auto_produce"])
+        self.assertIn("hàng đợi tạo video", query.edit_message_text.await_args_list[-1].args[0])
+
+    def test_empty_best_scan_says_so(self) -> None:
+        message = MagicMock()
+        message.reply_text = AsyncMock()
+        with patch("core.social_harvester.find_best_content", return_value=[]):
+            asyncio.run(idea_bank_bot._run_best_content_job(message))
+        self.assertIn("Không còn video", message.reply_text.await_args.args[0])
+
 
 if __name__ == "__main__":
     unittest.main()

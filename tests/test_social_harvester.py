@@ -171,6 +171,61 @@ class SocialHarvesterTests(unittest.TestCase):
         self.assertEqual(social_harvester.clear_seen(), 3)
         self.assertEqual(social_harvester.scanned_keys(), set())
 
+    def test_viral_score_prefers_fresh_videos_people_react_to(self) -> None:
+        def video(**kw: object) -> social_harvester.DiscoveredVideo:
+            return social_harvester.DiscoveredVideo(
+                platform="tiktok", url="https://www.tiktok.com/@a/video/1", video_id="1", title="Khỉ",
+                relevance_score=30, **kw,
+            )
+
+        score = social_harvester.compute_viral_score
+        viral = video(view_count=200_000, like_count=30_000, comment_count=2_000, age_days=3)
+        old_big = video(view_count=2_000_000, like_count=10_000, comment_count=100, age_days=400)
+        flat = video(view_count=200_000, like_count=500, comment_count=5, age_days=3)
+        self.assertGreater(score(viral), score(old_big))
+        self.assertGreater(score(viral), score(flat))
+        self.assertLessEqual(score(viral), 100)
+        self.assertGreater(score(video(like_count=900, comment_count=50)), score(video()))  # no view count (FB)
+
+    def test_find_best_content_ranks_by_fetched_stats(self) -> None:
+        from dataclasses import replace
+
+        def video(n: int) -> social_harvester.DiscoveredVideo:
+            return social_harvester.DiscoveredVideo(
+                platform="facebook", url=f"https://www.facebook.com/reel/{n}", video_id=str(n),
+                title=f"Khỉ tấu hài {n}", source="https://www.facebook.com/bokhi/reels/", relevance_score=40,
+            )
+
+        stats = {  # n → (views, likes, comments, age_days)
+            "1": (5_000, 50, 2, 300.0),
+            "2": (800_000, 90_000, 6_000, 1.0),
+            "3": (120_000, 9_000, 400, 10.0),
+            "4": (10, 0, 0, 5.0),
+        }
+
+        def fetch(v: social_harvester.DiscoveredVideo) -> social_harvester.DiscoveredVideo:
+            views, likes, comments, age = stats[v.video_id]
+            return replace(v, view_count=views, like_count=likes, comment_count=comments, age_days=age)
+
+        def ok(url: str, **_: object) -> TranscriptResult:
+            return TranscriptResult(video=VideoInfo("facebook", url, video_id=url[-1], title="Khỉ"),
+                                    segments=[{"text": f"lời {url[-1]}"}])
+
+        with patch.object(social_harvester, "sources_for_platform", return_value=["fb"]), \
+                patch.object(social_harvester, "discover_video_links",
+                             return_value=[video(1), video(2), video(3), video(4)]), \
+                patch.object(social_harvester, "_fetch_stats", side_effect=fetch), \
+                patch("core.link_transcriber.transcribe_link", side_effect=lambda url, **kw: ok(url)), \
+                patch("core.link_transcriber.release_whisper_models"), \
+                patch("core.gemini.idea_generator.extract_situation_from_video",
+                      side_effect=lambda title, text: f"Tình huống {text}"):
+            best = social_harvester.find_best_content(top_n=2)
+        self.assertEqual([e["meta"]["video_id"] for e in best], ["2", "3"])
+        self.assertEqual(best[0]["meta"]["likes"], 90_000)
+        self.assertGreater(best[0]["meta"]["viral_score"], best[1]["meta"]["viral_score"])
+        # only the two winners were transcribed; the others stay unscanned for later
+        self.assertEqual(set(social_harvester.load_seen()), {"facebook:2", "facebook:3"})
+
     def test_channel_names_resolve_to_youtube_tiktok_facebook_sources(self) -> None:
         def probe(url: str, platform: str, count: int = 3) -> int:
             return 0 if url.endswith("/shorts") and "UCnoShorts" in url else 3

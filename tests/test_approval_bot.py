@@ -281,6 +281,39 @@ class TelegramInteractiveBotTests(unittest.TestCase):
         self.assertEqual(missing_position, 0)
         self.assertEqual([item["id"] for item in queue], ["selected", "first"])
 
+    def test_auto_produce_drafts_skip_approval_and_start_the_worker(self) -> None:
+        import json
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import AsyncMock, MagicMock, patch
+
+        from core.tele import approval_bot
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            drafts_file = root / "drafts.json"
+            with (
+                patch("core.storage.STORAGE_DIR", root),
+                patch("core.storage.ensure_storage", lambda: None),
+                patch("core.storage.APPROVED_QUEUE_FILE", root / "queue.json"),
+                patch("core.storage.DRAFTS_FILE", drafts_file),
+                patch("core.storage.QUEUE_LOCK_FILE", root / "queue.lock"),
+                patch.object(approval_bot, "DRAFTS_FILE", drafts_file),
+                patch.object(approval_bot, "get_setting", return_value="42"),
+                patch.object(approval_bot, "_send_drafts", new_callable=AsyncMock) as send,
+                patch.object(approval_bot, "_auto_start_video_worker_if_needed") as start_worker,
+            ):
+                drafts = _run_coroutine(approval_bot.send_draft_ideas(
+                    [{"title": "Khỉ đi chợ", "scenes": []}], bot=MagicMock(), auto_produce=True,
+                ))
+            queue = json.loads((root / "queue.json").read_text(encoding="utf-8"))
+
+        self.assertEqual(drafts[0]["state"], "approved")  # card shows "đang trong hàng đợi"
+        self.assertEqual([item["id"] for item in queue], [drafts[0]["id"]])
+        self.assertFalse(queue[0]["publish"])  # the video comes back on Telegram, not posted
+        send.assert_awaited_once()
+        start_worker.assert_called_once_with(publish=False)
+
     def test_queue_status_offers_each_item_as_run_first(self) -> None:
         from unittest.mock import AsyncMock, patch
 
