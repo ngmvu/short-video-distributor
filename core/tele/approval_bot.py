@@ -1960,6 +1960,10 @@ async def handle_schedule_command(update: Update, context: ContextTypes.DEFAULT_
     if message is None or not _is_authorized_chat(message.chat_id):
         return
     _reset_session(message.chat_id)
+    args = [a.lower() for a in (context.args or [])]
+    if args and args[0] in {"xem", "plan", "video"}:  # /lich xem → 📅 which video goes out when
+        await schedule_bot.send_plan(message)
+        return
     await schedule_bot.send_menu(message)
 
 

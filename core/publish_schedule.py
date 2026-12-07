@@ -235,6 +235,159 @@ def overdue_batches(config: dict[str, Any], now: datetime | None = None) -> list
     return result
 
 
+def _local(iso: Any) -> datetime | None:
+    try:
+        when = datetime.fromisoformat(str(iso))
+    except (TypeError, ValueError):
+        return None
+    return when.astimezone().replace(tzinfo=None) if when.tzinfo else when
+
+
+def _worker_running() -> bool:
+    """True while main.py is rendering the queue (it holds the process lock)."""
+    from filelock import Timeout
+
+    from core.storage import PROCESS_LOCK_FILE
+
+    try:
+        with FileLock(str(PROCESS_LOCK_FILE), timeout=0):
+            return False
+    except Timeout:
+        return True
+    except OSError:
+        return False
+
+
+def slot_plan(
+    config: dict[str, Any] | None = None, now: datetime | None = None, days: int = 2
+) -> list[dict[str, Any]]:
+    """Which video goes out in which slot, today and the next days (📅 Xem lịch video).
+
+    One row per post time, soonest first: the daily slots (when the schedule is on) plus any slot
+    that already has ideas or a queued video. Row "state":
+      waiting   no idea yet — Gemini writes them at generate_at
+      writing   ideas are being written (generation time passed)
+      choosing  ideas sent, waiting for 🗓 Duyệt (auto-approve at auto_at)
+      queued    approved, in the video queue at queue_pos ("rendering" when it is being made now)
+      published / failed   posted (report statuses) / posting failed
+      done      video made, no publish report yet
+      skipped   every idea was ❌ skipped
+      missed    the time passed with no video
+    """
+    from core import storage
+
+    config = config or load_config()
+    now = now or datetime.now()
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    end = start + timedelta(days=max(1, days))
+    lead = timedelta(hours=float(config.get("lead_hours") or DEFAULTS["lead_hours"]))
+    drafts = {
+        d["id"]: d for d in storage.read_json(storage.DRAFTS_FILE, [])
+        if isinstance(d, dict) and d.get("id")
+    }
+    queue = [q for q in storage.read_json(storage.APPROVED_QUEUE_FILE, []) if isinstance(q, dict)]
+    queue_pos = {q.get("id"): pos for pos, q in enumerate(queue, 1)}
+    queue_items = {q.get("id"): q for q in queue}
+    reports: dict[str, dict[str, Any]] = {}
+    for report in storage.read_json(storage.PUBLISH_REPORTS_FILE, []):  # newest first
+        if isinstance(report, dict) and report.get("item_id"):
+            reports.setdefault(str(report["item_id"]), report)
+
+    rows: dict[str, dict[str, Any]] = {}
+
+    def row(when: datetime) -> dict[str, Any]:
+        return rows.setdefault(_slot_key(when), {"publish_at": when, "ids": []})
+
+    if config.get("enabled"):
+        for day in range(max(1, days)):
+            for slot in config.get("slots", []):
+                hour, minute = map(int, slot.split(":"))
+                row(start + timedelta(days=day, hours=hour, minutes=minute))
+    for key, batch in config.get("batches", {}).items():
+        try:
+            when = datetime.strptime(key, "%Y-%m-%d %H:%M")
+        except ValueError:
+            continue
+        if start <= when < end and isinstance(batch, dict):
+            entry = row(when)
+            entry["batch"] = batch
+            entry["ids"] += [i for i in batch.get("draft_ids", []) if i not in entry["ids"]]
+    for item in queue:
+        when = _local((item.get("schedule") or {}).get("publish_at"))
+        if when and start <= when < end:
+            entry = row(when.replace(second=0, microsecond=0))
+            if item.get("id") not in entry["ids"]:
+                entry["ids"].append(item.get("id"))
+
+    auto_minutes = int(config.get("auto_approve_minutes") or 0)
+    worker = None
+    plan = []
+    for _, entry in sorted(rows.items()):
+        publish_at = entry["publish_at"]
+        batch = entry.get("batch") or {}
+        result: dict[str, Any] = {
+            "publish_at": publish_at,
+            "generate_at": publish_at - lead,
+            "title": "",
+            "score": None,
+            "platforms": platforms_label(config),
+            "candidates": [],
+        }
+        chosen = next(
+            (
+                i for i in entry["ids"]
+                if i in queue_pos or (drafts.get(i) or {}).get("state") in {"approved", "processed"}
+            ),
+            None,
+        )
+        if chosen:
+            source = queue_items.get(chosen) or drafts.get(chosen) or {}
+            idea = source.get("idea") if isinstance(source.get("idea"), dict) else {}
+            result.update(title=str(idea.get("title") or chosen), score=viral_score(idea), item_id=chosen)
+            if isinstance(source.get("schedule"), dict):
+                result["platforms"] = platforms_label(source["schedule"])
+            report = reports.get(chosen)
+            if chosen in queue_pos:
+                pos = queue_pos[chosen]
+                if pos == 1:
+                    worker = _worker_running() if worker is None else worker
+                result.update(state="rendering" if pos == 1 and worker else "queued", queue_pos=pos)
+            elif report:
+                statuses = report.get("statuses") if isinstance(report.get("statuses"), dict) else {}
+                result["statuses"] = statuses
+                ok = [p for p, s in statuses.items() if isinstance(s, dict) and (s.get("success") or s.get("manual"))]
+                result["state"] = "published" if ok else "failed"
+                result["posted_to"] = ok
+                if not ok:
+                    first = next((s for s in statuses.values() if isinstance(s, dict)), {})
+                    result["error"] = str(first.get("error") or first.get("message") or report.get("error") or "")
+            else:
+                result["state"] = "done"
+        elif batch.get("approved") == "none":
+            result["state"] = "skipped"
+        elif entry["ids"]:
+            pending = [drafts[i] for i in entry["ids"] if (drafts.get(i) or {}).get("state") == "pending"]
+            if pending:
+                result["state"] = "choosing"
+                result["candidates"] = [
+                    (str(d["idea"].get("title") or d["id"]), viral_score(d["idea"]))
+                    for d in pending if isinstance(d.get("idea"), dict)
+                ]
+                sent_at = _local(batch.get("sent_at"))
+                if auto_minutes > 0 and sent_at:
+                    result["auto_at"] = sent_at + timedelta(minutes=auto_minutes)
+            else:
+                result["state"] = "skipped"
+        elif publish_at <= now:
+            result["state"] = "missed"
+        elif result["generate_at"] <= now:
+            result["state"] = "writing"
+        else:
+            result["state"] = "waiting"
+        plan.append(result)
+    return plan
+
+
 def viral_score(idea: dict[str, Any]) -> float:
     try:
         return float(idea.get("viral_score"))

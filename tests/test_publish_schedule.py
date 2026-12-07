@@ -343,6 +343,82 @@ class ScheduleBotTests(StorageIsolation):
         self.assertIn("▶️ YouTube (API, hẹn đúng giờ): <b>Tắt</b>", text)
         self.assertIn("📘 Facebook Reels (gửi Tele tự đăng): <b>Bật</b> · có outro mời đăng ký", text)
 
+    def test_plan_shows_which_video_goes_out_in_each_slot(self) -> None:
+        now = _at(11)
+        reports_file = Path(self.tmp.name) / "publish_reports.json"
+
+        def draft(draft_id: str, title: str, score: float, state: str, when: datetime) -> dict:
+            return {"id": draft_id, "idea": _idea(title, score), "state": state, "source": "schedule",
+                    "schedule": ps.schedule_for(when)}
+
+        ps.update_config(
+            enabled=True, slots=["06:30", "08:00", "12:00", "19:00", "21:00"], lead_hours=3,
+            auto_approve_minutes=60,
+            batches={
+                ps._slot_key(_at(6, 30)): {"sent_at": _at(3, 30).isoformat(), "draft_ids": ["a1", "a2"],
+                                            "approved": "manual"},
+                ps._slot_key(_at(12)): {"sent_at": _at(9).isoformat(), "draft_ids": ["b1"], "approved": "auto"},
+                ps._slot_key(_at(19)): {"sent_at": (now - timedelta(minutes=10)).isoformat(),
+                                        "draft_ids": ["c1", "c2"], "approved": None},
+            },
+        )
+        drafts = [
+            draft("a1", "Khỉ trả giá", 8.5, "processed", _at(6, 30)),
+            draft("a2", "Ý bị loại", 6.0, "pending", _at(6, 30)),
+            draft("b1", "Khỉ đi siêu thị", 9.0, "approved", _at(12)),
+            draft("c1", "Khỉ học lái xe", 7.0, "pending", _at(19)),
+            draft("c2", "Khỉ đi xem bói", 8.0, "pending", _at(19)),
+            draft("e1", "Video lẻ", 6.5, "approved", _at(15, 45)),
+        ]
+        self.drafts.write_text(json.dumps(drafts), encoding="utf-8")
+        self.queue.write_text(json.dumps([
+            {"id": "b1", "idea": drafts[2]["idea"], "schedule": drafts[2]["schedule"]},
+            {"id": "e1", "idea": drafts[5]["idea"], "schedule": drafts[5]["schedule"]},
+        ]), encoding="utf-8")
+        reports_file.write_text(json.dumps([{
+            "item_id": "a1",
+            "statuses": {"youtube": {"success": True}, "facebook": {"success": True, "manual": True}},
+        }]), encoding="utf-8")
+
+        with patch.object(storage, "PUBLISH_REPORTS_FILE", reports_file), \
+                patch.object(ps, "_worker_running", return_value=True):
+            plan = ps.slot_plan(now=now)
+            text = schedule_bot.plan_text(ps.load_config(), now)
+
+        today = [(r["publish_at"].strftime("%H:%M"), r["state"]) for r in plan if r["publish_at"].date() == _DAY]
+        self.assertEqual(today, [
+            ("06:30", "published"), ("08:00", "missed"), ("12:00", "rendering"), ("15:45", "queued"),
+            ("19:00", "choosing"), ("21:00", "waiting"),
+        ])
+        tomorrow = [r for r in plan if r["publish_at"].date() != _DAY]
+        self.assertEqual([r["state"] for r in tomorrow], ["waiting"] * 5)  # every slot of the next day
+        rows = {r["publish_at"].strftime("%H:%M"): r for r in plan if r["publish_at"].date() == _DAY}
+        self.assertEqual(rows["06:30"]["title"], "Khỉ trả giá")
+        self.assertEqual(rows["15:45"]["queue_pos"], 2)
+        self.assertEqual(rows["19:00"]["auto_at"], now + timedelta(minutes=50))
+        self.assertEqual(rows["21:00"]["generate_at"], _at(18))
+
+        self.assertIn("⏰ <b>06:30</b>", text)
+        self.assertIn("🎞 <b>Khỉ trả giá</b> · ⭐ 8.5/10", text)
+        self.assertIn("✅ Đã đăng ▶️✅ 📘📨", text)
+        self.assertIn("🎬 Đang tạo video", text)
+        self.assertIn("hàng đợi tạo video #2", text)
+        self.assertIn("• Khỉ đi xem bói · ⭐ 8/10", text)
+        self.assertIn("tự duyệt ý điểm cao nhất lúc 11:50", text)
+        self.assertIn("Gemini viết ý tưởng lúc 18:00", text)
+        self.assertIn("Đã qua giờ, không có video", text)
+
+        query = MagicMock()
+        query.data = "lich:plan"
+        query.answer = AsyncMock()
+        query.edit_message_text = AsyncMock()
+        with patch.object(storage, "PUBLISH_REPORTS_FILE", reports_file), \
+                patch.object(ps, "_worker_running", return_value=False):
+            _run(schedule_bot.handle_callback(query))
+        self.assertIn("Lịch video sắp đăng", query.edit_message_text.await_args.args[0])
+        buttons = [b.callback_data for row in schedule_bot.config_markup(ps.load_config()).inline_keyboard for b in row]
+        self.assertIn("lich:plan", buttons)
+
     def test_tick_sends_ideas_with_schedule_then_manual_approval_queues_it(self) -> None:
         ps.update_config(enabled=True, slots=["19:00"], lead_hours=3, ideas_per_slot=2)
         bot = self._bot()

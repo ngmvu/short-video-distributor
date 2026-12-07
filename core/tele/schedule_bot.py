@@ -145,12 +145,99 @@ def _short(text: str, limit: int = 20) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+# ---------------------------------------------------------------- 📅 which video goes out when
+
+_PLATFORM_ICONS = {"youtube": "▶️", "facebook": "📘", "tiktok": "🎵"}
+_DAY_NAMES = ("Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7", "Chủ nhật")
+
+
+def _day_title(day: Any, today: Any) -> str:
+    from datetime import timedelta
+
+    name = "Hôm nay" if day == today else "Ngày mai" if day == today + timedelta(days=1) else _DAY_NAMES[day.weekday()]
+    return f"{name} {day:%d/%m}"
+
+
+def _plan_status(row: dict[str, Any]) -> str:
+    state = row["state"]
+    if state == "waiting":
+        return f"⏳ Chưa có video — Gemini viết ý tưởng lúc {row['generate_at']:%H:%M %d/%m}"
+    if state == "writing":
+        return "✍️ Đang viết ý tưởng…"
+    if state == "choosing":
+        auto = row.get("auto_at")
+        return (
+            f"📝 Chờ bạn duyệt ({len(row['candidates'])} ý tưởng)"
+            + (f" — tự duyệt ý điểm cao nhất lúc {auto:%H:%M}" if auto else "")
+        )
+    if state == "queued":
+        return f"🎬 Đã duyệt — hàng đợi tạo video #{row['queue_pos']}"
+    if state == "rendering":
+        return "🎬 Đang tạo video…"
+    if state == "done":
+        return "📦 Đã tạo video, đang đăng"
+    if state == "published":
+        parts = []
+        for platform, status in (row.get("statuses") or {}).items():
+            if not isinstance(status, dict):
+                continue
+            icon = _PLATFORM_ICONS.get(platform, "•")
+            mark = "📨" if status.get("manual") else "✅" if status.get("success") else "❌"
+            parts.append(f"{icon}{mark}")
+        return "✅ Đã đăng " + " ".join(parts)
+    if state == "failed":
+        return "❌ Đăng lỗi: " + html.escape(_short(str(row.get("error") or "không rõ lỗi"), 120))
+    if state == "skipped":
+        return "🚫 Đã bỏ qua hết ý tưởng — khung này không đăng"
+    return "⚪ Đã qua giờ, không có video"
+
+
+def plan_text(config: dict[str, Any], now: datetime | None = None) -> str:
+    now = now or datetime.now()
+    plan = ps.slot_plan(config, now)
+    lines = [
+        "📅 <b>Lịch video sắp đăng</b> (hôm nay &amp; ngày mai)"
+        + ("" if config.get("enabled") else "\n⚪ Lịch đang TẮT — chỉ hiện các khung đã có video/ý tưởng."),
+    ]
+    if not plan:
+        lines.append(
+            "\n<i>Chưa có khung giờ nào.</i> Bấm ⬅️ Cài đặt lịch → ➕ Thêm giờ và ▶️ Bật lịch."
+        )
+        return "\n".join(lines)
+    day = None
+    for row in plan:
+        when = row["publish_at"]
+        if when.date() != day:
+            day = when.date()
+            lines.append(f"\n<b>{_day_title(day, now.date())}</b>")
+        lines.append(f"⏰ <b>{when:%H:%M}</b> → {html.escape(row['platforms'])}")
+        if row.get("title"):
+            score = f" · ⭐ {row['score']:g}/10" if row.get("score") else ""
+            lines.append(f"   🎞 <b>{html.escape(_short(row['title'], 70))}</b>{score}")
+        for title, score in row.get("candidates", [])[:3]:
+            lines.append(f"   • {html.escape(_short(title, 60))} · ⭐ {score:g}/10")
+        lines.append(f"   {_plan_status(row)}")
+    lines.append(f"\n<i>Cập nhật lúc {now:%H:%M:%S}</i>")
+    return "\n".join(lines)[:4000]
+
+
+def plan_markup() -> InlineKeyboardMarkup:
+    p = CALLBACK_PREFIX
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton("🔄 Làm mới", callback_data=f"{p}plan"),
+        InlineKeyboardButton("⬅️ Cài đặt lịch", callback_data=f"{p}back"),
+    ]])
+
+
 def config_markup(config: dict[str, Any]) -> InlineKeyboardMarkup:
     from core import meme_library
 
     p = CALLBACK_PREFIX
     rows = [
-        [InlineKeyboardButton("⏸ Tắt lịch" if config.get("enabled") else "▶️ Bật lịch", callback_data=f"{p}toggle")],
+        [
+            InlineKeyboardButton("⏸ Tắt lịch" if config.get("enabled") else "▶️ Bật lịch", callback_data=f"{p}toggle"),
+            InlineKeyboardButton("📅 Xem lịch video", callback_data=f"{p}plan"),
+        ],
         [InlineKeyboardButton("➕ Thêm giờ", callback_data=f"{p}add")]
         + [InlineKeyboardButton(f"✖️ {slot}", callback_data=f"{p}del:{slot.replace(':', '')}")
            for slot in config.get("slots", [])[:4]],
@@ -206,6 +293,10 @@ def config_markup(config: dict[str, Any]) -> InlineKeyboardMarkup:
 async def send_menu(message: Any) -> None:
     config = ps.load_config()
     await message.reply_text(config_text(config), parse_mode=ParseMode.HTML, reply_markup=config_markup(config))
+
+
+async def send_plan(message: Any) -> None:
+    await message.reply_text(plan_text(ps.load_config()), parse_mode=ParseMode.HTML, reply_markup=plan_markup())
 
 
 async def _refresh(query: Any, note: str = "") -> None:
@@ -363,6 +454,18 @@ async def handle_callback(query: Any) -> None:
     if action == "show":
         await query.answer()
         await send_menu(query.message)
+        return
+    if action == "plan":
+        await query.answer()
+        try:
+            await query.edit_message_text(plan_text(config), parse_mode=ParseMode.HTML, reply_markup=plan_markup())
+        except BadRequest as exc:
+            if "not modified" not in str(exc).lower():
+                raise
+        return
+    if action == "back":
+        await query.answer()
+        await _refresh(query)
         return
     if action in {"alt", "retry"}:
         await query.answer("✨ Đang viết thêm ý tưởng…")
