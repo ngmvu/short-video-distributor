@@ -165,8 +165,11 @@ def update_draft_meme_choice(draft_id: str, choice: str) -> dict[str, Any] | Non
         return draft["idea"]
 
 
-def enqueue_draft_with_options(draft_id: str, publish: bool, notify_progress: bool = True) -> int:
-    """Approve a saved draft with a per-item publish choice.
+def enqueue_draft_with_options(
+    draft_id: str, publish: bool, notify_progress: bool = True, schedule: dict | None = None
+) -> int:
+    """Approve a saved draft with a per-item publish choice (`schedule` overrides the draft's own,
+    e.g. the 🚀 Đăng ngay block with the chosen platforms / accounts).
 
     Returns the 1-based position in the approved queue, or 0 if the draft does not exist.
     """
@@ -187,7 +190,9 @@ def enqueue_draft_with_options(draft_id: str, publish: bool, notify_progress: bo
             "publish": bool(publish),
             "notify_progress": bool(notify_progress),
         }
-        if isinstance(draft.get("schedule"), dict):
+        if isinstance(schedule, dict):
+            entry["schedule"] = schedule
+        elif isinstance(draft.get("schedule"), dict):
             entry["schedule"] = draft["schedule"]
         queue.append(entry)
         draft["state"] = "approved"

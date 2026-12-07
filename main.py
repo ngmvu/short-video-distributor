@@ -329,6 +329,8 @@ async def _publish_scheduled_item(
 
     title = str(item.get("idea", {}).get("title") or item["id"])
     slot = describe_time(item["schedule"]["publish_at"])
+    now_post = bool(item["schedule"].get("now"))  # 🚀 Đăng ngay (not a 🗓 slot)
+    icon = "🚀" if now_post else "🗓"
     try:
         status = await asyncio.to_thread(publish_scheduled, item, Path(video_path), scene_clips)
     except Exception as exc:  # noqa: BLE001
@@ -346,7 +348,7 @@ async def _publish_scheduled_item(
             "video": status.get("video") or Path(video_path).name,
             "video_name": status.get("video") or Path(video_path).name,
             "published_at": datetime.now(timezone.utc).isoformat(),
-            "source": "schedule",
+            "source": "now" if now_post else "schedule",
             "schedule": item["schedule"],
             "statuses": report_statuses,
         },
@@ -355,16 +357,20 @@ async def _publish_scheduled_item(
         return " (có outro)" if flag else " (không outro)"
 
     if status.get("skipped"):  # YouTube turned off in 🗓 Lịch đăng
-        text = f"🗓 <b>{escape(title)}</b>"
+        text = f"{icon} <b>{escape(title)}</b>"
     elif status.get("success"):
-        when = f"công khai lúc {slot}" if status.get("publish_at") else "đã công khai ngay (quá giờ hẹn)"
+        when = (
+            f"công khai lúc {slot}" if status.get("publish_at")
+            else "đã công khai ngay" + ("" if now_post else " (quá giờ hẹn)")
+        )
         text = (
-            f"🗓 <b>YouTube</b>{outro_note(status.get('outro'))} — {escape(title)}\n"
+            f"{icon} <b>YouTube</b>{outro_note(status.get('outro'))} — {escape(title)}\n"
             f"✅ Đã tải lên, {when}.\n{escape(str(status.get('url') or ''))}"
         )
     else:
         reason = status.get("error") or status.get("message") or "không rõ lỗi"
-        text = f"🗓 <b>YouTube</b> — {escape(title)}\n❌ Đăng theo lịch {slot} thất bại: {escape(str(reason)[:400])}"
+        what = "Đăng ngay" if now_post else f"Đăng theo lịch {slot}"
+        text = f"{icon} <b>YouTube</b> — {escape(title)}\n❌ {what} thất bại: {escape(str(reason)[:400])}"
     from core.publish_schedule import target_status_line
 
     for target in ("facebook", "facebook_page", "tiktok"):

@@ -733,6 +733,53 @@ class TelegramInteractiveBotTests(unittest.TestCase):
         auto_start_mock.assert_called_once_with(publish=False)
         query.edit_message_text.assert_awaited_once()
 
+    def test_publish_now_first_asks_where_then_enqueues_with_the_chosen_targets(self) -> None:
+        from unittest.mock import AsyncMock, Mock, patch
+
+        from core.tele.approval_bot import handle_approval_callback
+
+        def press(data: str) -> AsyncMock:
+            query = AsyncMock()
+            query.data = data
+            query.message = AsyncMock()
+            query.message.chat_id = "123456"
+            update = Mock()
+            update.callback_query = query
+            _run_coroutine(handle_approval_callback(update, Mock()))
+            return query
+
+        draft = ({"id": "d1", "idea": {"title": "Test", "scenes": []}}, 1)
+        with (
+            patch("core.tele.approval_bot.get_setting", return_value="123456"),
+            patch("core.tele.approval_bot._auto_start_video_worker_if_needed") as auto_start_mock,
+            patch("core.tele.approval_bot.enqueue_draft_with_options", return_value=2) as enqueue_mock,
+            patch("core.tele.approval_bot._find_draft_and_index", return_value=draft),
+            patch("core.tele.approval_bot._default_publish_mask", return_value=1 | 4),
+            patch.dict("os.environ", {"FB_PAGE_NAME": "Khỉ Mốc TV"}),
+        ):
+            query = press("prod_pub:d1")
+            enqueue_mock.assert_not_called()
+            markup = query.edit_message_reply_markup.await_args.kwargs["reply_markup"]
+            buttons = {b.text: b.callback_data for row in markup.inline_keyboard for b in row}
+            self.assertEqual(buttons["✅ ▶️ YouTube"], "pubt:d1:4")
+            self.assertEqual(buttons["✅ 📄 Khỉ Mốc TV (FB API)"], "pubt:d1:1")
+            self.assertEqual(buttons["⬜ 🎵 TikTok"], "pubt:d1:13")
+            self.assertEqual(buttons["🚀 Đăng ngay → 2 nơi"], "pubgo:d1:5")
+
+            press("pubt:d1:13")
+            markup = query.edit_message_reply_markup.await_args.kwargs["reply_markup"]
+            self.assertTrue(press("pubgo:d1:0").answer.await_args.kwargs.get("show_alert"))
+            enqueue_mock.assert_not_called()
+
+            press("pubgo:d1:12")  # 📄 Page + 🎵 TikTok
+            args, kwargs = enqueue_mock.call_args
+            self.assertEqual(args, ("d1",))
+            self.assertFalse(kwargs["publish"])
+            self.assertTrue(kwargs["schedule"]["now"])
+            self.assertEqual(kwargs["schedule"]["platforms"], ["facebook", "tiktok"])
+            self.assertEqual(kwargs["schedule"]["facebook_accounts"], ["page"])
+            auto_start_mock.assert_called_with(publish=False)
+
     def test_handle_approval_callback_gen_count_uses_context_bot(self) -> None:
         from unittest.mock import AsyncMock, Mock, patch
 

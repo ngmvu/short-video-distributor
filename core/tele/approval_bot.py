@@ -430,6 +430,45 @@ async def send_existing_drafts(bot: Bot | None = None) -> int:
     return len(reusable)
 
 
+
+def _default_publish_mask() -> int:
+    """🚀 Đăng ngay starts from the targets switched on in 🗓 Lịch đăng (YouTube if none)."""
+    from core import publish_schedule as ps
+
+    return ps.targets_mask(ps.schedule_targets(ps.load_config())) or ps.TARGET_BITS["youtube"]
+
+
+def _publish_picker_markup(draft_id: str, mask: int) -> InlineKeyboardMarkup:
+    """Toggle each platform / Facebook account, then 🚀 Đăng ngay."""
+    from core import fb_captions
+    from core import publish_schedule as ps
+
+    labels = {
+        "youtube": "▶️ YouTube",
+        "tiktok": "🎵 TikTok",
+        "facebook": f"{fb_captions.account_label('personal')} (FB, tự đăng)",
+        "facebook_page": f"{fb_captions.account_label('page')} (FB API)",
+    }
+
+    def toggle(target: str) -> InlineKeyboardButton:
+        on = bool(mask & ps.TARGET_BITS[target])
+        return InlineKeyboardButton(
+            f"{'✅' if on else '⬜'} {labels[target]}",
+            callback_data=f"pubt:{draft_id}:{mask ^ ps.TARGET_BITS[target]}",
+        )
+
+    count = len(ps.mask_targets(mask))
+    return InlineKeyboardMarkup([
+        [toggle("youtube"), toggle("tiktok")],
+        [toggle("facebook"), toggle("facebook_page")],
+        [InlineKeyboardButton(
+            f"🚀 Đăng ngay → {count} nơi" if count else "🚀 Chọn ít nhất 1 nơi",
+            callback_data=f"pubgo:{draft_id}:{mask}",
+        )],
+        [InlineKeyboardButton("↩️ Quay lại", callback_data=f"pubback:{draft_id}")],
+    ])
+
+
 def _draft_action_markup(
     draft_id: str,
     idea: dict[str, Any] | None = None,
@@ -970,10 +1009,43 @@ async def handle_approval_callback(
             )
         return
 
-    if action in {"prod_tele", "prod_pub"}:
-        publish = action == "prod_pub"
-        pos = enqueue_draft_with_options(draft_id, publish=publish, notify_progress=True)
-        label_action = "Tạo video & Đăng MXH" if publish else "Tạo video & gửi Telegram"
+    if action == "prod_pub":  # 🚀 → first pick where it goes (defaults: 🗓 Lịch đăng)
+        await query.answer("Chọn nơi đăng rồi bấm 🚀 Đăng ngay.")
+        if query.message:
+            await query.edit_message_reply_markup(reply_markup=_publish_picker_markup(draft_id, _default_publish_mask()))
+        return
+
+    if action in {"pubt", "pubback"}:
+        draft_id, _, raw_mask = draft_id.partition(":")
+        if action == "pubback":
+            draft, _index = _find_draft_and_index(draft_id)
+            markup = _draft_action_markup(draft_id, (draft or {}).get("idea"))
+        else:
+            markup = _publish_picker_markup(draft_id, int(raw_mask) if raw_mask.isdigit() else 0)
+        await query.answer()
+        if query.message:
+            await query.edit_message_reply_markup(reply_markup=markup)
+        return
+
+    if action in {"prod_tele", "pubgo"}:
+        publish = action == "pubgo"
+        if publish:
+            from core import publish_schedule as ps
+
+            draft_id, _, raw_mask = draft_id.partition(":")
+            targets = ps.mask_targets(int(raw_mask) if raw_mask.isdigit() else 0)
+            if not targets:
+                await query.answer("Chọn ít nhất 1 nơi để đăng.", show_alert=True)
+                return
+            # Rendered like a 🗓 slot that is due now: logo off → meme → outro → each chosen target
+            # (📄 Page: hook-first + its own caption), reported back to Telegram.
+            pos = enqueue_draft_with_options(
+                draft_id, publish=False, notify_progress=True, schedule=ps.now_schedule(targets)
+            )
+            label_action = "Tạo video & Đăng ngay → " + ", ".join(ps.target_label(t) for t in targets)
+        else:
+            pos = enqueue_draft_with_options(draft_id, publish=False, notify_progress=True)
+            label_action = "Tạo video & gửi Telegram"
         message = (
             f"✅ Đã đưa vào hàng đợi #{pos} ({label_action})!"
             if pos > 0
@@ -1004,7 +1076,7 @@ async def handle_approval_callback(
                     parse_mode=ParseMode.MARKDOWN_V2,
                     reply_markup=updated_keyboard,
                 )
-            _auto_start_video_worker_if_needed(publish=publish)
+            _auto_start_video_worker_if_needed(publish=False)
         return
 
     if action == "regen_twist":

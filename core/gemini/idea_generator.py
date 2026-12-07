@@ -386,6 +386,26 @@ def _normalize_social_posts(
     fallback_caption: str = "",
     fallback_hashtags: str = "",
 ) -> dict[str, dict[str, str]]:
+    """tiktok / facebook (👤 personal) / youtube posts, always filled in; plus "facebook_page" (📄 Page)
+    when the script wrote one — otherwise core.fb_captions builds a distinct Page post at posting time."""
+    posts = _normalize_platform_posts(raw_posts, fallback_title, scenes, fallback_caption, fallback_hashtags)
+    page = raw_posts.get("facebook_page") if isinstance(raw_posts, dict) else None
+    if isinstance(page, dict) and str(page.get("caption") or "").strip():
+        posts["facebook_page"] = {
+            "title": str(page.get("title") or posts["facebook"]["title"]).strip()[:150],
+            "caption": str(page["caption"]).strip(),
+            "hashtags": _format_hashtag_str(page.get("hashtags"), ""),
+        }
+    return posts
+
+
+def _normalize_platform_posts(
+    raw_posts: Any,
+    fallback_title: str,
+    scenes: list[dict[str, Any]] | None = None,
+    fallback_caption: str = "",
+    fallback_hashtags: str = "",
+) -> dict[str, dict[str, str]]:
     title = (fallback_title or "Video ngắn hài hước").strip()
     dialogue_summary = ""
     if isinstance(scenes, list):
@@ -919,7 +939,8 @@ dialogue. Keep the specified character personas consistent. Return only JSON mat
     "scenes": {scene_examples},
     "social_posts": {
       "tiktok": {"title": "<title>", "caption": "<caption>", "hashtags": "<hashtags>"},
-      "facebook": {"title": "<title>", "caption": "<caption>", "hashtags": "<hashtags>"},
+      "facebook": {"title": "<title>", "caption": "<caption for the PERSONAL Facebook profile>", "hashtags": "<hashtags>"},
+      "facebook_page": {"title": "<title>", "caption": "<caption for the Facebook FANPAGE: different opening line and angle from the personal one, ends with a comment bait>", "hashtags": "<5-7 hashtags, at least 4 not used in the personal facebook post>"},
       "youtube": {"title": "<title>", "caption": "<caption>", "hashtags": "<hashtags>"}
     }
   }

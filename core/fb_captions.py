@@ -116,51 +116,22 @@ def _fallback_page_post(idea: dict[str, Any], personal: dict[str, Any]) -> dict[
     return {"caption": "\n".join(lines), "hashtags": hashtags, "source": "mẫu dự phòng"}
 
 
-def _gemini_page_post(idea: dict[str, Any], personal: dict[str, Any]) -> dict[str, Any]:
-    from core.gemini.idea_generator import _call_gemini_json, loads_gemini_json
-
-    name = account_name("page")
-    prompt = (
-        "Bạn là admin Fanpage hài tiếng Việt. Cùng một video khỉ & chú sẽ đăng ở 2 tài khoản Facebook khác "
-        f"nhau; viết bài cho Fanpage \"{name}\". Bản Fanpage mở đầu bằng đoạn hài nhất (hook) rồi mới chiếu "
-        "từ đầu đến hết video.\n"
-        "Yêu cầu: caption KHÁC HẲN caption tài khoản cá nhân bên dưới (khác câu mở, khác góc kể, không chép "
-        "câu nào), 2–4 dòng, có emoji, câu mồi bình luận ở cuối; 5–7 hashtag tiếng Việt không dấu, ít nhất "
-        "4 hashtag KHÔNG có trong danh sách hashtag của tài khoản cá nhân. Không bịa tên người thật.\n\n"
-        f"Tiêu đề video: {idea.get('title') or ''}\n"
-        f"Câu chốt: {idea.get('viral_quote') or ''}\n"
-        f"Hook: {idea.get('hook_summary') or ''}\n"
-        f"Caption tài khoản cá nhân: {personal.get('caption')}\n"
-        f"Hashtag tài khoản cá nhân: {' '.join('#' + t for t in personal.get('hashtags', []))}\n\n"
-        'Chỉ trả JSON: {"caption": "...", "hashtags": ["tag1", "tag2"]}'
-    )
-    data = loads_gemini_json(_call_gemini_json(prompt, temperature=0.9))
-    if not isinstance(data, dict):
-        raise ValueError("Gemini không trả về JSON")
-    return {"caption": _strip_tags(str(data.get("caption") or "")), "hashtags": _tags(data.get("hashtags")),
-            "source": "Gemini"}
-
-
 def page_post(idea: dict[str, Any], personal: dict[str, Any] | None = None) -> dict[str, Any]:
     """Caption + hashtags for the Page, guaranteed different from the personal post:
-    the script's own "facebook_page" post → Gemini → a built-in template, first one that passes the check."""
+    the "facebook_page" post the script (Antigravity / Gemini) wrote → a built-in template.
+    No AI call at posting time."""
     personal = personal or personal_post(idea)
-    candidates = []
     own = (idea.get("social_posts") or {}).get("facebook_page")
     if isinstance(own, dict) and own.get("caption"):
-        candidates.append(lambda: {"caption": _strip_tags(str(own["caption"])), "hashtags": _tags(own.get("hashtags")),
-                                   "source": "kịch bản"})
-    candidates.append(lambda: _gemini_page_post(idea, personal))
-    for make in candidates:
-        try:
-            post = make()
-        except Exception as exc:  # noqa: BLE001 — quota / network: try the next way
-            LOGGER.warning("Chưa viết được caption Page (%s).", exc)
-            continue
+        post = {"caption": _strip_tags(str(own["caption"])), "hashtags": _tags(own.get("hashtags")),
+                "source": "kịch bản"}
+        brand = brand_tag()
+        if brand and brand.lower() not in {t.lower() for t in post["hashtags"]}:
+            post["hashtags"].append(brand)
         problems = check_distinct(personal, post)
         if not problems:
             return post
-        LOGGER.info("Caption Page (%s) chưa đạt: %s", post.get("source"), "; ".join(problems))
+        LOGGER.info("Caption Page của kịch bản chưa đạt: %s — dùng mẫu dự phòng.", "; ".join(problems))
     post = _fallback_page_post(idea, personal)
     problems = check_distinct(personal, post)
     if problems:  # e.g. the personal post already uses the whole pool

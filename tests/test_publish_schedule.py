@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import tempfile
 import unittest
 from datetime import datetime, time, timedelta, timezone
@@ -55,6 +56,8 @@ class StorageIsolation(unittest.TestCase):
 
         self.patches = [
             patch.object(ps, "CONFIG_FILE", root / "publish_schedule.json"),
+            # account names from the real .env must not leak into the expected labels
+            patch.dict(os.environ, {"FB_PAGE_NAME": "", "FB_PERSONAL_NAME": ""}),
             patch.object(ps, "STORAGE_DIR", root),
             patch.object(app_config, "RUNTIME_PREFS_FILE", root / "runtime_prefs.json"),
             patch.object(ag, "BRIDGE_FILE", root / "antigravity_bridge.json"),
@@ -228,7 +231,6 @@ class ScheduleConfigTests(StorageIsolation):
                 patch("core.meme_library.funniest_moment", return_value={"at": 21.5, "reason": "câu chốt"}), \
                 patch("core.meme_library.hook_first",
                       side_effect=lambda video, at: (Path(Path(video).stem + "-hook.mp4"), at - 3, at)), \
-                patch("core.fb_captions._gemini_page_post", side_effect=RuntimeError("no key")), \
                 patch.object(Path, "is_file", return_value=True):
             status = ps.publish_scheduled(item, Path("raw.mp4"))
         self.assertLessEqual(outro.call_count, 1)  # the outro is rendered at most once
@@ -399,19 +401,41 @@ class ScheduleConfigTests(StorageIsolation):
         self.assertEqual(personal["hashtags"], ["haihuoc", "reelsfb", "khilay"])
         same = {"caption": "Chú tưởng hời ai ngờ dính bẫy 😂!", "hashtags": ["haihuoc", "reelsfb", "khilay"]}
         self.assertTrue(fb_captions.check_distinct(personal, same))
-        copied = {"caption": "Chú tưởng hời ai ngờ dính bẫy", "hashtags": ["a", "b", "c"]}
-        with patch.object(fb_captions, "_gemini_page_post", return_value={**copied, "source": "Gemini"}), \
-                patch.dict("os.environ", {"FB_PAGE_NAME": "Khỉ Mốc TV"}):
-            post = fb_captions.page_post(idea, personal)  # Gemini copied the caption → template instead
+        idea["social_posts"]["facebook_page"] = {"caption": "Chú tưởng hời ai ngờ dính bẫy", "hashtags": "#a #b #c"}
+        with patch.dict("os.environ", {"FB_PAGE_NAME": "Khỉ Mốc TV"}):
+            post = fb_captions.page_post(idea, personal)  # the script copied the caption → template instead
         self.assertEqual(post["source"], "mẫu dự phòng")
         self.assertEqual(fb_captions.check_distinct(personal, post), [])
         self.assertIn("KhiMocTV", post["hashtags"])
         self.assertNotIn("khilay", post["hashtags"])
         self.assertIn("Vàng lên thì cháu giàu", post["caption"])
-        good = {"caption": "Cháu bán vàng kiểu này thì chú chỉ có nước khóc 🤣\nBạn đứng về phe ai?",
-                "hashtags": ["khimoc", "cuoibebung", "videohai", "giaitri", "haihuoc"]}
-        with patch.object(fb_captions, "_gemini_page_post", return_value={**good, "source": "Gemini"}):
-            self.assertEqual(fb_captions.page_post(idea, personal)["source"], "Gemini")
+        idea["social_posts"]["facebook_page"] = {
+            "caption": "Cháu bán vàng kiểu này thì chú chỉ có nước khóc 🤣\nBạn đứng về phe ai?",
+            "hashtags": "#khimoc #cuoibebung #videohai #giaitri #haihuoc"}
+        with patch.dict("os.environ", {"FB_PAGE_NAME": "Khỉ Mốc TV"}), \
+                patch("core.gemini.idea_generator._call_gemini_json") as gemini:
+            post = fb_captions.page_post(idea, personal)
+        gemini.assert_not_called()  # no AI call while posting
+        self.assertEqual(post["source"], "kịch bản")
+        self.assertIn("KhiMocTV", post["hashtags"])
+
+    def test_the_page_post_survives_normalization(self) -> None:
+        from core.gemini.idea_generator import _normalize_social_posts
+
+        raw = {"facebook": {"caption": "Bản cá nhân", "hashtags": "#a"},
+               "facebook_page": {"caption": "Bản Page khác hẳn", "hashtags": ["khimoc", "videohai"]}}
+        posts = _normalize_social_posts(raw, fallback_title="Khỉ")
+        self.assertEqual(posts["facebook_page"]["caption"], "Bản Page khác hẳn")
+        self.assertIn("#khimoc", posts["facebook_page"]["hashtags"])
+        self.assertNotIn("facebook_page", _normalize_social_posts({"facebook": {"caption": "x"}}, "Khỉ"))
+        self.assertEqual(_normalize_social_posts(posts, "Khỉ")["facebook_page"]["caption"], "Bản Page khác hẳn")
+
+    def test_post_now_schedule_uses_the_chosen_targets_and_skips_the_slot_plan(self) -> None:
+        block = ps.now_schedule(["facebook_page", "tiktok"], {"post_offsets": {"tiktok": 60}})
+        self.assertTrue(block["now"])
+        self.assertEqual(ps.schedule_targets(block), ["facebook_page", "tiktok"])
+        self.assertEqual(len(set(block["post_at"].values())), 1)  # no ⏰ offsets: everything right away
+        self.assertEqual(ps.mask_targets(ps.targets_mask(["youtube", "facebook"])), ["youtube", "facebook"])
 
 
 class ScheduleBotTests(StorageIsolation):

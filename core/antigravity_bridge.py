@@ -190,6 +190,10 @@ def normalize_antigravity_ideas(raw: Any) -> list[dict[str, Any]]:
             "caption": "\n\n".join(part for part in (caption, bait) if part),
             "hashtags": hashtags if "#shorts" in hashtags.lower() else f"{hashtags} #Shorts".strip(),
         }
+        own = idea.get("social_posts") if isinstance(idea.get("social_posts"), dict) else {}
+        for platform, post in own.items():  # Antigravity's own post per platform / account wins
+            if isinstance(post, dict) and str(post.get("caption") or "").strip():
+                posts[platform] = {**posts.get(platform, {}), **{k: v for k, v in post.items() if v}}
         idea["social_posts"] = _normalize_social_posts(
             posts, fallback_title=idea["title"], scenes=idea["scenes"],
             fallback_caption=caption, fallback_hashtags=hashtags,
@@ -305,6 +309,11 @@ def build_antigravity_script_prompt(
         else f"2. Viết ĐÚNG {count} kịch bản 3 cảnh KHÁC NHAU (khác góc tiếp cận / câu chốt) cho tình huống sau (trả về JSON list gồm {count} object):\n"
     )
     meme_block = _meme_library_prompt_block()
+    from core import fb_captions
+
+    personal = f" ({fb_captions.account_name('personal')})" if os.getenv("FB_PERSONAL_NAME", "").strip() else ""
+    page = fb_captions.account_name("page")
+    brand = f", có #{fb_captions.brand_tag()}" if fb_captions.brand_tag() else ""
 
     return (
         f"Bạn là biên kịch hài cho dự án tại `{ROOT_DIR}`.\n"
@@ -324,6 +333,12 @@ def build_antigravity_script_prompt(
         '     "viral_quote": "<câu chốt đắt nhất>",\n'
         '     "caption": "<caption Facebook hài hước + emoji>",\n'
         '     "hashtags": "#haihuoc #reelsfb #khibietnoi #chuyendoithuong",\n'
+        '     "social_posts": {\n'
+        '       "youtube": {"title": "<tiêu đề Shorts <= 90 ký tự>", "caption": "<mô tả + câu mồi comment>", "hashtags": "#Shorts #..."},\n'
+        '       "tiktok": {"title": "<tiêu đề>", "caption": "<caption ngắn kiểu TikTok + emoji>", "hashtags": "#xuhuong #..."},\n'
+        f'       "facebook": {{"title": "<tiêu đề>", "caption": "<caption cho FB cá nhân{personal}: giọng kể chuyện thân mật>", "hashtags": "#reelsfb #..."}},\n'
+        f'       "facebook_page": {{"title": "<tiêu đề>", "caption": "<caption cho Fanpage {page}: KHÁC HẲN bản cá nhân (khác câu mở, khác góc kể), mở bằng câu chốt hài nhất, cuối có câu mồi comment + mời theo dõi Page>", "hashtags": "<5–7 hashtag, ít nhất 4 cái KHÔNG có ở bản cá nhân{brand}>"}}\n'
+        '     },\n'
         '     "engagement_prompt": "<câu mồi comment>",\n'
         '     "viral_score": 8.5,\n'
         '     "youtube_title": "<tiêu đề YouTube Shorts <= 90 ký tự #Shorts>",\n'

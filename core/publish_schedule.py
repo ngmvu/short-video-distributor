@@ -404,6 +404,8 @@ def slot_plan(
             entry["batch"] = batch
             entry["ids"] += [i for i in batch.get("draft_ids", []) if i not in entry["ids"]]
     for item in queue:
+        if (item.get("schedule") or {}).get("now"):  # 🚀 Đăng ngay, not a slot
+            continue
         when = _local((item.get("schedule") or {}).get("publish_at"))
         if when and start <= when < end:
             entry = row(when.replace(second=0, microsecond=0))
@@ -525,6 +527,33 @@ def schedule_for(publish_at: datetime, config: dict[str, Any] | None = None) -> 
         },
     }
 
+
+
+# 🚀 Đăng ngay: which targets a video goes to, packed in a small int for Telegram callback data.
+TARGET_BITS = {"youtube": 1, "facebook": 2, "facebook_page": 4, "tiktok": 8}
+
+
+def targets_mask(targets: Any) -> int:
+    return sum(bit for target, bit in TARGET_BITS.items() if target in targets)
+
+
+def mask_targets(mask: int) -> list[str]:
+    return [target for target in TARGETS if int(mask) & TARGET_BITS[target]]
+
+
+def now_schedule(targets: list[str], config: dict[str, Any] | None = None,
+                 now: datetime | None = None) -> dict[str, Any]:
+    """Schedule block for 🚀 Đăng ngay: post to the chosen targets as soon as the video is ready —
+    same pipeline as a slot (logo off, meme, outro, 📄 Page hook-first + own caption), no ⏰ offsets."""
+    config = dict(config or load_config())
+    platforms = [p for p in PLATFORMS if p in targets or (p == "facebook" and "facebook_page" in targets)]
+    accounts = [a for t, a in (("facebook", "personal"), ("facebook_page", "page")) if t in targets]
+    config.update({f"{p}_enabled": p in platforms for p in PLATFORMS})
+    config.update(facebook_accounts=accounts or ["personal"], post_offsets={})
+    block = schedule_for(now or datetime.now().astimezone(), config)
+    block["platforms"] = platforms  # schedule_for falls back to YouTube when nothing is on
+    block["now"] = True
+    return block
 
 def facebook_delivery(settings: dict[str, Any]) -> str:
     """'telegram' (send ready video + caption/hashtags to Telegram for manual posting) or 'api'."""
