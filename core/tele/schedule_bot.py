@@ -624,6 +624,7 @@ async def generate_for_slot(
     from core.config import get_setting
     from core.gemini.idea_generator import generate_skill_ideas
     from core.tele.approval_bot import _format_idea
+    from core.tele.notifier import send_raw_prompts
 
     key = _key(publish_at)
     if key in _running:
@@ -699,6 +700,7 @@ async def generate_for_slot(
                 parse_mode=ParseMode.MARKDOWN_V2,
                 reply_markup=draft_markup(draft_id, publish_at, ps.meme_choice(schedule)),
             )
+            await send_raw_prompts(bot, chat_id, idea)
             await asyncio.sleep(0.3)
         LOGGER.info("Đã gửi %d ý tưởng (%s) cho lịch đăng %s.", len(ideas), ideas[0].get("skill", "SKILL"), when)
         return len(ideas)

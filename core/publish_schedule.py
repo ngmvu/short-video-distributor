@@ -57,6 +57,10 @@ DEFAULTS: dict[str, Any] = {
     "tiktok_outro": False,
     # ⏰ minutes after the slot each target posts: {"youtube": 0, "facebook": 0, "facebook_page": 60, "tiktok": 30}
     "post_offsets": {},
+    # 🔍 Quét idea from social / 🚀 Đăng ngay: where a video goes (None = same as Lịch đăng) and whether
+    # "🎬 Tạo video ngay" posts it there by itself once rendered (False = only send it to Telegram)
+    "scan_targets": None,
+    "scan_autopost": False,
     "meme": "off",  # 🎭 "off" | "auto" (Gemini picks) | "random" | a meme id (core.meme_library)
     "auto_approve_minutes": 60,
     "generated": {},
@@ -531,6 +535,16 @@ def schedule_for(publish_at: datetime, config: dict[str, Any] | None = None) -> 
 
 # 🚀 Đăng ngay: which targets a video goes to, packed in a small int for Telegram callback data.
 TARGET_BITS = {"youtube": 1, "facebook": 2, "facebook_page": 4, "tiktok": 8}
+
+
+def scan_targets(config: dict[str, Any]) -> list[str]:
+    """Targets of 🔍 Quét / 🚀 Đăng ngay: its own choice, else the ones on in 🗓 Lịch đăng (YouTube if none)."""
+    raw = config.get("scan_targets")
+    if isinstance(raw, list):
+        picked = [t for t in TARGETS if t in raw]
+        if picked:
+            return picked
+    return schedule_targets(config) or ["youtube"]
 
 
 def targets_mask(targets: Any) -> int:

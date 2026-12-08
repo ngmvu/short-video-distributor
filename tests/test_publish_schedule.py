@@ -574,7 +574,10 @@ class ScheduleBotTests(StorageIsolation):
         bot = self._bot()
         self._generate(bot, _at(16, 0))
 
-        self.assertEqual(bot.send_message.await_count, 2)
+        texts = [c.kwargs["text"] for c in bot.send_message.await_args_list]
+        self.assertEqual(len(texts), 4)  # 2 scripts, each followed by its raw Flow prompts
+        self.assertTrue(texts[1].startswith("📋 <b>Prompt thô cho Flow</b>"))
+        self.assertIn("<pre>", texts[1])
         drafts = json.loads(self.drafts.read_text(encoding="utf-8"))
         self.assertEqual([d["source"] for d in drafts], ["schedule", "schedule"])
         self.assertTrue(drafts[0]["schedule"]["publish_at"].startswith(f"{_DAY.isoformat()}T19:00"))
@@ -637,10 +640,58 @@ class ScheduleBotTests(StorageIsolation):
             _run(scenario())
         scan.assert_called_once_with(1)
         self.assertEqual(generate.call_args.args[0], fresh["text"])  # the fresh video, not the typed idea
-        sent = bot.send_message.await_args_list[-1].kwargs
+        sent = bot.send_message.await_args_list[-2].kwargs  # the script; the last one is its raw prompts
         self.assertIn("Vừa quét", sent["text"])
+        self.assertIn("Prompt thô cho Flow", bot.send_message.await_args_list[-1].kwargs["text"])
         self.assertTrue(sent["reply_markup"].inline_keyboard[0][0].text.startswith("🗓 Duyệt → đăng"))
         self.assertEqual([e["text"] for e in idea_bank.unused()], ["Ý chú tự gõ"])
+
+    def test_scan_menu_picks_where_videos_go_and_can_auto_post(self) -> None:
+        from core.tele import idea_bank_bot
+
+        ps.update_config(youtube_enabled=True, facebook_enabled=True, facebook_accounts=["personal"])
+        self.assertEqual(ps.scan_targets(ps.load_config()), ["youtube", "facebook"])  # = Lịch đăng
+        self.assertIsNone(idea_bank_bot.scan_post_schedule())  # default: only send the video to Tele
+
+        def press(data: str) -> MagicMock:
+            query = MagicMock()
+            query.data = data
+            query.answer = AsyncMock()
+            query.edit_message_text = AsyncMock()
+            _run(idea_bank_bot.handle_callback(query))
+            return query
+
+        press("kho:st:facebook_page")
+        press("kho:st:youtube")
+        self.assertEqual(ps.scan_targets(ps.load_config()), ["facebook", "facebook_page"])
+        press("kho:st:facebook")
+        self.assertTrue(press("kho:st:facebook_page").answer.call_args.kwargs.get("show_alert"))  # keep one
+        query = press("kho:sauto")
+        text = query.edit_message_text.call_args.args[0]
+        self.assertIn("📤 Nơi đăng: <b>📄 Page · Facebook</b>", text)
+        self.assertIn("<b>tự đăng</b>", text)
+        block = idea_bank_bot.scan_post_schedule()
+        self.assertTrue(block["now"])
+        self.assertEqual(ps.schedule_targets(block), ["facebook_page"])
+        self.assertEqual(approval_bot._default_publish_mask(), ps.TARGET_BITS["facebook_page"])
+
+        idea = _idea("Khỉ bán vàng", 8)
+        _run(approval_bot.send_draft_ideas([idea], bot=self._bot(), auto_produce=True, schedule=block))
+        queue = json.loads(self.queue.read_text(encoding="utf-8"))
+        self.assertEqual(queue[0]["schedule"]["platforms"], ["facebook"])
+        self.assertEqual(queue[0]["schedule"]["facebook_accounts"], ["page"])
+
+    def test_raw_prompts_are_split_to_fit_telegram(self) -> None:
+        from core.tele import notifier
+
+        idea = _idea("Khỉ <bán> vàng", 8)
+        for scene in idea["scenes"]:
+            scene["prompt"] = "x" * 2500
+        messages = notifier.raw_prompt_messages(idea)
+        self.assertGreater(len(messages), 1)
+        self.assertTrue(all(len(m) <= notifier.RAW_PROMPT_LIMIT for m in messages))
+        self.assertIn("Khỉ &lt;bán&gt; vàng", messages[0])
+        self.assertEqual(sum(m.count("<pre>") for m in messages), 3)
 
     def test_empty_bank_falls_back_to_weekday_theme(self) -> None:
         topic = idea_bank.choose_topic(datetime(2026, 11, 25, 19, 0))  # a Wednesday

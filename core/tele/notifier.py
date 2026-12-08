@@ -84,6 +84,51 @@ _ACCOUNT_FAILURE_LABELS = {
 }
 
 
+RAW_PROMPT_LIMIT = 3900  # Telegram allows 4096 characters per message
+
+
+def raw_prompt_messages(idea: dict[str, Any]) -> list[str]:
+    """HTML messages with the raw Flow prompt of every scene, each in a tap-to-copy <pre> block."""
+    from core.flow_runner import manual_flow_prompts
+
+    title = str(idea.get("title") or "Video").strip()
+    parts = []
+    for item in manual_flow_prompts(idea):
+        tags = " ".join(str(t) for t in item.get("tags") or [])
+        head = f"🎬 <b>{html.escape(str(item['label']))}</b>"
+        if tags:
+            head += f" · gắn nhân vật ở Ingredients: {html.escape(tags)}"
+        budget = RAW_PROMPT_LIMIT - len(head) - 200
+        parts.append(f"{head}\n<pre>{html.escape(str(item['prompt'])[:budget])}</pre>")
+    if not parts:
+        return []
+    header = f"📋 <b>Prompt thô cho Flow</b> — {html.escape(title[:120])}\n<i>Chạm vào khung để copy, dán vào Google Flow nếu muốn tạo bằng tay.</i>"
+    messages, current = [], header
+    for part in parts:
+        if len(current) + len(part) + 2 > RAW_PROMPT_LIMIT:
+            messages.append(current)
+            current = part
+        else:
+            current = f"{current}\n\n{part}"
+    messages.append(current)
+    return messages
+
+
+async def send_raw_prompts(bot: Bot, chat_id: str | int, idea: dict[str, Any]) -> None:
+    """Send the raw Flow prompts of a script. Never raises: the script card already went out."""
+    try:
+        messages = raw_prompt_messages(idea)
+    except Exception:  # noqa: BLE001
+        LOGGER.warning("Không dựng được prompt thô cho Flow.", exc_info=True)
+        return
+    for text in messages:
+        try:
+            await bot.send_message(chat_id=chat_id, text=text, parse_mode="HTML")
+        except Exception:  # noqa: BLE001
+            LOGGER.warning("Không gửi được prompt thô lên Telegram.", exc_info=True)
+            return
+
+
 def account_display(run: dict[str, Any]) -> str:
     """The Google email of the Flow account (the profile letter only when the email is unknown)."""
     email = str(run.get("email") or "").strip()

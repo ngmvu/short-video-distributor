@@ -1230,6 +1230,25 @@ def _generation_mode_for_idea(idea: dict[str, Any], configured_mode: str) -> str
     return configured_mode
 
 
+def manual_flow_prompts(idea: dict[str, Any]) -> list[dict[str, Any]]:
+    """The prompts the bot itself would type into Google Flow, to paste by hand:
+    [{"label", "prompt", "tags"}] — one per scene (a single one for combined / Agent ideas)."""
+    scenes = [s for s in idea.get("scenes", []) if isinstance(s, dict)]
+    if str(idea.get("agent_prompt") or "").strip():
+        return [{"label": "Tab Agent", "prompt": simple_agent_prompt(idea), "tags": _idea_character_tags(idea)}]
+    try:
+        mode = _generation_mode_for_idea(idea, flow_ui.flow_settings().mode)
+    except Exception:  # noqa: BLE001 — settings unreadable: per-scene prompts
+        mode = "scene"
+    if mode == "combined" or not scenes:
+        return [{"label": "Cả video", "prompt": _combined_video_prompt(idea), "tags": _idea_character_tags(idea)}]
+    return [
+        {"label": f"Cảnh {n}/{len(scenes)}", "prompt": _scene_video_prompt(idea, scene),
+         "tags": _scene_character_tags(scene)}
+        for n, scene in enumerate(scenes, start=1)
+    ]
+
+
 def simple_agent_prompt(idea: dict[str, Any], scene_numbers: list[int] | None = None) -> str:
     """One short Agent-tab prompt (/agent): "Tạo N đoạn để ghép thành một video" + the user's text.
 

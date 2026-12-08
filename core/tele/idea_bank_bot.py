@@ -257,6 +257,55 @@ _PLATFORM_DISPLAY = {
 }
 
 
+_SCAN_TARGET_ICONS = {"youtube": "▶️", "facebook": "👤", "facebook_page": "📄", "tiktok": "🎵"}
+
+
+def _scan_post_line() -> str:
+    """Where videos made from Quét go — same choices as 🗓 Lịch đăng."""
+    from core import publish_schedule as ps
+
+    config = ps.load_config()
+    targets = ", ".join(ps.target_label(t) for t in ps.scan_targets(config))
+    mode = (
+        "🎬 Tạo video ngay → <b>tự đăng</b> lên đó khi video xong"
+        if config.get("scan_autopost")
+        else "🎬 Tạo video ngay → <b>chỉ gửi video về Tele</b> (bấm 🚀 Đăng MXH để đăng)"
+    )
+    return f"📤 Nơi đăng: <b>{html.escape(targets)}</b>\n   {mode}"
+
+
+def _scan_target_rows() -> list[list[InlineKeyboardButton]]:
+    from core import fb_captions
+    from core import publish_schedule as ps
+
+    p = CALLBACK_PREFIX
+    config = ps.load_config()
+    on = set(ps.scan_targets(config))
+    names = {"youtube": "YT", "facebook": fb_captions.account_name("personal"),
+             "facebook_page": fb_captions.account_name("page"), "tiktok": "TT"}
+
+    def toggle(target: str) -> InlineKeyboardButton:
+        mark = "✅" if target in on else "⬜"
+        return InlineKeyboardButton(
+            f"{_SCAN_TARGET_ICONS[target]} {names[target][:14]}: {mark}", callback_data=f"{p}st:{target}"
+        )
+
+    auto = "🤖 Tạo xong: Tự đăng" if config.get("scan_autopost") else "📨 Tạo xong: Chỉ gửi Tele"
+    return [
+        [toggle("youtube"), toggle("tiktok")],
+        [toggle("facebook"), toggle("facebook_page")],
+        [InlineKeyboardButton(auto, callback_data=f"{p}sauto")],
+    ]
+
+
+def scan_post_schedule() -> dict[str, Any] | None:
+    """The 🚀 Đăng ngay block for "🎬 Tạo video ngay" when Quét auto-posts (None: only send to Tele)."""
+    from core import publish_schedule as ps
+
+    config = ps.load_config()
+    return ps.now_schedule(ps.scan_targets(config), config) if config.get("scan_autopost") else None
+
+
 def scan_menu_text(note: str = "") -> str:
     from core import antigravity_bridge as ag
     from core import social_harvester
@@ -275,6 +324,7 @@ def scan_menu_text(note: str = "") -> str:
         f"• 🎵 <b>TikTok</b> (ưu tiên #3): {tt_n} nguồn đang bật",
         "",
         f"✍️ Bộ tạo kịch bản đang chọn: <b>{html.escape(writer_label)}</b>",
+        _scan_post_line(),
         "",
         f"<b>{BEST_BUTTON}</b>: quét mọi nguồn, chấm điểm viral (view · like · comment · độ mới) "
         f"rồi đưa ra top {BEST_TOP} — bấm <b>🎬 Tạo video ngay</b> là viết kịch bản và vào hàng đợi Flow luôn.",
@@ -298,6 +348,7 @@ def scan_menu_markup() -> InlineKeyboardMarkup:
                 InlineKeyboardButton("🎵 TikTok", callback_data=f"{p}scan:tiktok"),
             ],
             [InlineKeyboardButton("🌐 Quét tất cả (FB → YT → TikTok)", callback_data=f"{p}scan:all")],
+            *_scan_target_rows(),
             [
                 InlineKeyboardButton(f"✍️ {writer_short}", callback_data=f"{p}writer_scan"),
                 InlineKeyboardButton("📡 Quản lý nguồn", callback_data=f"{p}src"),
@@ -631,7 +682,8 @@ async def _run_social_harvest_job(message: Any, limit: int = 3, platform: str = 
 
 
 async def _watch_antigravity_output(
-    bot: Any, out_file: Any, idea_text: str, timeout_seconds: int = 240, auto_produce: bool = False
+    bot: Any, out_file: Any, idea_text: str, timeout_seconds: int = 240, auto_produce: bool = False,
+    schedule: dict[str, Any] | None = None,
 ) -> None:
     """Poll for Antigravity's JSON output file (zero terminal commands on IDE) and send draft to Telegram."""
     from pathlib import Path
@@ -651,7 +703,7 @@ async def _watch_antigravity_output(
             continue
         if ideas:
             LOGGER.info("Đã nhận %d kịch bản từ Antigravity (%s); đang gửi lên Telegram.", len(ideas), target.name)
-            await send_draft_ideas(ideas, bot=bot, auto_produce=auto_produce)
+            await send_draft_ideas(ideas, bot=bot, auto_produce=auto_produce, schedule=schedule)
             return
     LOGGER.warning("Hết thời gian chờ Antigravity ghi file %s cho ý tưởng '%s'.", target.name, idea_text[:60])
     if bot is not None:
@@ -683,11 +735,16 @@ async def _generate_script_from_bank_entry(query: Any, entry_id: str, make_now: 
 
     meta = entry.get("meta") if isinstance(entry.get("meta"), dict) else {}
     retry_markup = _best_entry_markup(entry_id) if make_now else _harvest_entry_markup(entry_id)
-    next_step = (
-        "kịch bản 3 cảnh sẽ tự vào hàng đợi tạo video, xong video bot gửi về Telegram."
-        if make_now
-        else "bot sẽ gửi kịch bản 3 cảnh về Telegram để bạn duyệt."
-    )
+    post_schedule = scan_post_schedule() if make_now else None
+    if post_schedule:
+        from core import publish_schedule as ps
+
+        where = ", ".join(ps.target_label(t) for t in ps.schedule_targets(post_schedule))
+        next_step = f"kịch bản 3 cảnh sẽ tự vào hàng đợi tạo video, xong video tự đăng lên {where}."
+    elif make_now:
+        next_step = "kịch bản 3 cảnh sẽ tự vào hàng đợi tạo video, xong video bot gửi về Telegram."
+    else:
+        next_step = "bot sẽ gửi kịch bản 3 cảnh về Telegram để bạn duyệt."
     if ag.script_writer_mode() == ag.WRITER_ANTIGRAVITY:
         await query.answer("🤖 Đang gửi sang Antigravity viết kịch bản…")
         try:
@@ -720,6 +777,7 @@ async def _generate_script_from_bank_entry(query: Any, entry_id: str, make_now: 
             watcher = asyncio.create_task(
                 _watch_antigravity_output(
                     query.get_bot(), Path(out_file_raw), entry["text"], auto_produce=make_now,
+                    schedule=post_schedule,
                 )
             )
             _background_tasks.add(watcher)
@@ -781,7 +839,7 @@ async def _generate_script_from_bank_entry(query: Any, entry_id: str, make_now: 
         )
     except BadRequest:
         pass
-    await send_draft_ideas(ideas, bot=query.get_bot(), auto_produce=make_now)
+    await send_draft_ideas(ideas, bot=query.get_bot(), auto_produce=make_now, schedule=post_schedule)
 
 
 # ---------------------------------------------------------------- entry points
@@ -854,6 +912,32 @@ async def handle_callback(query: Any) -> None:
         plat = arg if arg in {"facebook", "tiktok", "youtube", "all"} else "all"
         await query.answer(f"🔍 Đang quét {_PLATFORM_DISPLAY.get(plat, plat)}…")
         await start_social_harvest(query.message, 3, platform=plat)
+        return
+    if action in {"st", "sauto"}:
+        from core import publish_schedule as ps
+
+        config = ps.load_config()
+        if action == "sauto":
+            ps.update_config(scan_autopost=not config.get("scan_autopost"))
+            await query.answer("Đã đổi")
+        else:
+            targets = ps.scan_targets(config)
+            if arg not in ps.TARGETS:
+                await query.answer()
+                return
+            if arg in targets and len(targets) == 1:
+                await query.answer("Phải giữ ít nhất 1 nơi đăng.", show_alert=True)
+                return
+            new = [t for t in ps.TARGETS if (t in targets) != (t == arg)]
+            ps.update_config(scan_targets=new)
+            await query.answer("Đã lưu nơi đăng")
+        try:
+            await query.edit_message_text(
+                scan_menu_text(), parse_mode=ParseMode.HTML, reply_markup=scan_menu_markup()
+            )
+        except BadRequest as exc:
+            if "not modified" not in str(exc).lower():
+                raise
         return
     if action == "writer_scan":
         from core import antigravity_bridge as ag

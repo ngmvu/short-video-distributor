@@ -361,10 +361,12 @@ def _find_draft_and_index(draft_id: str) -> tuple[dict[str, Any] | None, int]:
 
 
 async def send_draft_ideas(
-    ideas: list[dict[str, Any]], bot: Bot | None = None, auto_produce: bool = False
+    ideas: list[dict[str, Any]], bot: Bot | None = None, auto_produce: bool = False,
+    schedule: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Save the scripts as drafts and send their cards. With auto_produce the drafts skip the
-    approve step: they go straight into the video queue (video sent to Telegram, not posted)."""
+    """Save the scripts as drafts and send their cards (+ the raw Flow prompts). With auto_produce
+    the drafts skip the approve step: they go straight into the video queue — sent to Telegram, and
+    with `schedule` (a 🚀 Đăng ngay block) also posted to its targets once rendered."""
     chat_id = get_setting("TELEGRAM_CHAT_ID")
     new_drafts = [
         {"id": uuid.uuid4().hex[:16], "idea": idea, "state": "pending"}
@@ -388,7 +390,8 @@ async def send_draft_ideas(
     save_drafts(combined)
     if auto_produce:
         for draft in new_drafts:
-            if enqueue_draft_with_options(draft["id"], publish=False, notify_progress=True) > 0:
+            extra = {"schedule": schedule} if isinstance(schedule, dict) else {}
+            if enqueue_draft_with_options(draft["id"], publish=False, notify_progress=True, **extra) > 0:
                 draft["state"] = "approved"
 
     if bot is None:
@@ -432,10 +435,10 @@ async def send_existing_drafts(bot: Bot | None = None) -> int:
 
 
 def _default_publish_mask() -> int:
-    """🚀 Đăng ngay starts from the targets switched on in 🗓 Lịch đăng (YouTube if none)."""
+    """🚀 Đăng ngay starts from the 🔍 Quét targets (by default the ones on in 🗓 Lịch đăng)."""
     from core import publish_schedule as ps
 
-    return ps.targets_mask(ps.schedule_targets(ps.load_config())) or ps.TARGET_BITS["youtube"]
+    return ps.targets_mask(ps.scan_targets(ps.load_config())) or ps.TARGET_BITS["youtube"]
 
 
 def _publish_picker_markup(draft_id: str, mask: int) -> InlineKeyboardMarkup:
@@ -505,6 +508,8 @@ def _draft_action_markup(
 async def _send_drafts(
     bot: Bot, chat_id: str, drafts: list[dict[str, Any]]
 ) -> None:
+    from core.tele.notifier import send_raw_prompts
+
     for index, draft in enumerate(drafts, start=1):
         is_approved = draft.get("state") == "approved"
         if is_approved:
@@ -531,6 +536,7 @@ async def _send_drafts(
                     parse_mode=ParseMode.MARKDOWN_V2,
                     reply_markup=keyboard,
                 )
+                await send_raw_prompts(bot, chat_id, draft["idea"])
                 break
             except (TimedOut, NetworkError) as exc:
                 if attempt == 3:
