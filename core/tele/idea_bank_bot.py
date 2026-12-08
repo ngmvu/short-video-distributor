@@ -101,6 +101,7 @@ def menu_markup() -> InlineKeyboardMarkup:
         rows.append(delete_buttons[start:start + 6])
     rows += [
         [InlineKeyboardButton(BEST_BUTTON, callback_data=f"{p}best:all")],
+        [InlineKeyboardButton(SELF_IDEAS_BUTTON, callback_data=f"{p}selfidea")],
         [
             InlineKeyboardButton("➕ Thêm ý / dán link", callback_data=f"{p}add"),
             InlineKeyboardButton("🔍 Menu quét FB/TT/YT", callback_data=f"{p}scanmenu"),
@@ -383,6 +384,66 @@ async def start_social_harvest(message: Any, limit: int = 3, platform: str = "fa
     task = asyncio.create_task(_run_social_harvest_job(message, limit, platform))
     _background_tasks.add(task)
     task.add_done_callback(_background_tasks.discard)
+
+
+SELF_IDEAS_COUNT = 2
+SELF_IDEAS_BUTTON = "🎭 Antigravity tự nghĩ ý tưởng"
+
+
+async def start_self_ideas(message: Any) -> None:
+    """🎭 No scan: Antigravity invents fresh comedy ideas (riding VN social trends) and sends the scripts
+    as cards — 🎬 Duyệt → Gửi Tele makes the video right away, 🚀 Duyệt → Đăng MXH also posts it."""
+    status = await message.reply_text(
+        f"🎭 🤖 Antigravity đang tự nghĩ {SELF_IDEAS_COUNT} ý tưởng hài bắt trend MXH và viết kịch bản… "
+        "(khoảng 1–4 phút)"
+    )
+    task = asyncio.create_task(_run_self_ideas(message.get_bot(), status))
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+
+
+async def _run_self_ideas(bot: Any, status: Any) -> None:
+    import time
+
+    from core import antigravity_bridge as ag
+    from core.gemini.idea_generator import generate_skill_ideas
+    from core.tele.approval_bot import send_draft_ideas
+
+    topic = bank.self_topic(count=SELF_IDEAS_COUNT)["topic"]
+    ideas: list[dict[str, Any]] = []
+    writer, note = "🤖 Antigravity", ""
+    try:
+        if ag.is_bridge_configured():
+            try:
+                ideas = await asyncio.to_thread(
+                    ag.generate_ideas_with_antigravity, topic, SELF_IDEAS_COUNT, f"self_{int(time.time())}"
+                )
+            except Exception as exc:  # noqa: BLE001
+                LOGGER.warning("Antigravity chưa tự nghĩ được ý tưởng (%s) — dùng Gemini.", exc)
+                note = f"\n⚠️ Antigravity lỗi ({html.escape(str(exc)[:150])}) → đã dùng ✨ Gemini."
+        else:
+            note = "\n⚠️ Antigravity chưa kết nối → đã dùng ✨ Gemini."
+        if not ideas:
+            writer = "✨ Gemini"
+            ideas = await asyncio.to_thread(generate_skill_ideas, topic, SELF_IDEAS_COUNT)
+        await send_draft_ideas(ideas, bot=bot)
+    except Exception as exc:  # noqa: BLE001
+        LOGGER.exception("Tự nghĩ ý tưởng thất bại.")
+        await _edit_status(status, f"❌ Chưa nghĩ được ý tưởng: {html.escape(str(exc)[:300])}")
+        return
+    await _edit_status(
+        status,
+        f"✅ {writer} đã nghĩ <b>{len(ideas)}</b> ý tưởng (kèm kịch bản + prompt thô) ở dưới.{note}\n"
+        "Thấy hay bấm <b>🎬 Duyệt → Gửi Tele</b> để tạo video ngay, hoặc <b>🚀 Duyệt → Đăng MXH</b> "
+        "để tạo xong đăng luôn.",
+    )
+
+
+async def _edit_status(status: Any, text: str) -> None:
+    try:
+        await status.edit_text(text, parse_mode=ParseMode.HTML)
+    except BadRequest:
+        pass
 
 
 async def start_best_content(message: Any, platform: str = "all", top_n: int = BEST_TOP) -> None:
@@ -897,6 +958,10 @@ async def handle_callback(query: Any) -> None:
         removed = bank.remove(arg)
         await query.answer("Đã xóa" if removed else "Ý này không còn trong kho")
         await _refresh(query)
+        return
+    if action == "selfidea":
+        await query.answer("🎭 Antigravity đang nghĩ…")
+        await start_self_ideas(query.message)
         return
     if action == "scanmenu":
         await query.answer()

@@ -194,11 +194,66 @@ def enqueue_draft_with_options(
             entry["schedule"] = schedule
         elif isinstance(draft.get("schedule"), dict):
             entry["schedule"] = draft["schedule"]
-        queue.append(entry)
+        position = _slot_queue_position(queue, entry)
+        queue.insert(position, entry)
         draft["state"] = "approved"
         write_json_atomic(DRAFTS_FILE, drafts)
         write_json_atomic(APPROVED_QUEUE_FILE, queue)
+        return position + 1
+
+
+def update_item_schedule(item_id: str, schedule: dict) -> bool:
+    """🔁 A queued video moved to another slot (or out of the schedule): rewrite its schedule block
+    in the queue and on its draft. Returns True when something changed."""
+    ensure_storage()
+    with FileLock(str(QUEUE_LOCK_FILE)):
+        changed = False
+        for path in (APPROVED_QUEUE_FILE, DRAFTS_FILE):
+            items = read_json(path, [])
+            touched = False
+            for item in items:
+                if isinstance(item, dict) and item.get("id") == item_id:
+                    item["schedule"] = schedule
+                    touched = True
+            if touched:
+                write_json_atomic(path, items)
+                changed = True
+        return changed
+
+
+SLOT_PRIORITY_HOURS = 3  # a 🗓 slot video posting within this long jumps ahead of other queued videos
+
+
+def _slot_post_time(item: dict) -> Any:
+    """Aware post time of a 🗓 Lịch đăng queue item (None for 🚀 Đăng ngay / plain videos)."""
+    from datetime import datetime
+
+    schedule = item.get("schedule") if isinstance(item.get("schedule"), dict) else {}
+    if not schedule or schedule.get("now") or schedule.get("manual"):
+        return None
+    try:
+        when = datetime.fromisoformat(str(schedule.get("publish_at")))
+    except (TypeError, ValueError):
+        return None
+    return when if when.tzinfo else when.astimezone()
+
+
+def _slot_queue_position(queue: list, entry: dict) -> int:
+    """Where a newly approved item goes: a slot video due within SLOT_PRIORITY_HOURS goes ahead of
+    every video that is not an earlier slot, so it is made in time; anything else goes last."""
+    from datetime import datetime, timedelta
+
+    from core.publish_schedule import _worker_running
+
+    post_at = _slot_post_time(entry)
+    if post_at is None or post_at - datetime.now().astimezone() > timedelta(hours=SLOT_PRIORITY_HOURS):
         return len(queue)
+    start = 1 if queue and _worker_running() else 0  # the first item may be rendering right now
+    for index, item in enumerate(queue[start:], start):
+        other = _slot_post_time(item) if isinstance(item, dict) else None
+        if other is None or other > post_at:
+            return index
+    return len(queue)
 
 
 def promote_approved_queue_item(item_id: str) -> int:

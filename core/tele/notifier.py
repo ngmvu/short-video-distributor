@@ -486,6 +486,41 @@ async def send_video_file(
     )
 
 
+async def send_manual_post_pack(
+    bot: Bot, chat_id: str, title: str, video: Path | None, idea: dict[str, Any], targets: list[str],
+    header: str = "",
+) -> None:
+    """📨 A video out of the schedule: the video once + a copy-ready caption block per target, to post
+    whenever you like. Never raises."""
+    from telegram.constants import ParseMode
+
+    from core.publish_schedule import manual_captions
+
+    if video is not None and Path(video).is_file():
+        try:
+            await _send_single_video_file(
+                Path(video), ((header or "📨 Video để bạn tự đăng") + f": {title}")[:900], bot, chat_id,
+                get_setting("TELEGRAM_BOT_TOKEN"),
+            )
+        except Exception:  # noqa: BLE001
+            LOGGER.warning("Không gửi được video tự đăng lên Telegram (%s).", video, exc_info=True)
+    elif header:
+        try:
+            await bot.send_message(chat_id=chat_id, text=f"{header}: {title}")
+        except Exception:  # noqa: BLE001
+            LOGGER.warning("Không gửi được thông báo tự đăng lên Telegram.", exc_info=True)
+    for label, text in manual_captions(idea, targets):
+        try:
+            await bot.send_message(
+                chat_id=chat_id,
+                text=f"📋 <b>{html.escape(label)}</b> (chạm để copy):\n\n<pre>{html.escape(text[:3500])}</pre>",
+                parse_mode=ParseMode.HTML,
+                disable_web_page_preview=True,
+            )
+        except Exception:  # noqa: BLE001
+            LOGGER.warning("Không gửi được caption %s lên Telegram.", label, exc_info=True)
+
+
 async def send_facebook_manual_pack(bot: Bot, chat_id: str, title: str, fb_status: dict[str, Any]) -> None:
     """👤 Personal Facebook (no API): send the ready video + copy-ready caption & hashtags to Telegram."""
     from telegram.constants import ParseMode

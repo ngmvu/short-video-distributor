@@ -4,8 +4,10 @@ Send a video to the bot (as video or file, ≤20 MB — the Bot API download lim
 video on this machine. The bot saves it into storage/downloads (so it also shows up on the Web UI)
 and offers buttons:
   🧽 Xóa logo ✦     — remove the Gemini sparkle (result gets the same buttons);
-  ✨ Caption & đăng — Gemini writes title/caption/hashtags per platform → preview, toggle
-                      TikTok / Facebook / YouTube → 🚀 Đăng ngay (same uploader as the Web UI).
+  🎙 Tách giọng → 🤖 Antigravity caption — Whisper takes the speech, Antigravity writes the caption of
+                      every target (core.upload_captions) → preview, toggle ▶️ YouTube / 👤 FB cá nhân /
+                      📄 FB Page / 🎵 TikTok → 🚀 Đăng ngay (same posting path as 🗓 Lịch đăng, video as is).
+                      Runs by itself for a video you send; ✨ Gemini xem video is the other writer.
 
 Videos sent outside any mode are imported too. Button state lives in storage/telegram_imports.json
 so buttons keep working after a bot restart.
@@ -30,6 +32,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ParseMode
 from telegram.error import BadRequest
 
+from core import publish_schedule as ps
 from core.config import DOWNLOADS_DIR, STORAGE_DIR
 from core.storage import read_json, save_publish_report, save_video_social_metadata, write_json_atomic
 from core.tele import watermark_bot
@@ -41,7 +44,6 @@ CALLBACK_PREFIX = "imp:"
 STATE_FILE = STORAGE_DIR / "telegram_imports.json"
 MAX_ENTRIES = 60
 VIDEO_EXTENSIONS = (".mp4", ".mov", ".webm", ".mkv", ".m4v")
-PLATFORMS = (("tiktok", "🎵 TikTok"), ("facebook", "📘 Facebook"), ("youtube", "▶️ YouTube"))
 _waiting: set[str] = set()
 _busy: set[str] = set()  # tokens with a caption/publish job running (double-tap guard)
 _background_tasks: set[asyncio.Task[None]] = set()
@@ -51,7 +53,7 @@ PROMPT = (
     "Gửi video vào đây (dạng video hoặc file, tối đa 50 MB),\n"
     "hoặc dán đường dẫn file trên máy (vd: <code>E:\\Videos\\clip.mp4</code>).\n"
     "Video được lưu vào <code>storage/downloads</code> (có luôn trên Web UI), "
-    "sau đó chọn: 🧽 xóa logo, ✨ tạo caption & đăng MXH."
+    "rồi bot tự 🎙 tách giọng → 🤖 Antigravity viết caption → bạn chọn nơi đăng, bấm 🚀 Đăng ngay."
 )
 
 
@@ -99,7 +101,6 @@ def register(video: Path) -> str:
         state[token] = {
             "video": video.name,
             "created": time.time(),
-            "platforms": [key for key, _ in PLATFORMS],
             "social_posts": None,
             "title": video.stem,
             "published": False,
@@ -166,6 +167,14 @@ def _attachment(message: Any) -> Any | None:
 
 # ---------------------------------------------------------------- views
 
+def _targets(entry: dict[str, Any]) -> list[str]:
+    """Where this video goes: its own picks, else the 🔍 Quét / 🚀 Đăng ngay default."""
+    raw = entry.get("targets")
+    if isinstance(raw, list):
+        return [t for t in ps.TARGETS if t in raw]
+    return ps.scan_targets(ps.load_config())
+
+
 def _logo_buttons(token: str) -> list[InlineKeyboardButton]:
     return [
         InlineKeyboardButton("🧽 Xóa logo ✦", callback_data=f"{CALLBACK_PREFIX}logo:{token}"),
@@ -173,13 +182,15 @@ def _logo_buttons(token: str) -> list[InlineKeyboardButton]:
     ]
 
 
+def _caption_buttons(token: str) -> list[InlineKeyboardButton]:
+    return [
+        InlineKeyboardButton("🎙 Tách giọng → 🤖 Antigravity caption", callback_data=f"{CALLBACK_PREFIX}agc:{token}"),
+        InlineKeyboardButton("✨ Gemini xem video", callback_data=f"{CALLBACK_PREFIX}cap:{token}"),
+    ]
+
+
 def actions_markup(token: str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        [
-            _logo_buttons(token),
-            [InlineKeyboardButton("✨ Caption & đăng", callback_data=f"{CALLBACK_PREFIX}cap:{token}")],
-        ]
-    )
+    return InlineKeyboardMarkup([_logo_buttons(token), _caption_buttons(token)])
 
 
 def flow_video_markup(video: str | Path, with_publish: bool = False) -> InlineKeyboardMarkup | None:
@@ -206,47 +217,247 @@ def _cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
+CAPTION_BY = {"antigravity": "🤖 Antigravity (từ lời thoại đã tách)", "gemini": "✨ Gemini (xem video)"}
+
+
 def preview_text(entry: dict[str, Any]) -> str:
     posts = entry.get("social_posts") or {}
+    chosen = _targets(entry)
     lines = [f"✨ <b>{html.escape(_cut(entry.get('title', ''), 150))}</b>",
-             f"🎞 <code>{html.escape(str(entry.get('video', '')))}</code>", ""]
-    for key, label in PLATFORMS:
-        post = posts.get(key) or {}
-        mark = "✅" if key in entry.get("platforms", []) else "⬜"
-        lines.append(f"{mark} <b>{label}</b>: {html.escape(_cut(post.get('title', ''), 150))}")
+             f"🎞 <code>{html.escape(str(entry.get('video', '')))}</code>"]
+    if entry.get("caption_by") in CAPTION_BY:
+        lines.append(f"✍️ Caption: {CAPTION_BY[entry['caption_by']]}")
+    transcript = (entry.get("transcript") or {}).get("text") if isinstance(entry.get("transcript"), dict) else ""
+    if transcript:
+        lines.append(f"🎙 Lời thoại: <i>{html.escape(_cut(transcript, 300))}</i>")
+    lines.append("")
+    for target in ps.TARGETS:
+        mark = "✅" if target in chosen else "⬜"
+        lines.append(f"{mark} <b>{html.escape(ps.target_label(target))}</b>")
+        post = posts.get(target) or {}
+        if target == "facebook_page" and not post.get("caption"):
+            lines.append("<i>(caption Page riêng tự viết lúc đăng, khác bản cá nhân)</i>")
+        if post.get("title") and target in {"youtube", "tiktok"}:
+            lines.append(html.escape(_cut(post["title"], 150)))
         if post.get("caption"):
             lines.append(html.escape(_cut(post["caption"], 500)))
         if post.get("hashtags"):
             lines.append(f"<i>{html.escape(_cut(post['hashtags'], 200))}</i>")
+        if target == "facebook_page" and entry.get("hook_at"):
+            lines.append(f"🪝 Page mở đầu bằng đoạn trước giây {float(entry['hook_at']):.1f}")
         lines.append("")
+    slot = assigned_slot(entry.get("_token", ""))
+    if slot:
+        lines.append(f"🗓 Đã xếp lịch: <b>{html.escape(ps.describe_time(slot.astimezone().isoformat()))}</b> — bot tự đăng.")
     if entry.get("published"):
         lines.append("ℹ️ Video này đã được đăng từ Telegram rồi.")
-    lines.append("Bấm nền tảng để bật/tắt, rồi 🚀 Đăng ngay. Sửa caption chi tiết trên Web UI.")
+    lines.append("Bấm nơi đăng để bật/tắt, rồi 🚀 Đăng ngay hoặc 🗓 Thêm vào lịch đăng "
+                 "(video giữ nguyên, không ghép meme/outro).")
     return "\n".join(lines)
 
 
 def preview_markup(token: str, entry: dict[str, Any]) -> InlineKeyboardMarkup:
-    chosen = entry.get("platforms", [])
+    chosen = _targets(entry)
+    icons = {"youtube": "▶️ YT", "facebook": "👤 FB", "facebook_page": "📄 Page", "tiktok": "🎵 TikTok"}
     toggles = [
         InlineKeyboardButton(
-            f"{'✅' if key in chosen else '⬜'} {label.split(' ', 1)[1]}",
-            callback_data=f"{CALLBACK_PREFIX}t_{key}:{token}",
+            f"{'✅' if target in chosen else '⬜'} {icons[target]}",
+            callback_data=f"{CALLBACK_PREFIX}t_{target}:{token}",
         )
-        for key, label in PLATFORMS
+        for target in ps.TARGETS
     ]
     return InlineKeyboardMarkup(
         [
-            toggles,
+            toggles[:2],
+            toggles[2:],
             [
-                InlineKeyboardButton("🔄 Viết lại caption", callback_data=f"{CALLBACK_PREFIX}cap:{token}"),
+                InlineKeyboardButton("🔄 Viết lại (🤖)", callback_data=f"{CALLBACK_PREFIX}agc:{token}"),
+                InlineKeyboardButton("✨ Gemini viết", callback_data=f"{CALLBACK_PREFIX}cap:{token}"),
                 InlineKeyboardButton("🧽 Xóa logo ✦", callback_data=f"{CALLBACK_PREFIX}logo:{token}"),
             ],
             [
                 InlineKeyboardButton("🚀 Đăng ngay", callback_data=f"{CALLBACK_PREFIX}pub:{token}"),
-                InlineKeyboardButton("✖️ Đóng", callback_data=f"{CALLBACK_PREFIX}close:{token}"),
+                InlineKeyboardButton("🗓 Thêm vào lịch đăng", callback_data=f"{CALLBACK_PREFIX}sch:{token}"),
             ],
+            [InlineKeyboardButton("✖️ Đóng", callback_data=f"{CALLBACK_PREFIX}close:{token}")],
         ]
     )
+
+
+# ---------------------------------------------------------------- 🗓 put the video in a slot
+
+def item_id(token: str) -> str:
+    return f"imp_{token}"
+
+
+def assigned_slot(token: str) -> datetime | None:
+    """The slot this video waits for (None: not in the schedule)."""
+    if not token:
+        return None
+    for key, upload in ps.load_config()["uploads"].items():
+        if upload.get("id") == item_id(token) and upload.get("state") == "waiting":
+            return datetime.strptime(key, "%Y-%m-%d %H:%M")
+    return None
+
+
+def ready_uploads(limit: int = 6) -> list[tuple[str, dict[str, Any]]]:
+    """📥 Videos you sent that have captions and were not posted yet, newest first."""
+    entries = [
+        (token, entry) for token, entry in _load().items()
+        if isinstance(entry, dict) and entry.get("social_posts") and not entry.get("published")
+        and _video_path(entry) is not None
+    ]
+    entries.sort(key=lambda te: te[1].get("created", 0), reverse=True)
+    return entries[:limit]
+
+
+def schedule_record(token: str, entry: dict[str, Any], publish_at: datetime) -> dict[str, Any]:
+    from core import upload_captions as uc
+
+    item = uc.publish_item(item_id(token), entry, _targets(entry), publish_at=publish_at.astimezone())
+    return {"id": item_id(token), "token": token, "video": entry["video"], "title": item["idea"]["title"],
+            "item": item}
+
+
+def _bump_note(result: dict[str, Any]) -> str:
+    occupant = result.get("bumped")
+    if not occupant:
+        return ""
+    title = html.escape(_cut(occupant.get("title") or "", 80))
+    if result.get("bumped_to"):
+        when = ps.describe_time(result["bumped_to"].astimezone().isoformat())
+        return f"\n⚠️ Video cũ “{title}” đã chuyển sang khung <b>{when}</b>."
+    if occupant["kind"] == "upload":
+        return f"\n⚠️ Hôm đó hết giờ trống → video cũ “{title}” đã gửi lên đây (video + caption) để bạn tự đăng."
+    return f"\n⚠️ Hôm đó hết giờ trống → video cũ “{title}” sẽ gửi lên đây để bạn tự đăng khi tạo xong."
+
+
+async def send_upload_pack(bot: Any, chat_id: str, upload: dict[str, Any]) -> None:
+    """📨 A 📥 video pushed out of the schedule: video + caption per target, to post by hand."""
+    from core.tele.notifier import send_manual_post_pack
+
+    item = upload.get("item") or {}
+    await send_manual_post_pack(
+        bot, chat_id, str(upload.get("title") or ""), DOWNLOADS_DIR / str(upload.get("video") or ""),
+        item.get("idea") or {}, ps.schedule_targets(item.get("schedule") or {}),
+        header="📨 Video bị đổi khỏi lịch (hôm đó hết giờ trống) — tự đăng khi bạn muốn",
+    )
+
+
+async def place_upload(bot: Any, chat_id: str, token: str, publish_at: datetime) -> str:
+    """Put this 📥 video in `publish_at` (a video already there moves on). Returns the HTML note.
+    Raises ps.SlotError / ValueError when it can't."""
+    entry = _get(token)
+    if entry is None or _video_path(entry) is None:
+        raise ValueError("Video này không còn trong storage/downloads.")
+    if not entry.get("social_posts"):
+        raise ValueError("Video chưa có caption — bấm 🎙 Tách giọng → 🤖 Antigravity caption trước.")
+    if not _targets(entry):
+        raise ValueError("Chọn ít nhất 1 nơi đăng trước.")
+    record = schedule_record(token, entry, publish_at)
+    result = await asyncio.to_thread(ps.assign_upload, record, publish_at)
+    for upload in result["manual"]:
+        await send_upload_pack(bot, chat_id, upload)
+    when = ps.describe_time(publish_at.astimezone().isoformat())
+    where = ", ".join(ps.target_label(t) for t in _targets(entry))
+    return (f"🗓 Đã xếp “{html.escape(_cut(record['title'], 80))}” vào khung <b>{when}</b> → {html.escape(where)}. "
+            f"Bot tự tải lên trước {ps.UPLOAD_LEAD_MINUTES} phút, đăng đúng giờ.") + _bump_note(result)
+
+
+def _slot_label(when: datetime, occupant: dict[str, Any] | None, own_id: str) -> str:
+    text = f"{when:%H:%M %d/%m}"
+    if not occupant:
+        return f"🟢 {text}"
+    if occupant.get("id") == own_id:
+        return f"📌 {text} (video này)"
+    return f"⚠️ {text} · có video" if occupant["movable"] else f"🔒 {text} · đã đăng"
+
+
+def slot_picker(token: str, now: datetime | None = None) -> tuple[str, InlineKeyboardMarkup] | None:
+    """🗓 Which slot this video goes to (None: no post times set up)."""
+    times = ps.slot_times(now=now)
+    if not times:
+        return None
+    occupants = ps.slot_occupants(now=now)
+    buttons = [
+        InlineKeyboardButton(_slot_label(when, occupants.get(when), item_id(token)),
+                             callback_data=f"{CALLBACK_PREFIX}at_{when:%Y%m%d%H%M}:{token}")
+        for when in times
+    ]
+    rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+    rows.append([InlineKeyboardButton("↩️ Quay lại caption", callback_data=f"{CALLBACK_PREFIX}pv:{token}")])
+    text = ("🗓 <b>Chọn giờ đăng</b> (hôm nay &amp; ngày mai):\n"
+            "🟢 trống · ⚠️ đã có video (vẫn đổi được, video cũ chuyển sang giờ trống kế tiếp) · 🔒 đã đăng")
+    return text, InlineKeyboardMarkup(rows)
+
+
+async def _slot_callback(query: Any, action: str, token: str, entry: dict[str, Any]) -> None:
+    if action == "pv":
+        await query.answer()
+        entry["_token"] = token
+        await _edit(query.message, preview_text({**entry, '_token': token}), preview_markup(token, entry))
+        return
+    if not entry.get("social_posts"):
+        await query.answer("Chưa có caption — bấm 🎙 Tách giọng → 🤖 Antigravity caption trước.", show_alert=True)
+        return
+    if action == "sch":
+        picker = await asyncio.to_thread(slot_picker, token)
+        if picker is None:
+            await query.answer("Chưa có giờ đăng — vào /lich → ➕ Thêm giờ trước.", show_alert=True)
+            return
+        await query.answer()
+        await _edit(query.message, *picker)
+        return
+    try:
+        when = datetime.strptime(action[3:], "%Y%m%d%H%M")
+    except ValueError:
+        await query.answer()
+        return
+    back = InlineKeyboardMarkup([[
+        InlineKeyboardButton("🗓 Đổi giờ khác", callback_data=f"{CALLBACK_PREFIX}sch:{token}"),
+        InlineKeyboardButton("↩️ Xem caption", callback_data=f"{CALLBACK_PREFIX}pv:{token}"),
+    ]])
+    if action.startswith("at_"):
+        occupants = await asyncio.to_thread(ps.slot_occupants)
+        occupant = occupants.get(when)
+        if occupant and occupant.get("id") == item_id(token):
+            await query.answer("Video này đã ở giờ đó rồi.")
+            return
+        if occupant and not occupant["movable"]:
+            await query.answer("Giờ đó đã đăng / đang đăng video khác — không đổi được, chọn giờ khác.", show_alert=True)
+            return
+        if occupant:
+            nxt = ps.next_free_slot(when, occupants)
+            where = (f"chuyển sang khung <b>{ps.describe_time(nxt.astimezone().isoformat())}</b>" if nxt
+                     else "gửi lên đây (video + caption từng nền tảng) để bạn tự đăng — hôm đó hết giờ trống")
+            await query.answer()
+            await _edit(
+                query.message,
+                f"⚠️ Khung <b>{ps.describe_time(when.astimezone().isoformat())}</b> ĐÃ CÓ video "
+                f"“{html.escape(_cut(occupant['title'], 80))}”.\nVẫn đổi thì video đó sẽ {where}.",
+                InlineKeyboardMarkup([[
+                    InlineKeyboardButton("✅ Vẫn đổi", callback_data=f"{CALLBACK_PREFIX}ok_{action[3:]}:{token}"),
+                    InlineKeyboardButton("↩️ Chọn giờ khác", callback_data=f"{CALLBACK_PREFIX}sch:{token}"),
+                ]]),
+            )
+            return
+    try:
+        note = await place_upload(query.get_bot(), str(query.message.chat_id), token, when)
+    except (ps.SlotError, ValueError) as exc:
+        await query.answer(str(exc)[:190], show_alert=True)
+        return
+    await query.answer("🗓 Đã xếp lịch")
+    await _edit(query.message, note, back)
+
+
+def _retry_markup(token: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("🔁 Thử lại 🤖 Antigravity", callback_data=f"{CALLBACK_PREFIX}agc:{token}"),
+            InlineKeyboardButton("✨ Gemini xem video", callback_data=f"{CALLBACK_PREFIX}cap:{token}"),
+        ],
+        _logo_buttons(token),
+    ])
 
 
 # ---------------------------------------------------------------- entry points
@@ -296,7 +507,8 @@ async def _import_path(message: Any, text: str) -> None:
 
 
 async def handle_video(message: Any) -> bool:
-    """Import a video sent to the bot. Returns True when it was a video."""
+    """Import a video sent to the bot, then 🎙 tách giọng → 🤖 Antigravity caption right away.
+    Returns True when it was a video."""
     attachment = _attachment(message)
     if attachment is None:
         return False
@@ -319,6 +531,8 @@ async def handle_video(message: Any) -> bool:
         return True
     token = register(video)
     await _edit(status, _imported_text(video), actions_markup(token))
+    _busy.add(token)
+    _spawn(_ag_captions(message, token))
     return True
 
 
@@ -362,7 +576,7 @@ async def handle_callback(query: Any) -> None:
     if entry is None or (action != "close" and _video_path(entry) is None):
         await query.answer("Video này không còn trong storage/downloads, hãy import lại.", show_alert=True)
         return
-    if action in {"cap", "pub"} and token in _busy:
+    if action in {"cap", "agc", "pub"} and token in _busy:
         await query.answer("⏳ Đang xử lý, chờ chút…")
         return
 
@@ -377,17 +591,29 @@ async def handle_callback(query: Any) -> None:
         sticker = action == "stk"
         await query.answer("🐒 Đang che logo bằng nhãn dán…" if sticker else "🧽 Đang xóa logo…")
         watermark_bot.start_job(
-            query.message, local_path=_video_path(entry), markup_for=_markup_for_cleaned,
+            query.message, local_path=_video_path(entry),
+            markup_for=lambda output: _markup_for_cleaned(output, token),
             mode="sticker" if sticker else "remove",
         )
         return
     if action.startswith("t_"):
-        key = action[2:]
-        chosen = list(entry.get("platforms", []))
-        chosen = [p for p in chosen if p != key] if key in chosen else chosen + [key]
-        entry = _update(token, platforms=[p for p, _ in PLATFORMS if p in chosen]) or entry
+        target = action[2:]
+        if target not in ps.TARGETS:
+            await query.answer()
+            return
+        chosen = _targets(entry)
+        chosen = [t for t in chosen if t != target] if target in chosen else chosen + [target]
+        entry = _update(token, targets=[t for t in ps.TARGETS if t in chosen]) or entry
         await query.answer()
-        await _edit(query.message, preview_text(entry), preview_markup(token, entry))
+        await _edit(query.message, preview_text({**entry, '_token': token}), preview_markup(token, entry))
+        return
+    if action in {"sch", "pv"} or action.startswith(("at_", "ok_")):
+        await _slot_callback(query, action, token, entry)
+        return
+    if action == "agc":
+        await query.answer("🎙 Đang tách giọng → 🤖 Antigravity viết caption…")
+        _busy.add(token)
+        _spawn(_ag_captions(query.message, token))
         return
     if action == "cap":
         await query.answer("✨ Gemini đang viết caption…")
@@ -396,10 +622,10 @@ async def handle_callback(query: Any) -> None:
         return
     if action == "pub":
         if not entry.get("social_posts"):
-            await query.answer("Bấm ✨ Caption & đăng trước để có caption.", show_alert=True)
+            await query.answer("Chưa có caption — bấm 🎙 Tách giọng → 🤖 Antigravity caption trước.", show_alert=True)
             return
-        if not entry.get("platforms"):
-            await query.answer("Chọn ít nhất 1 nền tảng.", show_alert=True)
+        if not _targets(entry):
+            await query.answer("Chọn ít nhất 1 nơi đăng.", show_alert=True)
             return
         await query.answer("🚀 Đang đăng…")
         _busy.add(token)
@@ -408,11 +634,69 @@ async def handle_callback(query: Any) -> None:
     await query.answer()
 
 
-def _markup_for_cleaned(output: Path) -> InlineKeyboardMarkup | None:
-    """After logo removal: the -nologo copy gets its own import buttons (if in downloads)."""
+CARRY_FIELDS = ("social_posts", "title", "targets", "transcript", "hook_at", "hook_reason", "caption_by")
+
+
+def _markup_for_cleaned(output: Path, source_token: str | None = None) -> InlineKeyboardMarkup | None:
+    """After logo removal: the -nologo copy gets its own buttons — and keeps the captions, picks and
+    transcript already made for the original, so 🚀 Đăng ngay works on it straight away."""
     if output.parent.resolve() != DOWNLOADS_DIR.resolve():
         return None
-    return actions_markup(register(output))
+    token = register(output)
+    source = _get(source_token) if source_token else None
+    if source and source.get("social_posts"):
+        entry = _update(token, **{k: source[k] for k in CARRY_FIELDS if k in source}) or {}
+        return preview_markup(token, entry)
+    return actions_markup(token)
+
+
+async def _ag_captions(message: Any, token: str) -> None:
+    """🎙 Tách giọng (Whisper) → 🤖 Antigravity viết caption 4 nơi đăng → preview + 🚀 Đăng ngay."""
+    from core import upload_captions as uc
+
+    status = None
+    try:
+        entry = _get(token) or {}
+        video = _video_path(entry)
+        if video is None:
+            return
+        status = await message.reply_text("🎙 Đang tách giọng + bóc lời thoại (Whisper)…")
+        transcript = entry.get("transcript") if isinstance(entry.get("transcript"), dict) else None
+        note = ""
+        if transcript is None:
+            try:
+                transcript = await asyncio.to_thread(uc.transcribe_video, video)
+            except uc.UploadCaptionError as exc:  # no sound / Whisper broke: Antigravity can still watch it
+                LOGGER.warning("Tách giọng %s thất bại: %s", video.name, exc)
+                transcript, note = {"text": "", "segments": [], "duration": 0}, f"⚠️ {exc}\n"
+            transcript["segments"] = list(transcript.get("segments") or [])[:400]
+            entry = _update(token, transcript=transcript) or entry
+        count = len(transcript.get("segments") or [])
+        await _edit(
+            status,
+            f"{html.escape(note)}🎙 Đã tách giọng: <b>{count}</b> câu thoại.\n"
+            "🤖 Antigravity đang viết caption cho YouTube · TikTok · 👤 FB cá nhân · 📄 Page…",
+        )
+        try:
+            result = await asyncio.to_thread(
+                uc.captions_with_antigravity, video, transcript, str(entry.get("title") or "")
+            )
+        except uc.UploadCaptionError as exc:
+            await _edit(status, f"❌ Antigravity chưa viết được caption: {html.escape(str(exc)[:400])}",
+                        _retry_markup(token))
+            return
+        entry = _update(
+            token, social_posts=result["social_posts"], title=result["title"], hook_at=result["hook_at"],
+            hook_reason=result["hook_reason"], caption_by="antigravity",
+        ) or entry
+        await asyncio.to_thread(save_video_social_metadata, entry["video"], entry["social_posts"], entry["title"])
+        await _edit(status, preview_text({**entry, '_token': token}), preview_markup(token, entry))
+    except Exception as exc:  # noqa: BLE001
+        LOGGER.exception("Caption Antigravity cho video import thất bại.")
+        if status is not None:
+            await _edit(status, f"❌ Lỗi: {html.escape(str(exc)[:400])}", _retry_markup(token))
+    finally:
+        _busy.discard(token)
 
 
 async def _generate_captions(message: Any, token: str) -> None:
@@ -421,7 +705,7 @@ async def _generate_captions(message: Any, token: str) -> None:
     try:
         entry = _get(token) or {}
         video = _video_path(entry)
-        status = await message.reply_text("⏳ Gemini đang xem video và viết caption cho 3 nền tảng…")
+        status = await message.reply_text("⏳ Gemini đang xem video và viết caption…")
         try:
             generated = await asyncio.to_thread(
                 generate_social_posts_for_video, video, video_title=video.stem if video else ""
@@ -432,56 +716,28 @@ async def _generate_captions(message: Any, token: str) -> None:
             return
         raw_title = generated.get("general_title")
         title = (raw_title.get("title") if isinstance(raw_title, dict) else raw_title) or entry.get("title", "")
-        posts = {key: generated[key] for key, _ in PLATFORMS if isinstance(generated.get(key), dict)}
-        entry = _update(token, social_posts=posts, title=str(title).strip()) or entry
+        posts = {key: generated[key] for key in ps.TARGETS if isinstance(generated.get(key), dict)}
+        entry = _update(token, social_posts=posts, title=str(title).strip(), caption_by="gemini") or entry
         await asyncio.to_thread(save_video_social_metadata, entry["video"], posts, entry["title"])
-        await _edit(status, preview_text(entry), preview_markup(token, entry))
+        await _edit(status, preview_text({**entry, '_token': token}), preview_markup(token, entry))
     finally:
         _busy.discard(token)
 
 
-def build_platform_configs(entry: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Same shape the Web UI's publish endpoint passes to publish_to_social."""
-    from core.social_uploader import build_youtube_shorts_title, parse_hashtags
-
-    posts = entry.get("social_posts") or {}
-    chosen = set(entry.get("platforms", []))
-    general = str(entry.get("title") or Path(str(entry.get("video", ""))).stem)[:120]
-    configs: dict[str, dict[str, Any]] = {}
-    for key, _ in PLATFORMS:
-        post = posts.get(key) or {}
-        title = str(post.get("title") or "").strip()
-        hashtags = str(post.get("hashtags") or "")
-        if key == "youtube":
-            title = build_youtube_shorts_title(title or general, hashtags, max_length=100)
-        elif key == "tiktok":
-            title = title or general
-        configs[key] = {
-            "enabled": key in chosen,
-            "title": title,
-            "caption": str(post.get("caption") or "").strip(),
-            "hashtags": parse_hashtags(hashtags),
-        }
-    return configs
-
-
-def result_text(entry: dict[str, Any], statuses: dict[str, dict[str, Any]]) -> str:
-    lines = [f"🚀 <b>Kết quả đăng</b> <code>{html.escape(str(entry.get('video', '')))}</code>"]
-    for key, label in PLATFORMS:
-        if key not in entry.get("platforms", []):
-            continue
-        status = statuses.get(key) or {}
-        if status.get("success"):
-            url = status.get("url") or status.get("permalink") or ""
-            lines.append(f"✅ {label}" + (f": {html.escape(str(url))}" if url else ""))
-        else:
-            reason = status.get("error") or status.get("message") or "không rõ lỗi"
-            lines.append(f"❌ {label}: {html.escape(_cut(str(reason), 300))}")
+def result_text(title: str, status: dict[str, Any]) -> str:
+    lines = [f"🚀 <b>Kết quả đăng</b> — {html.escape(_cut(title, 150))}"]
+    if not status.get("skipped"):
+        lines.append(ps.target_status_line("youtube", status))
+    for target in ("facebook", "facebook_page", "tiktok"):
+        if isinstance(status.get(target), dict):
+            lines.append(ps.target_status_line(target, status[target]))
     return "\n".join(lines)
 
 
 async def _publish(message: Any, token: str) -> None:
-    from core.social_uploader import publish_to_social
+    """Same posting path as 🗓 Lịch đăng / 🚀 Đăng ngay, with the video kept as is."""
+    from core import upload_captions as uc
+    from core.tele.notifier import send_facebook_manual_pack
 
     try:
         entry = _get(token) or {}
@@ -489,36 +745,39 @@ async def _publish(message: Any, token: str) -> None:
         if video is None:
             await message.reply_text("❌ Không còn file video để đăng.")
             return
-        configs = build_platform_configs(entry)
-        status = await message.reply_text(
-            "⏳ Đang đăng lên " + ", ".join(label for key, label in PLATFORMS if configs[key]["enabled"]) + "…"
+        targets = _targets(entry)
+        await asyncio.to_thread(ps.unassign_upload, item_id(token))  # posting now instead of at its slot
+        item = uc.publish_item(item_id(token), entry, targets)
+        title = item["idea"]["title"]
+        status_msg = await message.reply_text(
+            "⏳ Đang đăng lên " + ", ".join(ps.target_label(t) for t in targets) + "…"
         )
         try:
-            statuses = await asyncio.to_thread(
-                publish_to_social, str(video), title=entry.get("title", ""), description="", tags=[],
-                platform_configs=configs,
-            )
+            status = await asyncio.to_thread(ps.publish_scheduled, item, video)
         except Exception as exc:  # noqa: BLE001
             LOGGER.exception("Đăng video từ Telegram thất bại.")
-            await _edit(status, f"❌ Đăng thất bại: {html.escape(str(exc)[:400])}")
+            await _edit(status_msg, f"❌ Đăng thất bại: {html.escape(str(exc)[:400])}")
             return
         _update(token, published=True)
+        statuses: dict[str, Any] = {} if status.get("skipped") else {"youtube": status}
+        statuses.update({t: status[t] for t in ("facebook", "facebook_page", "tiktok") if isinstance(status.get(t), dict)})
         await asyncio.to_thread(
             save_publish_report,
             {
                 "id": f"pub_{int(time.time())}_{secrets.token_hex(3)}",
-                "title": entry.get("title", ""),
+                "item_id": item["id"],
+                "title": title,
                 "video_path": str(video),
                 "video_name": video.name,
                 "published_at": datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S"),
-                "source": "telegram",
-                "platform_configs": {
-                    key: {**cfg, "hashtags": [f"#{t}" for t in cfg["hashtags"]]}
-                    for key, cfg in configs.items()
-                },
+                "source": "telegram_upload",
+                "schedule": item["schedule"],
                 "statuses": statuses,
             },
         )
-        await _edit(status, result_text(entry, statuses))
+        await _edit(status_msg, result_text(title, status))
+        fb_status = status.get("facebook")
+        if isinstance(fb_status, dict) and fb_status.get("manual") and not fb_status.get("pending"):
+            await send_facebook_manual_pack(message.get_bot(), message.chat_id, title, fb_status)
     finally:
         _busy.discard(token)

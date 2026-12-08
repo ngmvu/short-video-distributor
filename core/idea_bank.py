@@ -253,12 +253,43 @@ def _bank_topic(entry: dict[str, Any], label: str = "") -> dict[str, Any]:
     }
 
 
-def choose_topic(publish_at: datetime, config_topic: str = "", force_scan: bool = False) -> dict[str, Any]:
+SELF_SOURCE_LABEL = "🎭 Antigravity tự nghĩ"
+
+
+def recent_titles(limit: int = 12) -> list[str]:
+    """Titles of the latest scripts, so a self-invented idea doesn't repeat one."""
+    from core.storage import DRAFTS_FILE
+
+    drafts = [d for d in read_json(DRAFTS_FILE, []) if isinstance(d, dict) and isinstance(d.get("idea"), dict)]
+    titles = [str(d["idea"].get("title") or "").strip() for d in reversed(drafts)]
+    return list(dict.fromkeys(t for t in titles if t))[:limit]
+
+
+def self_topic(publish_at: datetime | None = None, count: int = 1) -> dict[str, Any]:
+    """🎭 No scan: the writer (🤖 Antigravity) invents its own comedy situation, riding what Vietnamese
+    TikTok / Facebook / YouTube are buzzing about right now."""
+    when = publish_at or datetime.now()
+    avoid = "; ".join(recent_titles())
+    many = f"{count} tình huống KHÁC NHAU" if count > 1 else "1 tình huống"
+    text = (
+        f"TỰ NGHĨ Ý TƯỞNG (không có video nguồn): hãy tự nghĩ {many} hài đời thường MỚI giữa khỉ và chú, "
+        "bắt trend mạng xã hội Việt Nam đang hot tuần này (câu nói / meme / sự kiện / chuyện mọi người "
+        f"đang bàn tán trên TikTok, Facebook, YouTube). Gợi ý chủ đề hôm nay: {weekday_topic(when)}."
+        + (f" KHÔNG lặp lại các ý đã làm: {avoid}." if avoid else "")
+    )
+    return {"topic": text, "source": "self", "label": SELF_SOURCE_LABEL, "entry_id": None}
+
+
+def choose_topic(
+    publish_at: datetime, config_topic: str = "", force_scan: bool = False, source: str = "scan"
+) -> dict[str, Any]:
     """The topic for one /lich slot: {"topic", "source", "label", "entry_id"}. In order:
 
     🏷 fixed topic → ✍️ an idea you typed into the bank → 🐒 scan the 📡 sources NOW for a fresh
     monkey-comedy video (voice → situation) → leftover bank ideas → 📈 Google Trends → 📅 weekday.
     `force_scan` (🐒 Quét & viết ngay) skips your typed ideas and always scans first.
+    `source` "self" (🎭 Lịch đăng → Nguồn ý tưởng): no scan — after your typed ideas the writer
+    invents its own (self_topic).
     Call mark_used(entry_id) once the ideas were actually generated so a Gemini failure does not
     burn the idea. Blocking (the scan downloads + transcribes) — run it in a thread.
     """
@@ -269,6 +300,8 @@ def choose_topic(publish_at: datetime, config_topic: str = "", force_scan: bool 
         typed = [e for e in unused() if e["source"] == "user"]
         if typed:
             return _bank_topic(typed[0])
+        if source == "self":
+            return self_topic(publish_at)
     fresh = refill_from_social(1)
     if fresh:
         entry = fresh[0]

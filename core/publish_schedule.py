@@ -8,8 +8,13 @@ Configured from Telegram (/lich). For each daily post slot (e.g. 19:00):
                        appended (core.outro) → uploaded to YouTube, private with publishAt = the slot
                        (public right away when the slot already passed) → link sent to Telegram.
 
-Not approved within auto_approve_minutes (default 60) → the idea Gemini scored highest
-(viral_score) is approved automatically, skipping ideas the user pressed ❌ on.
+Timing counts back from the post time so the video is ready ON the slot (auto-approve on):
+  slot − make_minutes                      → 🤖 chốt: nobody approved → the idea Gemini scored highest
+                                             (viral_score) is approved automatically (❌ ideas skipped)
+  chốt − auto_approve_minutes              → ideas must be on Telegram (your time to pick one)
+  that − WRITE_MINUTES                     → the writer (🤖 Antigravity / ✨ Gemini) starts scanning + writing
+  e.g. 11:00, tự duyệt 30', tạo video 15' → viết 10:00 · gửi ~10:15 · chốt 10:45 · đăng 11:00.
+Auto-approve off → ideas are written lead_hours before the slot and wait for you.
 
 State lives in storage/publish_schedule.json:
   {"enabled", "slots": ["11:30", "19:00"], "lead_hours", "ideas_per_slot", "topic",
@@ -36,6 +41,8 @@ CONFIG_FILE = STORAGE_DIR / "publish_schedule.json"
 LEAD_CHOICES = (1, 2, 3, 4, 6, 8)
 IDEAS_CHOICES = (1, 2, 3)
 AUTO_APPROVE_CHOICES = (60, 120, 0, 30)  # minutes; 0 = never auto-approve
+MAKE_CHOICES = (15, 20, 30, 45, 60, 10)  # minutes Flow + logo + ghép + upload need before the slot
+WRITE_MINUTES = 15  # scan 📡 social + write the scripts (Antigravity is the slow one)
 DEFAULTS: dict[str, Any] = {
     "enabled": False,
     "slots": [],
@@ -63,9 +70,18 @@ DEFAULTS: dict[str, Any] = {
     "scan_autopost": False,
     "meme": "off",  # 🎭 "off" | "auto" (Gemini picks) | "random" | a meme id (core.meme_library)
     "auto_approve_minutes": 60,
+    # 💡 where slot ideas come from: "scan" = 📡 quét video hài từ các nguồn, "self" = 🎭 Antigravity tự nghĩ
+    "idea_source": "scan",
+    "make_minutes": 15,  # 🎬 video must be approved this long before the slot to post on time
     "generated": {},
     "batches": {},
+    # 📥 videos you sent, put in a slot: {"2026-12-08 19:00": {"id", "token", "video", "title", "item", "state"}}
+    "uploads": {},
+    # Flow videos moved to another slot (or to 📨 Tele) while queued/rendering: {item_id: schedule block}
+    "moves": {},
 }
+IDEA_SOURCES = {"scan": "📡 Quét từ các nguồn", "self": "🎭 Antigravity tự nghĩ"}
+UPLOAD_LEAD_MINUTES = 10  # a 📥 slot video is uploaded this early (YouTube scheduled for the exact time)
 LOGO_MODES = ("remove", "sticker")
 LOGO_MODE_LABELS = {"remove": "Xóa", "sticker": "Nhãn dán", "none": "Giữ nguyên"}
 PLATFORMS = ("youtube", "facebook", "tiktok")
@@ -202,7 +218,7 @@ def load_config() -> dict[str, Any]:
     data = read_json(CONFIG_FILE, {})
     config = {**DEFAULTS, **(data if isinstance(data, dict) else {})}
     config["slots"] = sorted({s for s in config.get("slots", []) if parse_slot(s)})
-    for key in ("generated", "batches"):
+    for key in ("generated", "batches", "uploads", "moves"):
         if not isinstance(config.get(key), dict):
             config[key] = {}
     return config
@@ -234,17 +250,55 @@ def _slot_key(publish_at: datetime) -> str:
     return publish_at.strftime("%Y-%m-%d %H:%M")
 
 
+def auto_minutes(config: dict[str, Any]) -> int:
+    try:
+        return max(0, int(config.get("auto_approve_minutes") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def idea_source(config: dict[str, Any]) -> str:
+    source = str(config.get("idea_source") or "scan")
+    return source if source in IDEA_SOURCES else "scan"
+
+
+def make_minutes(config: dict[str, Any]) -> int:
+    try:
+        return max(0, int(config.get("make_minutes") if config.get("make_minutes") is not None
+                          else DEFAULTS["make_minutes"]))
+    except (TypeError, ValueError):
+        return int(DEFAULTS["make_minutes"])
+
+
+def approve_deadline(publish_at: datetime, config: dict[str, Any]) -> datetime:
+    """🤖 chốt: the latest approval that still leaves make_minutes to render + upload before the slot."""
+    return publish_at - timedelta(minutes=make_minutes(config))
+
+
+def ideas_ready_at(publish_at: datetime, config: dict[str, Any]) -> datetime:
+    """When the ideas should be on Telegram: the auto-approve window before chốt (auto-approve on),
+    else lead_hours before the slot."""
+    if auto_minutes(config) > 0:
+        return approve_deadline(publish_at, config) - timedelta(minutes=auto_minutes(config))
+    return publish_at - timedelta(hours=float(config.get("lead_hours") or DEFAULTS["lead_hours"]))
+
+
+def generate_at(publish_at: datetime, config: dict[str, Any]) -> datetime:
+    """When the writer starts (scan + write take up to WRITE_MINUTES before ideas_ready_at)."""
+    ready = ideas_ready_at(publish_at, config)
+    return ready - timedelta(minutes=WRITE_MINUTES) if auto_minutes(config) > 0 else ready
+
+
 def upcoming_posts(config: dict[str, Any], now: datetime | None = None) -> list[tuple[datetime, datetime]]:
     """(publish_at, generate_at) for every slot's next occurrence, soonest first (local time)."""
     now = now or datetime.now()
-    lead = timedelta(hours=float(config.get("lead_hours") or DEFAULTS["lead_hours"]))
     result = []
     for slot in config.get("slots", []):
         hour, minute = map(int, slot.split(":"))
         publish_at = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
         if publish_at <= now:
             publish_at += timedelta(days=1)
-        result.append((publish_at, publish_at - lead))
+        result.append((publish_at, generate_at(publish_at, config)))
     return sorted(result)
 
 
@@ -254,10 +308,11 @@ def due_posts(config: dict[str, Any], now: datetime | None = None) -> list[datet
         return []
     now = now or datetime.now()
     generated = config.get("generated", {})
+    uploads = config.get("uploads", {})  # a slot holding a 📥 video you sent needs no ideas
     return [
         publish_at
         for publish_at, generate_at in upcoming_posts(config, now)
-        if generate_at <= now and _slot_key(publish_at) not in generated
+        if generate_at <= now and _slot_key(publish_at) not in generated and _slot_key(publish_at) not in uploads
     ]
 
 
@@ -311,21 +366,28 @@ def mark_batch_approved(publish_at_iso: str, how: str) -> None:
             write_json_atomic(CONFIG_FILE, config)
 
 
-def overdue_batches(config: dict[str, Any], now: datetime | None = None) -> list[dict[str, Any]]:
-    """Batches nobody approved within auto_approve_minutes (0 disables auto-approval)."""
-    minutes = int(config.get("auto_approve_minutes") or 0)
+def batch_auto_at(batch: dict[str, Any], config: dict[str, Any]) -> datetime | None:
+    """When an unapproved batch is auto-approved: the slot's 🤖 chốt (slot − make_minutes), so the
+    video is ready on time. Ideas that arrived after chốt are approved right away. None = auto off."""
+    minutes = auto_minutes(config)
     if minutes <= 0:
-        return []
+        return None
+    publish_at = _local(batch.get("publish_at"))
+    if publish_at is not None:
+        return approve_deadline(publish_at, config)
+    sent_at = _local(batch.get("sent_at"))  # very old batches without publish_at
+    return sent_at + timedelta(minutes=minutes) if sent_at else None
+
+
+def overdue_batches(config: dict[str, Any], now: datetime | None = None) -> list[dict[str, Any]]:
+    """Unapproved batches whose 🤖 chốt has come (auto_approve_minutes 0 disables auto-approval)."""
     now = now or datetime.now()
     result = []
     for batch in config.get("batches", {}).values():
-        if batch.get("approved") or not batch.get("draft_ids"):
+        if not isinstance(batch, dict) or batch.get("approved") or not batch.get("draft_ids"):
             continue
-        try:
-            sent_at = datetime.fromisoformat(batch["sent_at"])
-        except (KeyError, ValueError):
-            continue
-        if now - sent_at >= timedelta(minutes=minutes):
+        auto_at = batch_auto_at(batch, config)
+        if auto_at is not None and now >= auto_at:
             result.append(batch)
     return result
 
@@ -366,6 +428,7 @@ def slot_plan(
       queued    approved, in the video queue at queue_pos ("rendering" when it is being made now)
       published / failed   posted (report statuses) / posting failed
       done      video made, no publish report yet
+      ready     📥 a video you sent, uploaded UPLOAD_LEAD_MINUTES before the slot ("posting" meanwhile)
       skipped   every idea was ❌ skipped
       missed    the time passed with no video
     """
@@ -375,7 +438,6 @@ def slot_plan(
     now = now or datetime.now()
     start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     end = start + timedelta(days=max(1, days))
-    lead = timedelta(hours=float(config.get("lead_hours") or DEFAULTS["lead_hours"]))
     drafts = {
         d["id"]: d for d in storage.read_json(storage.DRAFTS_FILE, [])
         if isinstance(d, dict) and d.get("id")
@@ -407,8 +469,16 @@ def slot_plan(
             entry = row(when)
             entry["batch"] = batch
             entry["ids"] += [i for i in batch.get("draft_ids", []) if i not in entry["ids"]]
+    for key, upload in config.get("uploads", {}).items():  # 📥 videos you sent
+        try:
+            when = datetime.strptime(key, "%Y-%m-%d %H:%M")
+        except ValueError:
+            continue
+        if start <= when < end and isinstance(upload, dict):
+            row(when)["upload"] = upload
     for item in queue:
-        if (item.get("schedule") or {}).get("now"):  # 🚀 Đăng ngay, not a slot
+        schedule = item.get("schedule") or {}
+        if schedule.get("now") or schedule.get("manual"):  # 🚀 Đăng ngay / 📨 out of the schedule
             continue
         when = _local((item.get("schedule") or {}).get("publish_at"))
         if when and start <= when < end:
@@ -416,7 +486,6 @@ def slot_plan(
             if item.get("id") not in entry["ids"]:
                 entry["ids"].append(item.get("id"))
 
-    auto_minutes = int(config.get("auto_approve_minutes") or 0)
     worker = None
     plan = []
     for _, entry in sorted(rows.items()):
@@ -424,7 +493,7 @@ def slot_plan(
         batch = entry.get("batch") or {}
         result: dict[str, Any] = {
             "publish_at": publish_at,
-            "generate_at": publish_at - lead,
+            "generate_at": generate_at(publish_at, config),
             "title": "",
             "score": None,
             "platforms": platforms_label(config),
@@ -434,6 +503,23 @@ def slot_plan(
                 t: (publish_at + timedelta(minutes=post_offset(config, t))) for t in schedule_targets(config)
             },
         }
+        upload = entry.get("upload")
+        if isinstance(upload, dict):  # 📥 a video you sent holds this slot
+            item = upload.get("item") if isinstance(upload.get("item"), dict) else {}
+            schedule = item.get("schedule") if isinstance(item.get("schedule"), dict) else {}
+            result.update(title=str(upload.get("title") or ""), item_id=upload.get("id"), upload=True)
+            if schedule:
+                result["platforms"] = platforms_label(schedule)
+                result["times"] = {
+                    t: when.astimezone().replace(tzinfo=None) for t, when in target_times(schedule).items()
+                }
+            report = reports.get(str(upload.get("id")))
+            if report:
+                _report_state(result, report)
+            else:
+                result["state"] = "posting" if upload.get("state") == "posting" else "ready"
+            plan.append(result)
+            continue
         chosen = next(
             (
                 i for i in entry["ids"]
@@ -457,20 +543,10 @@ def slot_plan(
                     worker = _worker_running() if worker is None else worker
                 result.update(state="rendering" if pos == 1 and worker else "queued", queue_pos=pos)
             elif report:
-                statuses = report.get("statuses") if isinstance(report.get("statuses"), dict) else {}
-                result["statuses"] = statuses
-                ok = [
-                    p for p, s in statuses.items()
-                    if isinstance(s, dict) and (s.get("success") or s.get("manual") or s.get("pending"))
-                ]
-                result["state"] = "published" if ok else "failed"
-                result["posted_to"] = ok
-                if not ok:
-                    first = next((s for s in statuses.values() if isinstance(s, dict)), {})
-                    result["error"] = str(first.get("error") or first.get("message") or report.get("error") or "")
+                _report_state(result, report)
             else:
                 result["state"] = "done"
-        elif batch.get("approved") == "none":
+        elif batch.get("approved") in {"none", "replaced"}:
             result["state"] = "skipped"
         elif entry["ids"]:
             pending = [drafts[i] for i in entry["ids"] if (drafts.get(i) or {}).get("state") == "pending"]
@@ -480,9 +556,9 @@ def slot_plan(
                     (str(d["idea"].get("title") or d["id"]), viral_score(d["idea"]))
                     for d in pending if isinstance(d.get("idea"), dict)
                 ]
-                sent_at = _local(batch.get("sent_at"))
-                if auto_minutes > 0 and sent_at:
-                    result["auto_at"] = sent_at + timedelta(minutes=auto_minutes)
+                auto_at = batch_auto_at({"publish_at": publish_at.isoformat(), **batch}, config)
+                if auto_at is not None:
+                    result["auto_at"] = auto_at
             else:
                 result["state"] = "skipped"
         elif publish_at <= now:
@@ -493,6 +569,21 @@ def slot_plan(
             result["state"] = "waiting"
         plan.append(result)
     return plan
+
+
+def _report_state(result: dict[str, Any], report: dict[str, Any]) -> None:
+    """published (something went out / is ⏰ waiting / was 📨 sent) or failed, from a publish report."""
+    statuses = report.get("statuses") if isinstance(report.get("statuses"), dict) else {}
+    result["statuses"] = statuses
+    ok = [
+        p for p, s in statuses.items()
+        if isinstance(s, dict) and (s.get("success") or s.get("manual") or s.get("pending"))
+    ]
+    result["state"] = "published" if ok else "failed"
+    result["posted_to"] = ok
+    if not ok:
+        first = next((s for s in statuses.values() if isinstance(s, dict)), {})
+        result["error"] = str(first.get("error") or first.get("message") or report.get("error") or "")
 
 
 def viral_score(idea: dict[str, Any]) -> float:
@@ -555,19 +646,268 @@ def mask_targets(mask: int) -> list[str]:
     return [target for target in TARGETS if int(mask) & TARGET_BITS[target]]
 
 
-def now_schedule(targets: list[str], config: dict[str, Any] | None = None,
-                 now: datetime | None = None) -> dict[str, Any]:
-    """Schedule block for 🚀 Đăng ngay: post to the chosen targets as soon as the video is ready —
-    same pipeline as a slot (logo off, meme, outro, 📄 Page hook-first + own caption), no ⏰ offsets."""
+def targets_schedule(targets: list[str], publish_at: datetime, config: dict[str, Any] | None = None,
+                     offsets: bool = True) -> dict[str, Any]:
+    """Schedule block posting to exactly `targets` at `publish_at` (+ each target's ⏰ offset)."""
     config = dict(config or load_config())
     platforms = [p for p in PLATFORMS if p in targets or (p == "facebook" and "facebook_page" in targets)]
     accounts = [a for t, a in (("facebook", "personal"), ("facebook_page", "page")) if t in targets]
     config.update({f"{p}_enabled": p in platforms for p in PLATFORMS})
-    config.update(facebook_accounts=accounts or ["personal"], post_offsets={})
-    block = schedule_for(now or datetime.now().astimezone(), config)
+    config.update(facebook_accounts=accounts or ["personal"])
+    if not offsets:
+        config["post_offsets"] = {}
+    block = schedule_for(publish_at, config)
     block["platforms"] = platforms  # schedule_for falls back to YouTube when nothing is on
+    return block
+
+
+def now_schedule(targets: list[str], config: dict[str, Any] | None = None,
+                 now: datetime | None = None) -> dict[str, Any]:
+    """Schedule block for 🚀 Đăng ngay: post to the chosen targets as soon as the video is ready —
+    same pipeline as a slot (logo off, meme, outro, 📄 Page hook-first + own caption), no ⏰ offsets."""
+    block = targets_schedule(targets, now or datetime.now().astimezone(), config, offsets=False)
     block["now"] = True
     return block
+
+
+def shift_schedule(schedule: dict[str, Any], publish_at: datetime) -> dict[str, Any]:
+    """The same block moved to another slot: every target keeps its ⏰ offset from the slot."""
+    new = publish_at if publish_at.tzinfo else publish_at.astimezone()
+    old = _aware(schedule.get("publish_at")) or new
+    delta = new - old
+    raw = schedule.get("post_at") if isinstance(schedule.get("post_at"), dict) else {}
+    post_at = {t: (when + delta).isoformat(timespec="seconds") for t, v in raw.items() if (when := _aware(v))}
+    block = {k: v for k, v in schedule.items() if k not in {"manual", "now"}}
+    block.update(publish_at=new.isoformat(timespec="seconds"), post_at=post_at)
+    return block
+
+
+# ---------------------------------------------------------------- 📥 videos in slots / 🔁 swap
+
+class SlotError(RuntimeError):
+    """A slot change that can't be done (time passed, the video already went out…)."""
+
+
+def slot_times(config: dict[str, Any] | None = None, now: datetime | None = None, days: int = 2,
+               limit: int = 8) -> list[datetime]:
+    """The next daily post times (today, tomorrow), soonest first."""
+    config = config or load_config()
+    now = now or datetime.now()
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    times = []
+    for day in range(days):
+        for slot in config.get("slots", []):
+            hour, minute = map(int, slot.split(":"))
+            when = start + timedelta(days=day, hours=hour, minutes=minute)
+            if when > now:
+                times.append(when)
+    return sorted(times)[:limit]
+
+
+def slot_occupants(config: dict[str, Any] | None = None, now: datetime | None = None) -> dict[datetime, dict[str, Any]]:
+    """{slot: who is in it} for today and tomorrow. "movable": a 📥 video waiting for its time or a
+    Flow video queued / being made; posted (or posting) videos stay where they are."""
+    from core import storage
+
+    config = config or load_config()
+    queue = {q.get("id"): q for q in storage.read_json(storage.APPROVED_QUEUE_FILE, []) if isinstance(q, dict)}
+    result = {}
+    for row in slot_plan(config, now, days=2):
+        state = row["state"]
+        if state not in {"ready", "posting", "queued", "rendering", "done", "published"}:
+            continue
+        kind = "upload" if row.get("upload") else "flow"
+        occupant = {
+            "kind": kind, "id": row.get("item_id"), "title": row.get("title") or "",
+            "key": _slot_key(row["publish_at"]), "state": state,
+            "movable": state in {"ready", "queued", "rendering"},
+        }
+        if kind == "flow":
+            schedule = (queue.get(row.get("item_id")) or {}).get("schedule")
+            if not isinstance(schedule, dict):
+                occupant["movable"] = False
+            occupant["schedule"] = schedule
+        result[row["publish_at"]] = occupant
+    return result
+
+
+def next_free_slot(after: datetime, occupants: dict[datetime, dict[str, Any]],
+                   config: dict[str, Any] | None = None, now: datetime | None = None) -> datetime | None:
+    """The next post time later the same day with no video in it (None: the day is full)."""
+    now = now or datetime.now()
+    for when in slot_times(config, now, days=2, limit=50):
+        if when.date() == after.date() and when > after and when not in occupants:
+            return when
+    return None
+
+
+def _relocate(moves: list[tuple[dict[str, Any], datetime | None]], now: datetime) -> list[dict[str, Any]]:
+    """Move occupants to new slots (None: out of the schedule → 📨 Telegram). Returns the 📥 uploads
+    that left the schedule (the caller sends them to Telegram); Flow videos sent out that way are
+    flagged "manual" and go to Telegram when they are made."""
+    from core import storage
+
+    out: list[dict[str, Any]] = []
+    flow_updates: list[tuple[str, dict[str, Any]]] = []
+    with _lock():
+        config = load_config()
+        popped = {
+            occ["key"]: config["uploads"].pop(occ["key"], None) for occ, _ in moves if occ["kind"] == "upload"
+        }
+        for occ, dest in moves:
+            dest_key = _slot_key(dest) if dest else None
+            if occ["kind"] == "upload":
+                upload = popped.get(occ["key"])
+                if upload is None:
+                    continue
+                if dest is None:
+                    out.append(upload)
+                    continue
+                upload["item"]["schedule"] = shift_schedule(upload["item"]["schedule"], dest)
+                config["uploads"][dest_key] = upload
+                _replace_pending_batch(config, dest_key)
+                continue
+            old = occ.get("schedule") or {}
+            if dest is None:
+                schedule = {**old, "manual": True}
+            else:
+                schedule = shift_schedule(old, dest)
+            config["moves"][occ["id"]] = schedule
+            flow_updates.append((occ["id"], schedule))
+            source = config["batches"].get(occ["key"])
+            how = "manual"
+            if isinstance(source, dict):
+                source["draft_ids"] = [i for i in source.get("draft_ids", []) if i != occ["id"]]
+                how = source.get("approved") or "manual"
+            if dest_key:
+                batch = config["batches"].setdefault(dest_key, {"sent_at": now.isoformat(timespec="seconds")})
+                batch["publish_at"] = schedule["publish_at"]
+                batch["draft_ids"] = list(dict.fromkeys([*batch.get("draft_ids", []), occ["id"]]))
+                batch["approved"] = how
+                config["generated"][dest_key] = now.isoformat(timespec="seconds")
+        write_json_atomic(CONFIG_FILE, config)
+    for item_id, schedule in flow_updates:
+        storage.update_item_schedule(item_id, schedule)
+    return out
+
+
+def _replace_pending_batch(config: dict[str, Any], key: str) -> None:
+    """Ideas still waiting for 🗓 Duyệt in a slot that just got a video: no auto-approve any more."""
+    batch = config["batches"].get(key)
+    if isinstance(batch, dict) and not batch.get("approved"):
+        batch["approved"] = "replaced"
+
+
+def unassign_upload(item_id: str) -> bool:
+    """Take a 📥 video out of its slot (it is being posted right now instead)."""
+    with _lock():
+        config = load_config()
+        keys = [k for k, u in config["uploads"].items() if u.get("id") == item_id and u.get("state") == "waiting"]
+        for key in keys:
+            config["uploads"].pop(key)
+        if keys:
+            write_json_atomic(CONFIG_FILE, config)
+    return bool(keys)
+
+
+def assign_upload(record: dict[str, Any], publish_at: datetime, now: datetime | None = None) -> dict[str, Any]:
+    """Put a 📥 video (record: id, token, video, title, item) in a slot. A video already there is
+    pushed to the next free slot that day — or out to 📨 Telegram when the day is full.
+    Returns {"bumped": occupant | None, "bumped_to": slot | None, "manual": [uploads to send]}."""
+    now = now or datetime.now()
+    publish_at = publish_at.replace(second=0, microsecond=0)
+    if publish_at <= now:
+        raise SlotError("Giờ đó đã qua.")
+    unassign_upload(record["id"])
+    config = load_config()
+    occupants = slot_occupants(config, now)
+    occupant = occupants.get(publish_at)
+    if occupant and not occupant["movable"]:
+        raise SlotError(f"Khung {describe_time(publish_at.astimezone().isoformat())} đã đăng / đang đăng video "
+                        f"“{occupant['title']}” — không đổi được nữa.")
+    bumped_to, manual = None, []
+    if occupant:
+        bumped_to = next_free_slot(publish_at, occupants, config, now)
+        manual = _relocate([(occupant, bumped_to)], now)
+    key = _slot_key(publish_at)
+    with _lock():
+        config = load_config()
+        config["uploads"][key] = {**record, "state": "waiting", "assigned_at": now.isoformat(timespec="seconds")}
+        _replace_pending_batch(config, key)
+        cutoff = _slot_key(now - timedelta(days=14))
+        config["uploads"] = {k: v for k, v in config["uploads"].items() if k >= cutoff}
+        write_json_atomic(CONFIG_FILE, config)
+    return {"bumped": occupant, "bumped_to": bumped_to, "manual": manual}
+
+
+def swap_slots(a: datetime, b: datetime, now: datetime | None = None) -> dict[str, Any]:
+    """🔁 Exchange the videos of two slots (one may be empty: the video just moves)."""
+    now = now or datetime.now()
+    occupants = slot_occupants(load_config(), now)
+    first, second = occupants.get(a), occupants.get(b)
+    if not first and not second:
+        raise SlotError("Cả hai khung đều chưa có video.")
+    for occupant in (first, second):
+        if occupant and not occupant["movable"]:
+            raise SlotError(f"Video “{occupant['title']}” đã đăng / đang đăng — không đổi được nữa.")
+    if min(a, b) <= now:
+        raise SlotError("Giờ đó đã qua.")
+    moves = [(occ, dest) for occ, dest in ((first, b), (second, a)) if occ]
+    _relocate(moves, now)
+    return {"a": first, "b": second}
+
+
+def due_uploads(now: datetime | None = None) -> list[tuple[str, dict[str, Any]]]:
+    """📥 slot videos to upload now (UPLOAD_LEAD_MINUTES before their slot)."""
+    now = now or datetime.now()
+    lead = timedelta(minutes=UPLOAD_LEAD_MINUTES)
+    due = []
+    for key, upload in load_config()["uploads"].items():
+        try:
+            when = datetime.strptime(key, "%Y-%m-%d %H:%M")
+        except ValueError:
+            continue
+        if upload.get("state") == "waiting" and when - lead <= now:
+            due.append((key, upload))
+    return sorted(due)
+
+
+def mark_upload(key: str, **fields: Any) -> None:
+    with _lock():
+        config = load_config()
+        if key in config["uploads"]:
+            config["uploads"][key].update(fields)
+            write_json_atomic(CONFIG_FILE, config)
+
+
+def apply_move(item: dict[str, Any]) -> dict[str, Any]:
+    """A Flow video moved (🔁) while it was being made: its new schedule block (consumed once)."""
+    with _lock():
+        config = load_config()
+        schedule = config["moves"].pop(str(item.get("id")), None)
+        if schedule is not None:
+            write_json_atomic(CONFIG_FILE, config)
+    return {**item, "schedule": schedule} if isinstance(schedule, dict) else item
+
+
+def manual_captions(idea: dict[str, Any], targets: list[str]) -> list[tuple[str, str]]:
+    """(label, copy-ready text) of every target, for posting by hand."""
+    from core import fb_captions
+
+    posts = idea.get("social_posts") or {}
+    result = []
+    for target in targets:
+        if target == "facebook":
+            text = format_facebook_manual_caption(idea)
+        elif target == "facebook_page":
+            text = fb_captions.full_text(fb_captions.page_post(idea, fb_captions.personal_post(idea)))
+        else:
+            post = posts.get(target) or {}
+            parts = [str(post.get("title") or "") if target == "youtube" else "",
+                     str(post.get("caption") or ""), str(post.get("hashtags") or "")]
+            text = "\n\n".join(p.strip() for p in parts if p.strip()) or str(idea.get("title") or "")
+        result.append((target_label(target), text))
+    return result
 
 def facebook_delivery(settings: dict[str, Any]) -> str:
     """'telegram' (send ready video + caption/hashtags to Telegram for manual posting) or 'api'."""
@@ -748,10 +1088,15 @@ def build_post_job(
     from core import meme_library
 
     hook = None
+    schedule = item.get("schedule") if isinstance(item.get("schedule"), dict) else {}
     try:
         if isinstance(meme_info, dict) and meme_info.get("at") is not None:
             # the meme went in right after the funniest line: what comes before it is unchanged
             at, reason = float(meme_info["at"]), str(meme_info.get("reason") or "")
+        elif schedule.get("hook_at"):  # 📥 picked by Antigravity from the timed transcript
+            gaps = meme_library.pauses(Path(clean_path))
+            at = meme_library.snap_to_pause(float(schedule["hook_at"]), gaps)
+            reason = str(schedule.get("hook_reason") or "đoạn hay nhất theo lời thoại")
         else:
             moment = meme_library.funniest_moment(Path(clean_path), idea)
             at, reason = float(moment["at"]), moment["reason"]
@@ -796,8 +1141,11 @@ def publish_scheduled(
     platforms = [str(p).lower() for p in (schedule.get("platforms") or ["youtube"])]
     targets = schedule_targets({**schedule, "platforms": platforms})
     times = target_times({**schedule, "platforms": platforms})
-    clean_path = prepare_video(Path(video_path), schedule, scene_clips)
-    clean_path, meme_info = add_meme(clean_path, schedule, idea)
+    if schedule.get("keep_video"):  # 📥 a video you sent (core.upload_captions): post it as is
+        clean_path, meme_info = Path(video_path), None
+    else:
+        clean_path = prepare_video(Path(video_path), schedule, scene_clips)
+        clean_path, meme_info = add_meme(clean_path, schedule, idea)
     # One outro render shared by every platform that wants it; the others get the clean video.
     outro_path: tuple[Path, bool] | None = None
     paths: dict[str, tuple[Path, bool]] = {}

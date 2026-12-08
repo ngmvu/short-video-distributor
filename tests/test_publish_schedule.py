@@ -149,7 +149,7 @@ class ScheduleConfigTests(StorageIsolation):
         self.assertEqual(ps.parse_slots("11:30, 19h 7.05 21 25:00 abc"), ["11:30", "19:00", "07:05", "21:00"])
 
     def test_ideas_are_due_lead_hours_before_each_slot_once(self) -> None:
-        ps.update_config(enabled=True, slots=["19:00", "11:30"], lead_hours=3)
+        ps.update_config(enabled=True, slots=["19:00", "11:30"], lead_hours=3, auto_approve_minutes=0)
         config = ps.load_config()
         self.assertEqual(config["slots"], ["11:30", "19:00"])
         self.assertEqual(ps.due_posts(config, _at(15, 59)), [])
@@ -160,6 +160,64 @@ class ScheduleConfigTests(StorageIsolation):
         # disabled -> nothing
         ps.update_config(enabled=False)
         self.assertEqual(ps.due_posts(ps.load_config(), _at(16, 0, days=1)), [])
+
+    def test_timing_counts_back_from_the_post_time(self) -> None:
+        # 11:00, tự duyệt 30', tạo video 15' → viết 10:00 · gửi ~10:15 · chốt 10:45 · đăng 11:00
+        ps.update_config(enabled=True, slots=["11:00"], auto_approve_minutes=30, make_minutes=15)
+        config = ps.load_config()
+        slot = _at(11)
+        self.assertEqual(ps.generate_at(slot, config), _at(10))
+        self.assertEqual(ps.ideas_ready_at(slot, config), _at(10, 15))
+        self.assertEqual(ps.approve_deadline(slot, config), _at(10, 45))
+        self.assertEqual(ps.due_posts(config, _at(9, 59)), [])
+        self.assertEqual(ps.due_posts(config, _at(10)), [slot])
+
+        batch = {"publish_at": slot.astimezone().isoformat(), "sent_at": _at(10, 12).isoformat(),
+                 "draft_ids": ["x"], "approved": None}
+        ps.update_config(batches={ps._slot_key(slot): batch})
+        config = ps.load_config()
+        self.assertEqual(ps.overdue_batches(config, _at(10, 44)), [])
+        self.assertEqual(len(ps.overdue_batches(config, _at(10, 45))), 1)
+        # ideas that only arrive after chốt (bot was off / slot added late) are approved right away
+        late = {**batch, "sent_at": _at(10, 50).isoformat()}
+        ps.update_config(batches={ps._slot_key(slot): late})
+        self.assertEqual(len(ps.overdue_batches(ps.load_config(), _at(10, 50))), 1)
+        # tự duyệt off → nothing is auto-approved; ideas come lead_hours before the slot
+        ps.update_config(auto_approve_minutes=0, lead_hours=2)
+        config = ps.load_config()
+        self.assertEqual(ps.overdue_batches(config, _at(12)), [])
+        self.assertEqual(ps.generate_at(slot, config), _at(9))
+
+        text = schedule_bot.config_text(ps.update_config(auto_approve_minutes=30), _at(8))
+        self.assertIn("10:00", text)
+        self.assertIn("~<b>10:15</b> gửi Tele", text)
+        self.assertIn("<b>10:45</b> chốt", text)
+
+    def test_slot_video_due_soon_jumps_ahead_in_the_queue(self) -> None:
+        soon = datetime.now() + timedelta(hours=1)
+        later = datetime.now() + timedelta(hours=2)
+        far = datetime.now() + timedelta(hours=6)
+        self.drafts.write_text(json.dumps([
+            {"id": i, "idea": _idea(i, 7), "state": "pending", "schedule": sched}
+            for i, sched in (("soon", ps.schedule_for(soon)), ("later", ps.schedule_for(later)),
+                             ("far", ps.schedule_for(far)), ("now", ps.now_schedule(["youtube"])))
+        ]), encoding="utf-8")
+        self.queue.write_text(json.dumps([{"id": "plain", "idea": _idea("plain", 5)}]), encoding="utf-8")
+
+        def order() -> list[str]:
+            return [q["id"] for q in json.loads(self.queue.read_text(encoding="utf-8"))]
+
+        with patch.object(ps, "_worker_running", return_value=False):
+            self.assertEqual(storage.enqueue_draft_with_options("later", publish=False), 1)
+            self.assertEqual(storage.enqueue_draft_with_options("soon", publish=False), 1)  # earlier slot first
+            self.assertEqual(storage.enqueue_draft_with_options("far", publish=False), 4)  # 6h away: no rush
+            self.assertEqual(storage.enqueue_draft_with_options("now", publish=False), 5)
+        self.assertEqual(order(), ["soon", "later", "plain", "far", "now"])
+        # the worker is rendering the first item → never pushed in front of it
+        self.queue.write_text(json.dumps([{"id": "plain", "idea": _idea("plain", 5)}]), encoding="utf-8")
+        with patch.object(ps, "_worker_running", return_value=True):
+            self.assertEqual(storage.enqueue_draft_with_options("soon", publish=False), 2)
+        self.assertEqual(order(), ["plain", "soon"])
 
     def test_youtube_publish_at_is_none_when_the_slot_passed(self) -> None:
         now = datetime(2026, 11, 21, 12, 0, tzinfo=timezone.utc)
@@ -545,8 +603,8 @@ class ScheduleBotTests(StorageIsolation):
         rows = {r["publish_at"].strftime("%H:%M"): r for r in plan if r["publish_at"].date() == _DAY}
         self.assertEqual(rows["06:30"]["title"], "Khỉ trả giá")
         self.assertEqual(rows["15:45"]["queue_pos"], 2)
-        self.assertEqual(rows["19:00"]["auto_at"], now + timedelta(minutes=50))
-        self.assertEqual(rows["21:00"]["generate_at"], _at(18))
+        self.assertEqual(rows["19:00"]["auto_at"], _at(18, 45))  # chốt = slot − 15' tạo video
+        self.assertEqual(rows["21:00"]["generate_at"], _at(19, 30))  # 21:00 − 15' − 60' − 15' viết
 
         self.assertIn("⏰ <b>06:30</b>", text)
         self.assertIn("🎞 <b>Khỉ trả giá</b> · ⭐ 8.5/10", text)
@@ -554,8 +612,8 @@ class ScheduleBotTests(StorageIsolation):
         self.assertIn("🎬 Đang tạo video", text)
         self.assertIn("hàng đợi tạo video #2", text)
         self.assertIn("• Khỉ đi xem bói · ⭐ 8/10", text)
-        self.assertIn("tự duyệt ý điểm cao nhất lúc 11:50", text)
-        self.assertIn("Gemini viết ý tưởng lúc 18:00", text)
+        self.assertIn("tự duyệt ý điểm cao nhất lúc 18:45", text)
+        self.assertIn("Gemini viết ý tưởng lúc 19:30", text)
         self.assertIn("Đã qua giờ, không có video", text)
 
         query = MagicMock()
@@ -572,7 +630,7 @@ class ScheduleBotTests(StorageIsolation):
     def test_tick_sends_ideas_with_schedule_then_manual_approval_queues_it(self) -> None:
         ps.update_config(enabled=True, slots=["19:00"], lead_hours=3, ideas_per_slot=2)
         bot = self._bot()
-        self._generate(bot, _at(16, 0))
+        self._generate(bot, _at(17, 30))
 
         texts = [c.kwargs["text"] for c in bot.send_message.await_args_list]
         self.assertEqual(len(texts), 4)  # 2 scripts, each followed by its raw Flow prompts
@@ -610,7 +668,7 @@ class ScheduleBotTests(StorageIsolation):
         with patch("core.gemini.idea_generator.generate_skill_ideas",
                    return_value=[_idea("Ý A", 8)]) as generate:
             async def scenario() -> None:
-                await schedule_bot.tick(bot, _at(16, 0))
+                await schedule_bot.tick(bot, _at(17, 30))  # 19:00 − 15' tạo video − 60' tự duyệt − 15' viết
                 await asyncio.gather(*schedule_bot._background_tasks)
                 # 🔄 Thêm ý khác for the same slot → same topic, no second bank idea burned
                 await schedule_bot.generate_for_slot(bot, _at(19, 0), count=1)
@@ -704,12 +762,12 @@ class ScheduleBotTests(StorageIsolation):
     def test_unapproved_slot_auto_approves_best_idea_after_an_hour(self) -> None:
         ps.update_config(enabled=True, slots=["19:00"], lead_hours=3, auto_approve_minutes=60)
         bot = self._bot()
-        self._generate(bot, _at(16, 0))
+        self._generate(bot, _at(17, 30))
         sent_at = datetime.fromisoformat(next(iter(ps.load_config()["batches"].values()))["sent_at"])
 
         with patch.object(approval_bot, "_auto_start_video_worker_if_needed") as start:
-            self.assertEqual(_run(schedule_bot.auto_approve_overdue(bot, sent_at + timedelta(minutes=59))), 0)
-            self.assertEqual(_run(schedule_bot.auto_approve_overdue(bot, sent_at + timedelta(minutes=60))), 1)
+            self.assertEqual(_run(schedule_bot.auto_approve_overdue(bot, _at(18, 44))), 0)
+            self.assertEqual(_run(schedule_bot.auto_approve_overdue(bot, _at(18, 45))), 1)  # chốt 19:00 − 15'
         start.assert_called_once_with(publish=False)
         queue = json.loads(self.queue.read_text(encoding="utf-8"))
         self.assertEqual([q["idea"]["title"] for q in queue], ["Ý B"])  # score 9.0 beats 7.5
@@ -719,7 +777,7 @@ class ScheduleBotTests(StorageIsolation):
     def test_auto_approve_off_never_approves(self) -> None:
         ps.update_config(enabled=True, slots=["19:00"], lead_hours=3, auto_approve_minutes=0)
         bot = self._bot()
-        self._generate(bot, _at(16, 0))
+        self._generate(bot, _at(17, 30))
         with patch.object(approval_bot, "_auto_start_video_worker_if_needed"):
             self.assertEqual(_run(schedule_bot.auto_approve_overdue(bot, datetime.now() + timedelta(days=1))), 0)
 

@@ -338,9 +338,13 @@ async def _publish_scheduled_item(
     """Auto-publish slot (/lich): logo off each scene → merge → 🎭 meme → outro → upload, report back."""
     from html import escape
 
-    from core.publish_schedule import describe_time, publish_scheduled
+    from core.publish_schedule import apply_move, describe_time, publish_scheduled
 
+    item = await asyncio.to_thread(apply_move, item)  # 🔁 moved to another slot while being made
     title = str(item.get("idea", {}).get("title") or item["id"])
+    if item["schedule"].get("manual"):  # 🔁 pushed out of a full day: you post it by hand
+        await _send_manual_slot_pack(item, Path(video_path), bot, scene_clips)
+        return
     slot = describe_time(item["schedule"]["publish_at"])
     now_post = bool(item["schedule"].get("now"))  # 🚀 Đăng ngay (not a 🗓 slot)
     icon = "🚀" if now_post else "🗓"
@@ -411,6 +415,28 @@ async def _publish_scheduled_item(
         await _send_facebook_manual_pack(bot, chat_id, title, fb_status)
 
 
+async def _send_manual_slot_pack(
+    item: dict[str, Any], video_path: Path, bot: Bot | None, scene_clips: list[Path] | None = None
+) -> None:
+    """A slot video pushed out by 🔁 (no free time left that day): logo off, then the video + a caption
+    per target go to Telegram for you to post whenever you like."""
+    from core.publish_schedule import prepare_video, schedule_targets
+    from core.tele.notifier import send_manual_post_pack
+
+    try:
+        video = await asyncio.to_thread(prepare_video, video_path, item["schedule"], scene_clips)
+    except Exception:  # noqa: BLE001 — still hand over the raw video
+        LOGGER.warning("Không xóa được logo video tự đăng %s.", item["id"], exc_info=True)
+        video = video_path
+    if bot is None:
+        return
+    await send_manual_post_pack(
+        bot, get_setting("TELEGRAM_CHAT_ID"), str(item.get("idea", {}).get("title") or item["id"]), video,
+        item.get("idea") or {}, schedule_targets(item["schedule"]),
+        header="📨 Video bị đổi khỏi lịch (hôm đó hết giờ trống) — tự đăng khi bạn muốn",
+    )
+
+
 async def _send_facebook_manual_pack(
     bot: Bot, chat_id: str, title: str, fb_status: dict[str, Any]
 ) -> None:
@@ -474,6 +500,25 @@ def _still_queued(item_id: str) -> bool:
     return False
 
 
+def _queue_in_order(skip_failed_ids: set[str] | None = None) -> Any:
+    """Queue items one by one, re-reading the queue before each, so a 🗓 slot video approved while
+    another renders (put ahead by its post time — storage._slot_queue_position) is made next."""
+    tried: set[str] = set()
+    while True:
+        item = next(
+            (
+                i for i in read_approved_queue()
+                if isinstance(i, dict) and i.get("id") and i["id"] not in tried
+                and (skip_failed_ids is None or i["id"] not in skip_failed_ids)
+            ),
+            None,
+        )
+        if item is None:
+            return
+        tried.add(item["id"])
+        yield item
+
+
 async def process_queue(
     bot: Bot | None = None,
     publish: bool = True,
@@ -490,7 +535,7 @@ async def process_queue(
             return
         failures: list[str] = []
         if bot is not None:
-            for item in items:
+            for item in _queue_in_order(skip_failed_ids):
                 if not _still_queued(item["id"]):
                     continue
                 try:
@@ -531,7 +576,7 @@ async def process_queue(
                         skip_failed_ids.add(item["id"])
         else:
             async with Bot(get_setting("TELEGRAM_BOT_TOKEN")) as standalone_bot:
-                for item in items:
+                for item in _queue_in_order(skip_failed_ids):
                     if not _still_queued(item["id"]):
                         continue
                     try:
