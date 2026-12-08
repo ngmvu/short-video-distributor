@@ -253,7 +253,7 @@ class ScheduleConfigTests(StorageIsolation):
         self.assertEqual(status["facebook_page"]["url"], "fb")
         self.assertEqual(status["facebook_page"]["hook"], {"start": 18.5, "end": 21.5, "reason": "câu chốt"})
         self.assertTrue(status["facebook_page"]["distinct"])
-        self.assertNotIn("haihuoc", page["hashtags"])  # the personal post's tags are not reused
+        self.assertEqual(page["hashtags"], ["reelsfb"])  # fixed FB tags (no FB_PAGE_NAME in this test)
 
     def test_page_is_not_sent_an_unchanged_copy_of_the_personal_video(self) -> None:
         with patch("core.meme_library.hook_first", side_effect=RuntimeError("ffmpeg")):
@@ -369,7 +369,8 @@ class ScheduleConfigTests(StorageIsolation):
         self.assertFalse(configs["facebook"]["enabled"])
         self.assertTrue(status["facebook"]["manual"])
         self.assertEqual(status["facebook"]["video"], "clean.mp4")
-        self.assertIn("#haihuoc", status["facebook"]["caption"])
+        self.assertTrue(status["facebook"]["caption"].endswith("#reelsfb"))
+        self.assertNotIn("#haihuoc", status["facebook"]["caption"])
 
         # _publish_scheduled_item sends video + copy-ready caption/hashtag to Telegram
         with tempfile.TemporaryDirectory() as tmp:
@@ -397,8 +398,10 @@ class ScheduleConfigTests(StorageIsolation):
         idea.update(viral_quote="Vàng lên thì cháu giàu, vàng xuống thì chú nghèo!", hook_summary="Chú khoe mua vàng")
         idea["social_posts"]["facebook"] = {"caption": "Chú tưởng hời ai ngờ dính bẫy 😂",
                                             "hashtags": "#haihuoc #reelsfb #khilay"}
-        personal = fb_captions.personal_post(idea)
-        self.assertEqual(personal["hashtags"], ["haihuoc", "reelsfb", "khilay"])
+        with patch.dict("os.environ", {"FB_PERSONAL_NAME": "Nguyễn Minh Vũ"}):
+            personal = fb_captions.personal_post(idea)
+        # Facebook hashtags are fixed: #reelsfb + the channel's tag, whatever the script wrote
+        self.assertEqual(personal["hashtags"], ["reelsfb", "NguyenMinhVu"])
         same = {"caption": "Chú tưởng hời ai ngờ dính bẫy 😂!", "hashtags": ["haihuoc", "reelsfb", "khilay"]}
         self.assertTrue(fb_captions.check_distinct(personal, same))
         idea["social_posts"]["facebook_page"] = {"caption": "Chú tưởng hời ai ngờ dính bẫy", "hashtags": "#a #b #c"}
@@ -406,8 +409,7 @@ class ScheduleConfigTests(StorageIsolation):
             post = fb_captions.page_post(idea, personal)  # the script copied the caption → template instead
         self.assertEqual(post["source"], "mẫu dự phòng")
         self.assertEqual(fb_captions.check_distinct(personal, post), [])
-        self.assertIn("KhiMocTV", post["hashtags"])
-        self.assertNotIn("khilay", post["hashtags"])
+        self.assertEqual(post["hashtags"], ["reelsfb", "KhiMocTV"])
         self.assertIn("Vàng lên thì cháu giàu", post["caption"])
         idea["social_posts"]["facebook_page"] = {
             "caption": "Cháu bán vàng kiểu này thì chú chỉ có nước khóc 🤣\nBạn đứng về phe ai?",
@@ -417,7 +419,7 @@ class ScheduleConfigTests(StorageIsolation):
             post = fb_captions.page_post(idea, personal)
         gemini.assert_not_called()  # no AI call while posting
         self.assertEqual(post["source"], "kịch bản")
-        self.assertIn("KhiMocTV", post["hashtags"])
+        self.assertEqual(post["hashtags"], ["reelsfb", "KhiMocTV"])  # the script's own tags are not used
 
     def test_the_page_post_survives_normalization(self) -> None:
         from core.gemini.idea_generator import _normalize_social_posts

@@ -115,6 +115,7 @@ def menu_markup() -> InlineKeyboardMarkup:
 
 
 def sources_text(note: str = "") -> str:
+    from core import antigravity_bridge as ag
     from core import social_harvester
 
     custom = set(social_harvester.custom_sources())
@@ -123,7 +124,9 @@ def sources_text(note: str = "") -> str:
     on_count = sum(1 for s in sources if s not in off)
     lines = [
         "📡 <b>Nguồn quét video hài khỉ</b> — tới giờ 🗓 Lịch đăng (hoặc bấm 🐒 Quét & viết ngay), bot tìm "
-        "video mới ở các nguồn <b>đang bật ✅</b>, tách voice rồi Gemini rút <i>tình huống</i> (không chép lời gốc) "
+        "video mới ở các nguồn <b>đang bật ✅</b>, tách voice rồi "
+        f"{'🤖 Antigravity' if ag.script_writer_mode() == ag.WRITER_ANTIGRAVITY else '✨ Gemini'} "
+        "rút <i>tình huống</i> (không chép lời gốc) "
         "và viết kịch bản gửi bạn duyệt.",
         "",
         f"<b>Đang bật {on_count}/{len(sources)} nguồn</b> — bấm ✅/⬜ số thứ tự để bật/tắt, ✖️ để xóa nguồn bạn thêm:",

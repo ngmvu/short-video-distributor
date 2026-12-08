@@ -562,7 +562,8 @@ def facebook_delivery(settings: dict[str, Any]) -> str:
 
 def format_facebook_manual_caption(idea: dict[str, Any]) -> str:
     """Copy-ready caption + hashtags for manual Facebook Reels posting."""
-    from core.social_uploader import _append_tags, parse_hashtags
+    from core import fb_captions
+    from core.social_uploader import _append_tags
 
     social_posts = idea.get("social_posts") or {}
     fb_post = social_posts.get("facebook") or {}
@@ -573,9 +574,8 @@ def format_facebook_manual_caption(idea: dict[str, Any]) -> str:
         body = f"{title}\n\n{caption}".strip()
     else:
         body = caption or title
-    raw_tags = fb_post.get("hashtags") or idea.get("hashtags") or yt_post.get("hashtags") or ""
-    tags = [t for t in parse_hashtags(raw_tags) if t.lower() != "shorts"]
-    return _append_tags(body, tags)
+    body = fb_captions._strip_tags(body) or body
+    return _append_tags(body, fb_captions.facebook_hashtags("personal"))
 
 
 def describe_time(iso: str) -> str:

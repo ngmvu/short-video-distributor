@@ -2089,7 +2089,7 @@ async def generate_video_clips(item_id: str, idea: dict[str, Any]) -> list[Path]
             )
 
             account_run: dict[str, Any] = {
-                "profile": profile.name, "requested": missing_scene_nums,
+                "profile": profile.name, "email": _profile_email(profile), "requested": missing_scene_nums,
                 "done": [], "kind": "", "error": "",
             }
             account_runs.append(account_run)
@@ -2409,6 +2409,16 @@ def _account_failure(exc: Exception) -> tuple[str, str]:
         kind = "other"
     lines = str(exc).strip().splitlines()
     return kind, (lines[0] if lines else type(exc).__name__)[:200]
+
+
+def _profile_email(profile: FlowProfile) -> str:
+    """Google email signed in to this Flow profile ("" when unknown) — shown instead of the profile letter."""
+    try:
+        from core.flow_accounts import profile_email
+
+        return profile_email(profile.name, profile.profile_dir)
+    except Exception:  # noqa: BLE001 — a report detail must never stop the run
+        return ""
 
 
 def pop_account_runs_for_item(item_id: str) -> list[dict[str, Any]]:

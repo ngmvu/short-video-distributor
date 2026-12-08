@@ -84,6 +84,23 @@ _ACCOUNT_FAILURE_LABELS = {
 }
 
 
+def account_display(run: dict[str, Any]) -> str:
+    """The Google email of the Flow account (the profile letter only when the email is unknown)."""
+    email = str(run.get("email") or "").strip()
+    return email or f"profile {run.get('profile') or '?'} (chưa đọc được email)"
+
+
+def made_by_text(runs: list[dict[str, Any]]) -> str:
+    """HTML: which Google account made which scenes of the video ("" when no account made any)."""
+    lines = []
+    for run in runs:
+        done = sorted(int(n) for n in (run.get("done") or []))
+        if done:
+            scenes = ", ".join(str(n) for n in done)
+            lines.append(f"👤 Tạo bằng tài khoản Flow: <b>{html.escape(account_display(run))}</b> (cảnh {scenes})")
+    return "\n".join(lines)
+
+
 def format_account_report(title: str, runs: list[dict[str, Any]]) -> str:
     """HTML report of one Flow run: which accounts failed (and why), which ones made the video."""
     failed = [run for run in runs if run.get("kind")]
@@ -92,7 +109,7 @@ def format_account_report(title: str, runs: list[dict[str, Any]]) -> str:
     for run in runs:
         done, requested = run.get("done") or [], run.get("requested") or []
         made = f"tạo được {len(done)}/{len(requested)} video"
-        name = html.escape(str(run.get("profile") or "?"))
+        name = html.escape(account_display(run))
         kind = run.get("kind")
         if not kind:
             lines.append(f"✅ <b>{name}</b>: {made}")
@@ -246,6 +263,7 @@ async def send_final_report(
     scene_clips: list[str | Path] | None = None,
     scenes_info: list[dict[str, Any]] | None = None,
     scene_failures: list[dict[str, Any]] | None = None,
+    made_by: str = "",
 ) -> None:
     path = Path(video_path)
     if not path.is_file():
@@ -281,6 +299,8 @@ async def send_final_report(
                 LOGGER.warning("Không gửi được clip cảnh %d: %s", idx, clip_exc)
 
     caption = _report_caption(title, status_dict)
+    if made_by:
+        caption = f"{caption}\n{made_by}"[:1024]
     method = "sendDocument" if path.stat().st_size > TELEGRAM_UPLOAD_LIMIT else "sendVideo"
 
     if bot is not None:
@@ -342,6 +362,7 @@ async def send_video_to_telegram(
     scenes_info: list[dict[str, Any]] | None = None,
     scene_failures: list[dict[str, Any]] | None = None,
     postprocess_note: str = "",
+    made_by: str = "",
 ) -> None:
     path = Path(video_path)
     if not path.is_file():
@@ -399,8 +420,10 @@ async def send_video_to_telegram(
         if note_safe:
             full_caption += f"\n{note_safe}"
 
+    if made_by:
+        full_caption += f"\n{made_by}"
     await _send_single_video_file(
-        path, full_caption, bot, chat_id, token, _flow_buttons(path, with_publish=True)
+        path, full_caption[:1024], bot, chat_id, token, _flow_buttons(path, with_publish=True)
     )
     await _send_scene_failure_notice(scene_failures or [], bot)
 

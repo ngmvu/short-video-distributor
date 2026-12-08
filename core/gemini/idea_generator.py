@@ -940,7 +940,7 @@ dialogue. Keep the specified character personas consistent. Return only JSON mat
     "social_posts": {
       "tiktok": {"title": "<title>", "caption": "<caption>", "hashtags": "<hashtags>"},
       "facebook": {"title": "<title>", "caption": "<caption for the PERSONAL Facebook profile>", "hashtags": "<hashtags>"},
-      "facebook_page": {"title": "<title>", "caption": "<caption for the Facebook FANPAGE: different opening line and angle from the personal one, ends with a comment bait>", "hashtags": "<5-7 hashtags, at least 4 not used in the personal facebook post>"},
+      "facebook_page": {"title": "<title>", "caption": "<caption for the Facebook FANPAGE: different opening line and angle from the personal one, ends with a comment bait>", "hashtags": "#reelsfb"},
       "youtube": {"title": "<title>", "caption": "<caption>", "hashtags": "<hashtags>"}
     }
   }

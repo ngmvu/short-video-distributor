@@ -205,7 +205,7 @@ TELEGRAM_BOT_COMMANDS = [
     BotCommand("log", "Xem log: crawl thoại, lỗi, mới nhất"),
     BotCommand("account", "Tài khoản Flow: tên, kiểm tra phiên đăng nhập"),
     BotCommand("check_api", "Kiểm tra kết nối API Facebook & YouTube trước khi đăng"),
-    BotCommand("don_dep", "Dọn dẹp xóa video trong storage/downloads giải phóng bộ nhớ"),
+    BotCommand("don_dep", "Dọn dẹp: xóa video trong storage/downloads + Downloads của Windows"),
     BotCommand("code", "Vibe code qua Antigravity: nhắn yêu cầu sửa code ngay từ Telegram"),
     BotCommand("server", "Trạng thái server, dừng worker ngầm, restart"),
 ]

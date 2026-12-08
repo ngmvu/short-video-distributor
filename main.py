@@ -151,10 +151,12 @@ async def _process_one(
         except Exception:
             pass
 
+    made_by = ""
     try:
         video_path = await generate_video(item_id, idea)
     finally:  # also when every account failed
-        await _report_flow_accounts(item, bot)
+        made_by = await _report_flow_accounts(item, bot)
+    made_by_kwargs = {"made_by": made_by} if made_by else {}
     scene_clips = get_scene_clips_for_item(item_id, video_path)
     scene_failures = get_scene_failures_for_item(item_id)
     failure_kwargs = {"scene_failures": scene_failures} if scene_failures else {}
@@ -188,6 +190,7 @@ async def _process_one(
                     item_id,
                 )
         extra_kwargs = {"postprocess_note": postprocess_note} if postprocess_note else {}
+        extra_kwargs.update(made_by_kwargs)
         try:
             if scene_clips:
                 await send_video_to_telegram(
@@ -242,6 +245,9 @@ async def _process_one(
         }
         for platform in ("tiktok", "facebook", "youtube")
     }
+    from core import fb_captions
+
+    platform_configs["facebook"]["hashtags"] = fb_captions.facebook_hashtags("page")  # API = the Page
     statuses = await asyncio.to_thread(
         publish_to_social,
         str(video_path),
@@ -280,6 +286,7 @@ async def _process_one(
             scene_clips=scene_clips,
             scenes_info=idea.get("scenes"),
             **failure_kwargs,
+            **made_by_kwargs,
         )
     else:
         await send_final_report(
@@ -288,6 +295,7 @@ async def _process_one(
             statuses,
             bot=bot,
             **failure_kwargs,
+            **made_by_kwargs,
         )
     if postprocess_note and bot is not None:
         try:
@@ -303,11 +311,15 @@ async def _process_one(
     LOGGER.info("Processed approved video %s at %s.", item_id, video_path)
 
 
-async def _report_flow_accounts(item: dict[str, Any], bot: Bot | None) -> None:
-    """Tell Telegram which Flow accounts failed in the run that just ended. Never raises."""
+async def _report_flow_accounts(item: dict[str, Any], bot: Bot | None) -> str:
+    """Tell Telegram which Flow accounts (by email) failed / made the video in the run that just ended.
+    Returns the "👤 Tạo bằng tài khoản Flow: <email>" line for the video message. Never raises."""
+    from core.tele.notifier import made_by_text
+
     runs = pop_account_runs_for_item(item["id"])
+    made_by = made_by_text(runs)
     if not runs or bot is None:
-        return
+        return made_by
     title = str(item.get("idea", {}).get("title") or item["id"])
     try:
         await bot.send_message(
@@ -317,6 +329,7 @@ async def _report_flow_accounts(item: dict[str, Any], bot: Bot | None) -> None:
         )
     except Exception:  # noqa: BLE001 - a report must not hide the video or the real error
         LOGGER.warning("Không gửi được báo cáo tài khoản Flow lên Telegram.", exc_info=True)
+    return made_by
 
 
 async def _publish_scheduled_item(

@@ -9,7 +9,6 @@ Names shown in Telegram: FB_PERSONAL_NAME / FB_PAGE_NAME in .env.
 from __future__ import annotations
 
 import difflib
-import hashlib
 import logging
 import os
 import re
@@ -21,11 +20,8 @@ LOGGER = logging.getLogger("short_video_distributor.fb_captions")
 ACCOUNTS = ("personal", "page")
 ACCOUNT_ICONS = {"personal": "👤", "page": "📄"}
 MAX_CAPTION_SIMILARITY = 0.6  # difflib ratio of the two captions (hashtags excluded)
-MAX_SHARED_TAGS = 0.4  # share of the Page's hashtags that may also be on the personal post
-PAGE_TAG_POOL = (
-    "khihaihuoc", "khilay", "haikhi", "cuoibebung", "videohai", "giaitri", "hainhat",
-    "cuoiradieu", "khithongminh", "chuyenthuongngay", "haivl", "xuhuong", "reelsviet", "cuoixiu",
-)
+# Facebook hashtags are fixed, not made up per video: #reelsfb + the channel's own tag.
+FB_BASE_TAG = "reelsfb"
 
 
 def account_name(account: str) -> str:
@@ -44,9 +40,9 @@ def _plain(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", text)
 
 
-def brand_tag() -> str:
-    """#KhiMocTV from FB_PAGE_NAME (empty when no name is set)."""
-    name = os.getenv("FB_PAGE_NAME", "").strip()
+def channel_tag(account: str = "page") -> str:
+    """#KhiMocTV / #NguyenMinhVu from FB_PAGE_NAME / FB_PERSONAL_NAME (empty when no name is set)."""
+    name = os.getenv("FB_PAGE_NAME" if account == "page" else "FB_PERSONAL_NAME", "").strip()
     if not name:
         return ""
     words = unicodedata.normalize("NFD", name)
@@ -54,10 +50,15 @@ def brand_tag() -> str:
     return "".join(w[:1].upper() + w[1:] for w in re.findall(r"[A-Za-z0-9]+", words))
 
 
-def _tags(raw: Any) -> list[str]:
-    from core.social_uploader import parse_hashtags
+def brand_tag() -> str:
+    """The Page's tag (#KhiMocTV)."""
+    return channel_tag("page")
 
-    return [t for t in parse_hashtags(raw or "") if t.lower() != "shorts"]
+
+def facebook_hashtags(account: str) -> list[str]:
+    """Hashtags of a Facebook post: always just #reelsfb + #<channel name>."""
+    tag = channel_tag(account)
+    return [FB_BASE_TAG] + ([tag] if tag and tag.lower() != FB_BASE_TAG else [])
 
 
 def _strip_tags(text: str) -> str:
@@ -71,12 +72,13 @@ def personal_post(idea: dict[str, Any]) -> dict[str, Any]:
     caption = str(fb.get("caption") or idea.get("caption") or yt.get("caption") or idea.get("title") or "").strip()
     return {
         "caption": _strip_tags(caption),
-        "hashtags": _tags(fb.get("hashtags") or idea.get("hashtags") or yt.get("hashtags")),
+        "hashtags": facebook_hashtags("personal"),
     }
 
 
 def check_distinct(personal: dict[str, Any], page: dict[str, Any]) -> list[str]:
-    """Why the Page post is too close to the personal one (empty list = fine)."""
+    """Why the Page caption is too close to the personal one (empty list = fine). Hashtags are fixed
+    per account (#reelsfb + channel tag), so only the captions are compared."""
     problems = []
     a, b = _strip_tags(personal.get("caption", "")), _strip_tags(page.get("caption", ""))
     if not b:
@@ -87,17 +89,11 @@ def check_distinct(personal: dict[str, Any], page: dict[str, Any]) -> list[str]:
         ratio = difflib.SequenceMatcher(None, _plain(a), _plain(b)).ratio()
         if ratio > MAX_CAPTION_SIMILARITY:
             problems.append(f"caption giống {ratio:.0%}")
-    mine = {t.lower() for t in personal.get("hashtags", [])}
-    theirs = [t.lower() for t in page.get("hashtags", [])]
-    if len(theirs) < 3:
-        problems.append("Page cần ít nhất 3 hashtag")
-    elif sum(t in mine for t in theirs) / len(theirs) > MAX_SHARED_TAGS:
-        problems.append("hashtag trùng quá nhiều")
     return problems
 
 
 def _fallback_page_post(idea: dict[str, Any], personal: dict[str, Any]) -> dict[str, Any]:
-    """Page post built from other parts of the script, with hashtags the personal post does not use."""
+    """Page post built from other parts of the script."""
     quote = str(idea.get("viral_quote") or "").strip().strip('"')
     hook = str(idea.get("hook_summary") or idea.get("title") or "").strip()
     name = account_name("page")
@@ -106,13 +102,7 @@ def _fallback_page_post(idea: dict[str, Any], personal: dict[str, Any]) -> dict[
         lines.append(f"Tình huống: {hook}")
     lines.append("Đoạn cuối mới là đỉnh — xem hết nhé! 👀")
     lines.append(f"👉 Theo dõi {name} để xem khỉ lầy mỗi ngày!" if name != "Page" else "👉 Theo dõi Page để xem khỉ lầy mỗi ngày!")
-    mine = {t.lower() for t in personal.get("hashtags", [])}
-    seed = int(hashlib.sha1(str(idea.get("title") or "").encode("utf-8")).hexdigest(), 16)
-    pool = [t for t in PAGE_TAG_POOL if t not in mine]
-    start = seed % max(1, len(pool))
-    picked = (pool[start:] + pool[:start])[:5]
-    brand = brand_tag()
-    hashtags = ([brand] if brand and brand.lower() not in mine else []) + picked
+    hashtags = facebook_hashtags("page")
     return {"caption": "\n".join(lines), "hashtags": hashtags, "source": "mẫu dự phòng"}
 
 
@@ -123,20 +113,13 @@ def page_post(idea: dict[str, Any], personal: dict[str, Any] | None = None) -> d
     personal = personal or personal_post(idea)
     own = (idea.get("social_posts") or {}).get("facebook_page")
     if isinstance(own, dict) and own.get("caption"):
-        post = {"caption": _strip_tags(str(own["caption"])), "hashtags": _tags(own.get("hashtags")),
+        post = {"caption": _strip_tags(str(own["caption"])), "hashtags": facebook_hashtags("page"),
                 "source": "kịch bản"}
-        brand = brand_tag()
-        if brand and brand.lower() not in {t.lower() for t in post["hashtags"]}:
-            post["hashtags"].append(brand)
         problems = check_distinct(personal, post)
         if not problems:
             return post
         LOGGER.info("Caption Page của kịch bản chưa đạt: %s — dùng mẫu dự phòng.", "; ".join(problems))
-    post = _fallback_page_post(idea, personal)
-    problems = check_distinct(personal, post)
-    if problems:  # e.g. the personal post already uses the whole pool
-        post["hashtags"] = [t for t in post["hashtags"] if t.lower() not in {h.lower() for h in personal["hashtags"]}]
-    return post
+    return _fallback_page_post(idea, personal)
 
 
 def full_text(post: dict[str, Any]) -> str:

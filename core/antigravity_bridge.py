@@ -313,7 +313,8 @@ def build_antigravity_script_prompt(
 
     personal = f" ({fb_captions.account_name('personal')})" if os.getenv("FB_PERSONAL_NAME", "").strip() else ""
     page = fb_captions.account_name("page")
-    brand = f", có #{fb_captions.brand_tag()}" if fb_captions.brand_tag() else ""
+    personal_tag = f" #{fb_captions.channel_tag('personal')}" if fb_captions.channel_tag("personal") else ""
+    page_tag = f" #{fb_captions.channel_tag('page')}" if fb_captions.channel_tag("page") else ""
 
     return (
         f"Bạn là biên kịch hài cho dự án tại `{ROOT_DIR}`.\n"
@@ -336,8 +337,8 @@ def build_antigravity_script_prompt(
         '     "social_posts": {\n'
         '       "youtube": {"title": "<tiêu đề Shorts <= 90 ký tự>", "caption": "<mô tả + câu mồi comment>", "hashtags": "#Shorts #..."},\n'
         '       "tiktok": {"title": "<tiêu đề>", "caption": "<caption ngắn kiểu TikTok + emoji>", "hashtags": "#xuhuong #..."},\n'
-        f'       "facebook": {{"title": "<tiêu đề>", "caption": "<caption cho FB cá nhân{personal}: giọng kể chuyện thân mật>", "hashtags": "#reelsfb #..."}},\n'
-        f'       "facebook_page": {{"title": "<tiêu đề>", "caption": "<caption cho Fanpage {page}: KHÁC HẲN bản cá nhân (khác câu mở, khác góc kể), mở bằng câu chốt hài nhất, cuối có câu mồi comment + mời theo dõi Page>", "hashtags": "<5–7 hashtag, ít nhất 4 cái KHÔNG có ở bản cá nhân{brand}>"}}\n'
+        f'       "facebook": {{"title": "<tiêu đề>", "caption": "<caption cho FB cá nhân{personal}: giọng kể chuyện thân mật>", "hashtags": "#reelsfb{personal_tag}"}},\n'
+        f'       "facebook_page": {{"title": "<tiêu đề>", "caption": "<caption cho Fanpage {page}: KHÁC HẲN bản cá nhân (khác câu mở, khác góc kể), mở bằng câu chốt hài nhất, cuối có câu mồi comment + mời theo dõi Page>", "hashtags": "#reelsfb{page_tag}"}}\n'
         '     },\n'
         '     "engagement_prompt": "<câu mồi comment>",\n'
         '     "viral_score": 8.5,\n'

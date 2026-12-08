@@ -477,18 +477,14 @@ async def handle_callback(query: Any, update_id: int | None = None) -> None:
         return
 
     if action == "cln:3":
-        deleted, freed = await asyncio.to_thread(clean_downloads, 3)
-        note = (
-            f"✅ Đã xóa <b>{deleted}</b> file cũ (&gt;3 ngày), giải phóng <b>{_fmt_bytes(freed)}</b>."
-            if deleted
-            else "ℹ️ Không có file nào cũ hơn 3 ngày trong storage/downloads."
-        )
+        deleted, freed, failed = await asyncio.to_thread(clean_all, 3)
+        note = clean_result_note(deleted, freed, failed, "file cũ (&gt;3 ngày)")
         await query.answer("Đã dọn xong" if deleted else "Không có file cũ")
         await _edit(query, cleanup_text(note), cleanup_keyboard())
         return
 
     if action == "cln:all":
-        total_files, total_bytes, _, _ = downloads_stats()
+        total_files, total_bytes = await asyncio.to_thread(cleanup_totals)
         if not total_files:
             await query.answer("Thư mục đang trống")
             await _edit(query, cleanup_text("ℹ️ Không có video nào để xóa."), cleanup_keyboard())
@@ -496,8 +492,10 @@ async def handle_callback(query: Any, update_id: int | None = None) -> None:
         await query.answer()
         await _edit(
             query,
-            f"⚠️ <b>Xác nhận xóa TẤT CẢ {total_files} file ({_fmt_bytes(total_bytes)}) trong storage/downloads?</b>\n"
-            "Hành động này không thể hoàn tác (file .gitkeep được giữ lại).",
+            f"⚠️ <b>Xác nhận xóa TẤT CẢ {total_files} file ({_fmt_bytes(total_bytes)})?</b>\n"
+            "Gồm mọi file trong storage/downloads và các file VIDEO trong thư mục Downloads của Windows "
+            "(ảnh, nhạc, zip… và thư mục con trong Downloads được giữ nguyên).\n"
+            "Hành động này không thể hoàn tác.",
             InlineKeyboardMarkup(
                 [
                     [
@@ -510,8 +508,8 @@ async def handle_callback(query: Any, update_id: int | None = None) -> None:
         return
 
     if action == "cln:all!":
-        deleted, freed = await asyncio.to_thread(clean_downloads, 0)
-        note = f"✅ Đã xóa toàn bộ <b>{deleted}</b> file, giải phóng <b>{_fmt_bytes(freed)}</b>."
+        deleted, freed, failed = await asyncio.to_thread(clean_all, 0)
+        note = clean_result_note(deleted, freed, failed, "file")
         await query.answer(f"Đã xóa {deleted} file")
         await _edit(query, cleanup_text(note), cleanup_keyboard())
         return
@@ -531,16 +529,46 @@ def _fmt_bytes(num_bytes: int) -> str:
     return f"{num_bytes} B"
 
 
-def downloads_stats(directory: Path | None = None, old_days: int = 3) -> tuple[int, int, int, int]:
+# 📥 The Windows Downloads folder: Chrome / Flow downloads land there too. Only video files go,
+# only at its top level (subfolders and other files — photos, audio, zips — are never touched).
+VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv", ".m4v", ".avi", ".crdownload"}
+
+
+def user_downloads_dir() -> Path | None:
+    """~/Downloads (or CLEANUP_USER_DOWNLOADS; "off" to skip it)."""
+    raw = os.getenv("CLEANUP_USER_DOWNLOADS", "").strip()
+    if raw.lower() in {"0", "off", "false", "no"}:
+        return None
+    path = Path(raw).expanduser() if raw else Path.home() / "Downloads"
+    try:
+        if not path.is_dir() or path.resolve() == DOWNLOADS_DIR.resolve():
+            return None
+    except OSError:
+        return None
+    return path
+
+
+def _cleanable_files(root: Path, videos_only: bool) -> list[Path]:
+    if not root.is_dir():
+        return []
+    entries = root.iterdir() if videos_only else root.rglob("*")
+    try:
+        return [
+            p for p in entries
+            if p.is_file() and p.name != ".gitkeep" and (not videos_only or p.suffix.lower() in VIDEO_EXTS)
+        ]
+    except OSError:
+        return []
+
+
+def downloads_stats(
+    directory: Path | None = None, old_days: int = 3, videos_only: bool = False
+) -> tuple[int, int, int, int]:
     """Return (total_files, total_bytes, old_files, old_bytes) under storage/downloads (skipping .gitkeep)."""
     root = directory or DOWNLOADS_DIR
-    if not root.is_dir():
-        return 0, 0, 0, 0
     cutoff = time.time() - old_days * 86_400
     total_files = total_bytes = old_files = old_bytes = 0
-    for path in root.rglob("*"):
-        if not path.is_file() or path.name == ".gitkeep":
-            continue
+    for path in _cleanable_files(root, videos_only):
         try:
             st = path.stat()
         except OSError:
@@ -553,42 +581,99 @@ def downloads_stats(directory: Path | None = None, old_days: int = 3) -> tuple[i
     return total_files, total_bytes, old_files, old_bytes
 
 
-def clean_downloads(older_than_days: int = 0, directory: Path | None = None) -> tuple[int, int]:
-    """Delete files in storage/downloads (keeping .gitkeep). Returns (deleted_count, freed_bytes)."""
+def _unlink(path: Path) -> None:
+    try:
+        path.unlink()
+    except PermissionError:  # read-only file on Windows: clear the flag and try again
+        os.chmod(path, 0o666)
+        path.unlink()
+
+
+def clean_folder(
+    older_than_days: int = 0, directory: Path | None = None, videos_only: bool = False
+) -> tuple[int, int, list[str]]:
+    """Delete the files (keeping .gitkeep). Returns (deleted_count, freed_bytes, names that could not
+    be deleted — e.g. a video still open in a player / being merged)."""
     root = directory or DOWNLOADS_DIR
-    if not root.is_dir():
-        return 0, 0
     cutoff = time.time() - older_than_days * 86_400 if older_than_days > 0 else float("inf")
     deleted = freed = 0
-    for path in list(root.rglob("*")):
-        if not path.is_file() or path.name == ".gitkeep":
-            continue
+    failed: list[str] = []
+    for path in _cleanable_files(root, videos_only):
         try:
             st = path.stat()
             if older_than_days > 0 and st.st_mtime >= cutoff:
                 continue
-            path.unlink()
+            _unlink(path)
             deleted += 1
             freed += st.st_size
-        except OSError:
+        except FileNotFoundError:
             continue
-    # Clean empty subdirectories inside storage/downloads
-    for sub in sorted((p for p in root.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
-        try:
-            if not any(sub.iterdir()):
-                sub.rmdir()
-        except OSError:
-            pass
+        except OSError as exc:
+            LOGGER.warning("Không xóa được %s: %s", path, exc)
+            failed.append(path.name)
+    if not videos_only:  # empty subfolders inside storage/downloads
+        for sub in sorted((p for p in root.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
+            try:
+                if not any(sub.iterdir()):
+                    sub.rmdir()
+            except OSError:
+                pass
+    return deleted, freed, failed
+
+
+def clean_downloads(older_than_days: int = 0, directory: Path | None = None) -> tuple[int, int]:
+    """Delete files in storage/downloads (keeping .gitkeep). Returns (deleted_count, freed_bytes)."""
+    deleted, freed, _failed = clean_folder(older_than_days, directory)
     return deleted, freed
 
 
+def cleanup_targets() -> list[tuple[str, Path, bool]]:
+    """(label, folder, videos_only) of everything the 🧹 menu cleans."""
+    targets = [("📁 storage/downloads (video Flow, clip cảnh, file tạm)", DOWNLOADS_DIR, False)]
+    user_dir = user_downloads_dir()
+    if user_dir is not None:
+        targets.append((f"📥 Downloads của Windows — chỉ file video ({user_dir})", user_dir, True))
+    return targets
+
+
+def clean_all(older_than_days: int = 0) -> tuple[int, int, list[str]]:
+    deleted = freed = 0
+    failed: list[str] = []
+    for _label, folder, videos_only in cleanup_targets():
+        d, f, bad = clean_folder(older_than_days, folder, videos_only)
+        deleted, freed, failed = deleted + d, freed + f, failed + bad
+    return deleted, freed, failed
+
+
+def cleanup_totals() -> tuple[int, int]:
+    files = size = 0
+    for _label, folder, videos_only in cleanup_targets():
+        total_files, total_bytes, _, _ = downloads_stats(folder, videos_only=videos_only)
+        files, size = files + total_files, size + total_bytes
+    return files, size
+
+
+def clean_result_note(deleted: int, freed: int, failed: list[str], what: str) -> str:
+    note = (
+        f"✅ Đã xóa <b>{deleted}</b> {what}, giải phóng <b>{_fmt_bytes(freed)}</b>."
+        if deleted else f"ℹ️ Không có {what} nào để xóa."
+    )
+    if failed:
+        names = ", ".join(html.escape(n) for n in failed[:5]) + (" …" if len(failed) > 5 else "")
+        note += f"\n⚠️ Không xóa được <b>{len(failed)}</b> file (đang được mở/dùng?): {names}"
+    return note
+
+
 def cleanup_text(note: str = "") -> str:
-    total_files, total_bytes, old_files, old_bytes = downloads_stats()
-    lines = [
-        "🧹 <b>Dọn dẹp bộ nhớ — storage/downloads</b>",
-        f"📁 Tổng số file video/tạm: <b>{total_files}</b> file (<b>{_fmt_bytes(total_bytes)}</b>)",
-        f"🕒 File cũ hơn 3 ngày: <b>{old_files}</b> file (<b>{_fmt_bytes(old_bytes)}</b>)",
-    ]
+    lines = ["🧹 <b>Dọn dẹp bộ nhớ</b>"]
+    for label, folder, videos_only in cleanup_targets():
+        total_files, total_bytes, old_files, old_bytes = downloads_stats(folder, videos_only=videos_only)
+        lines += [
+            "",
+            html.escape(label),
+            f"   Tổng: <b>{total_files}</b> file (<b>{_fmt_bytes(total_bytes)}</b>) · "
+            f"cũ hơn 3 ngày: <b>{old_files}</b> file (<b>{_fmt_bytes(old_bytes)}</b>)",
+        ]
     if note:
         lines += ["", note]
     return "\n".join(lines)

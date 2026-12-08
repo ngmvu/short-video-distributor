@@ -110,13 +110,23 @@ def _meme_line(config: dict[str, Any]) -> str:
     )
 
 
+def writer_label() -> str:
+    """Who writes the scripts right now: 🤖 Antigravity (/y → bộ viết) or ✨ Gemini (also the fallback)."""
+    from core import antigravity_bridge as ag
+
+    if ag.script_writer_mode() != ag.WRITER_ANTIGRAVITY:
+        return "✨ Gemini"
+    return "🤖 Antigravity" if ag.is_bridge_configured() else "✨ Gemini (🤖 Antigravity chưa kết nối)"
+
+
 def config_text(config: dict[str, Any], now: datetime | None = None) -> str:
+    writer = writer_label()
     on = config.get("enabled")
     slots = ", ".join(config.get("slots", [])) or "chưa có — bấm ➕ Thêm giờ"
     lines = [
         f"🗓 <b>Lịch đăng tự động</b> ({ps.platforms_label(config)}) — " + ("🟢 ĐANG BẬT" if on else "⚪ ĐANG TẮT"),
         f"⏰ Giờ đăng mỗi ngày: <b>{html.escape(slots)}</b>",
-        f"✍️ Gemini viết ý tưởng trước giờ đăng: <b>{config.get('lead_hours')} tiếng</b>",
+        f"✍️ {writer} viết ý tưởng trước giờ đăng: <b>{config.get('lead_hours')} tiếng</b>",
         f"💡 Số ý tưởng mỗi khung: <b>{config.get('ideas_per_slot')}</b> (bạn chọn 1 để duyệt)",
         f"🏷 Chủ đề: <b>{html.escape(config.get('topic') or 'lấy từ 🧠 Kho ý tưởng (/y)')}</b>"
         + ("" if config.get("topic") else f" — còn <b>{idea_bank.stats()['total']}</b> ý chưa dùng"),
@@ -128,7 +138,7 @@ def config_text(config: dict[str, Any], now: datetime | None = None) -> str:
         _platform_line(config, "tiktok"),
         _meme_line(config),
         f"🤖 Không duyệt sau <b>{_auto_label(config.get('auto_approve_minutes'))}</b> → "
-        "tự duyệt ý tưởng Gemini chấm điểm cao nhất"
+        "tự duyệt ý tưởng chấm điểm viral cao nhất"
         if int(config.get("auto_approve_minutes") or 0) > 0
         else "🤖 Tự duyệt khi bạn không bấm: <b>Tắt</b>",
     ]
@@ -152,7 +162,7 @@ def config_text(config: dict[str, Any], now: datetime | None = None) -> str:
     skill_label = f"SKILL {skill_store.skill_version()}".strip() + (" (import /skill)" if skill_store.is_imported() else "")
     lines.append(
         "\nQuy trình: tới giờ → ý bạn tự gõ vào 🧠 kho (nếu có), không thì 🐒 quét video hài khỉ mới từ 📡 nguồn "
-        f"→ tách voice → Gemini rút tình huống & viết theo {skill_label} → gửi Tele, bạn bấm 🗓 Duyệt "
+        f"→ tách voice → {writer} rút tình huống & viết theo {skill_label} → gửi Tele, bạn bấm 🗓 Duyệt "
         "(hoặc tự duyệt) → Flow tạo video → xóa logo TỪNG CẢNH rồi ghép → 🎭 chèn meme (nếu bật) → "
         "ghép outro (nơi nào bật) → mỗi nơi đăng theo ⏰ giờ riêng (giờ khung + độ lệch bấm ở hàng ⏰): "
         "YouTube hẹn giờ ngay trên YouTube; 👤 FB cá nhân (gửi Tele), 📄 Page, TikTok chờ tới giờ thì bot đăng. "
@@ -181,7 +191,7 @@ def _day_title(day: Any, today: Any) -> str:
 def _plan_status(row: dict[str, Any]) -> str:
     state = row["state"]
     if state == "waiting":
-        return f"⏳ Chưa có video — Gemini viết ý tưởng lúc {row['generate_at']:%H:%M %d/%m}"
+        return f"⏳ Chưa có video — {writer_label()} viết ý tưởng lúc {row['generate_at']:%H:%M %d/%m}"
     if state == "writing":
         return "✍️ Đang viết ý tưởng…"
     if state == "choosing":
@@ -509,7 +519,7 @@ async def handle_callback(query: Any) -> None:
         when = ps.describe_time(publish_at.isoformat())
         await query.answer("🐒 Đang quét video hài khỉ…")
         await query.message.reply_text(
-            f"🐒 Đang quét video hài khỉ mới từ 📡 nguồn → tách voice → Gemini viết kịch bản cho bài {when}… "
+            f"🐒 Đang quét video hài khỉ mới từ 📡 nguồn → tách voice → {writer_label()} viết kịch bản cho bài {when}… "
             "(khoảng 2–5 phút, xong sẽ gửi lên đây để duyệt)"
         )
         ps.mark_generated(publish_at)
@@ -660,7 +670,7 @@ async def generate_for_slot(
             await bot.send_message(
                 chat_id=chat_id,
                 text=(
-                    f"❌ Gemini chưa viết được ý tưởng cho bài đăng {when} sau {GENERATE_ATTEMPTS} lần thử: "
+                    f"❌ Chưa viết được ý tưởng cho bài đăng {when} ({writer_label()}, {GENERATE_ATTEMPTS} lần thử): "
                     f"{html.escape(str(exc)[:300])}"
                 ),
                 parse_mode=ParseMode.HTML,
