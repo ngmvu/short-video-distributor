@@ -147,10 +147,22 @@ def sanitize_flow_prompt(prompt: str) -> str:
 
 def rewrite_policy_safe_prompt(prompt: str, attempt: int = 1) -> str:
     """Rewrite a Flow video prompt that was flagged by Flow's policy filter so it can be retried
-    on the same account. Keeps characters (@khi, @nguoi), positions, setting, and comic intent,
-    while softening any wording/action that could trigger safety filters.
+    on the same account. Prefers local Antigravity Bridge (0 Gemini API key), falling back to
+    Gemini API and keyword sanitization only if Antigravity is unavailable.
     """
     sanitized = sanitize_flow_prompt(prompt)
+    try:
+        from core import antigravity_bridge as ag
+
+        if ag.is_bridge_configured():
+            rewritten = ag.rewrite_policy_safe_prompt_with_antigravity(sanitized, attempt=attempt)
+            rewritten = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", rewritten).strip()
+            if rewritten and len(rewritten) >= 20:
+                LOGGER.info("Đã dùng Antigravity sửa lại prompt vi phạm chính sách (lần %d).", attempt)
+                return sanitize_flow_prompt(rewritten)
+    except Exception as exc:  # noqa: BLE001
+        LOGGER.warning("Antigravity chưa sửa được prompt vi phạm chính sách (%s); thử Gemini API dự phòng.", exc)
+
     instruction = (
         "Google Flow just rejected the video prompt below with: "
         "'This generation might violate our policies. Please try a different prompt.'\n"

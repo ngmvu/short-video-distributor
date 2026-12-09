@@ -541,11 +541,13 @@ class FlowPolicyRewriteRetryTests(unittest.TestCase):
         from core.gemini import idea_generator as ig
 
         raw = "Man and monkey arguing angrily about money"
-        with patch.object(ig, "_call_gemini_api", return_value="Man and monkey chatting playfully in a warm shop"):
+        with patch("core.antigravity_bridge.is_bridge_configured", return_value=False), \
+                patch.object(ig, "_call_gemini_api", return_value="Man and monkey chatting playfully in a warm shop"):
             rewritten = ig.rewrite_policy_safe_prompt(raw, attempt=1)
         self.assertEqual(rewritten, "Man and monkey chatting playfully in a warm shop")
 
-        with patch.object(ig, "_call_gemini_api", side_effect=RuntimeError("offline")):
+        with patch("core.antigravity_bridge.is_bridge_configured", return_value=False), \
+                patch.object(ig, "_call_gemini_api", side_effect=RuntimeError("offline")):
             fallback = ig.rewrite_policy_safe_prompt(raw, attempt=1)
         self.assertNotIn("arguing", fallback.lower())
         self.assertIn("chatting playfully", fallback.lower())

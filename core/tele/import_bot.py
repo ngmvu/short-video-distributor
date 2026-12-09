@@ -189,8 +189,20 @@ def _caption_buttons(token: str) -> list[InlineKeyboardButton]:
     ]
 
 
-def actions_markup(token: str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([_logo_buttons(token), _caption_buttons(token)])
+def _remake_buttons(token: str) -> list[InlineKeyboardButton]:
+    return [
+        InlineKeyboardButton(
+            "🎬 Remake hài @khi & @nguoi (🤖 Antigravity)",
+            callback_data=f"{CALLBACK_PREFIX}rmk:{token}",
+        )
+    ]
+
+
+def actions_markup(token: str, include_remake: bool = True) -> InlineKeyboardMarkup:
+    rows = [_logo_buttons(token), _caption_buttons(token)]
+    if include_remake:
+        rows.append(_remake_buttons(token))
+    return InlineKeyboardMarkup(rows)
 
 
 def flow_video_markup(video: str | Path, with_publish: bool = False) -> InlineKeyboardMarkup | None:
@@ -200,7 +212,7 @@ def flow_video_markup(video: str | Path, with_publish: bool = False) -> InlineKe
         return None
     token = register(video)
     if with_publish:
-        return actions_markup(token)
+        return actions_markup(token, include_remake=False)
     return InlineKeyboardMarkup([_logo_buttons(token)])
 
 
@@ -279,6 +291,7 @@ def preview_markup(token: str, entry: dict[str, Any]) -> InlineKeyboardMarkup:
                 InlineKeyboardButton("🚀 Đăng ngay", callback_data=f"{CALLBACK_PREFIX}pub:{token}"),
                 InlineKeyboardButton("🗓 Thêm vào lịch đăng", callback_data=f"{CALLBACK_PREFIX}sch:{token}"),
             ],
+            _remake_buttons(token),
             [InlineKeyboardButton("✖️ Đóng", callback_data=f"{CALLBACK_PREFIX}close:{token}")],
         ]
     )
@@ -576,7 +589,7 @@ async def handle_callback(query: Any) -> None:
     if entry is None or (action != "close" and _video_path(entry) is None):
         await query.answer("Video này không còn trong storage/downloads, hãy import lại.", show_alert=True)
         return
-    if action in {"cap", "agc", "pub"} and token in _busy:
+    if action in {"cap", "agc", "pub", "rmk"} and token in _busy:
         await query.answer("⏳ Đang xử lý, chờ chút…")
         return
 
@@ -609,6 +622,11 @@ async def handle_callback(query: Any) -> None:
         return
     if action in {"sch", "pv"} or action.startswith(("at_", "ok_")):
         await _slot_callback(query, action, token, entry)
+        return
+    if action == "rmk":
+        await query.answer("🎬 Đang gửi video sang 🤖 Antigravity xem & remake kịch bản…")
+        _busy.add(token)
+        _spawn(_remake_with_antigravity(query.message, token))
         return
     if action == "agc":
         await query.answer("🎙 Đang tách giọng → 🤖 Antigravity viết caption…")
@@ -648,6 +666,92 @@ def _markup_for_cleaned(output: Path, source_token: str | None = None) -> Inline
         entry = _update(token, **{k: source[k] for k in CARRY_FIELDS if k in source}) or {}
         return preview_markup(token, entry)
     return actions_markup(token)
+
+
+async def _remake_with_antigravity(message: Any, token: str) -> None:
+    """Transcribe (optional) → send imported video to local Antigravity to watch & remake into a funnier
+    @khi & @nguoi Flow script with matching setting → send draft straight to Telegram."""
+    from core import antigravity_bridge as ag
+    from core import upload_captions as uc
+    from core.tele.approval_bot import send_draft_ideas
+
+    status = None
+    try:
+        entry = _get(token) or {}
+        video = _video_path(entry)
+        if video is None:
+            return
+        status = await message.reply_text(
+            "🎬 <b>Đang chuẩn bị remake video cho @khi &amp; @nguoi…</b>\n"
+            "🎙 Đang bóc lời thoại (Whisper) để Antigravity nắm chính xác từng câu…",
+            parse_mode=ParseMode.HTML,
+        )
+        transcript = entry.get("transcript") if isinstance(entry.get("transcript"), dict) else None
+        if transcript is None:
+            try:
+                transcript = await asyncio.to_thread(uc.transcribe_video, video)
+                transcript["segments"] = list(transcript.get("segments") or [])[:400]
+                entry = _update(token, transcript=transcript) or entry
+            except Exception as exc:  # noqa: BLE001 — Antigravity still watches the video directly
+                LOGGER.warning("Tách giọng trước khi remake %s thất bại: %s", video.name, exc)
+                transcript = {"text": "", "segments": []}
+        transcript_text = str((transcript or {}).get("text") or "").strip()
+
+        try:
+            res = await asyncio.to_thread(
+                ag.dispatch_video_remake_to_antigravity,
+                video,
+                f"rmk_{token}",
+                transcript_text,
+            )
+        except Exception as exc:  # noqa: BLE001
+            await _edit(
+                status,
+                f"❌ <b>Chưa gửi được sang Antigravity:</b> {html.escape(str(exc)[:400])}",
+                actions_markup(token),
+            )
+            return
+
+        conv_short = str(res.get("conversation_id") or "")[:8]
+        out_file = Path(str(res["output_file"]))
+        await _edit(
+            status,
+            f"🤖 <b>Antigravity đang XEM VIDEO gốc &amp; viết kịch bản remake cực hài cho @khi &amp; @nguoi</b>"
+            + (f" (phiên <code>{html.escape(conv_short)}</code>)" if conv_short else "")
+            + f"\n🎞 <code>{html.escape(video.name)}</code>\n"
+            "⏳ Đợi ~30–60 giây, kịch bản 3 cảnh + prompt Flow (khung cảnh khớp video gốc) sẽ tự gửi lên đây…",
+        )
+
+        deadline = asyncio.get_running_loop().time() + 240
+        while asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(2.0)
+            try:
+                ideas = await asyncio.to_thread(ag.consume_output_file, out_file)
+            except Exception as exc:  # noqa: BLE001
+                LOGGER.warning("File JSON remake từ Antigravity (%s) chưa hợp lệ: %s", out_file.name, exc)
+                continue
+            if ideas:
+                await _edit(
+                    status,
+                    f"✅ <b>Antigravity đã xem video &amp; remake xong kịch bản @khi &amp; @nguoi!</b>\n"
+                    f"🎞 Nguồn: <code>{html.escape(video.name)}</code>\n"
+                    "👇 Xem kịch bản &amp; bấm tạo video Flow ở tin nhắn ngay dưới.",
+                )
+                await send_draft_ideas(ideas, bot=message.get_bot())
+                return
+
+        await _edit(
+            status,
+            f"⏱ Quá 4 phút chưa thấy Antigravity ghi xong <code>{html.escape(out_file.name)}</code>. "
+            "Kiểm tra cửa sổ Antigravity trên máy chủ.",
+            actions_markup(token),
+        )
+    except Exception as exc:  # noqa: BLE001
+        LOGGER.exception("Remake video bằng Antigravity thất bại.")
+        if status is not None:
+            await _edit(status, f"❌ Lỗi remake: {html.escape(str(exc)[:400])}", actions_markup(token))
+    finally:
+        _busy.discard(token)
 
 
 async def _ag_captions(message: Any, token: str) -> None:

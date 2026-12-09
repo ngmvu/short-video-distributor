@@ -155,6 +155,50 @@ class AntigravityBridgeTests(unittest.TestCase):
         vibe_bot.cancel(42)
         self.assertFalse(vibe_bot.is_waiting(42))
 
+    def test_video_remake_dispatch_and_import_bot_button(self) -> None:
+        from core.tele import import_bot
+
+        ag.save_bridge_config("127.0.0.1:43210", "secret-csrf", "proj-1", "flash")
+        video = Path(self.tmp.name) / "hai_cho.mp4"
+        video.write_bytes(b"mp4-bytes")
+        fake_resp = MagicMock(status_code=200, content=b"{}")
+        fake_resp.json.return_value = {"conversation": {"id": "conv-rmk1"}}
+        with patch.dict("os.environ", {"ANTIGRAVITY_LS_ADDRESS": "", "ANTIGRAVITY_CSRF_TOKEN": "", "ANTIGRAVITY_PROJECT_ID": ""}), \
+                patch.object(ag.requests, "post", return_value=fake_resp) as post:
+            res = ag.dispatch_video_remake_to_antigravity(video, "rmk_abc", transcript_text="Chú mua rau không")
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["conversation_id"], "conv-rmk1")
+        body = post.call_args.kwargs["json"]
+        self.assertIn("telegram-remake", body["tags"])
+        prompt_sent = body["prompt"][0]["text"]
+        self.assertIn(str(video.resolve()), prompt_sent)
+        self.assertIn("cười đau bụng", prompt_sent.lower())
+        self.assertIn("SET_LOCK", prompt_sent)
+        self.assertIn("Chú mua rau không", prompt_sent)
+
+        # import_bot exposes the remake button on both actions_markup and preview_markup
+        action_cbs = [b.callback_data for row in import_bot.actions_markup("tok1").inline_keyboard for b in row]
+        self.assertIn("imp:rmk:tok1", action_cbs)
+        preview_cbs = [
+            b.callback_data
+            for row in import_bot.preview_markup("tok1", {"video": "hai_cho.mp4"}).inline_keyboard
+            for b in row
+        ]
+        self.assertIn("imp:rmk:tok1", preview_cbs)
+
+    def test_policy_rewrite_prefers_antigravity_before_gemini(self) -> None:
+        from core.gemini import idea_generator as ig
+
+        ag.save_bridge_config("127.0.0.1:43210", "secret-csrf", "proj-1", "flash")
+        with patch.object(
+            ag, "rewrite_policy_safe_prompt_with_antigravity",
+            return_value="Playful scene with @khi on LEFT and @nguoi on RIGHT smiling warmly",
+        ) as ag_rw, patch.object(ig, "_call_gemini_api") as gem:
+            out = ig.rewrite_policy_safe_prompt("Man and monkey arguing angrily", attempt=1)
+        ag_rw.assert_called_once()
+        gem.assert_not_called()
+        self.assertIn("Playful scene", out)
+
     def test_antigravity_meme_finder_reads_logo_free_video_and_falls_back_to_gemini(self) -> None:
         ag.save_bridge_config("127.0.0.1:43210", "secret-csrf", "proj-1", "flash")
         root = Path(self.tmp.name)

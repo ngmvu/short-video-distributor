@@ -513,6 +513,209 @@ def dispatch_vibe_code_to_antigravity(
     return {"ok": True, "conversation_id": conv_id, "output_file": str(out_file)}
 
 
+# ---------------------------------------------------------------- Remake imported video via Antigravity
+
+
+def build_video_remake_prompt(
+    video_path: Path,
+    entry_id: str,
+    transcript_text: str = "",
+) -> str:
+    """Build a prompt for Antigravity to WATCH an imported reference video, upgrade its comedy
+    to be even funnier for @khi & @nguoi (keeping the setting faithful to the reference video),
+    and output Flow-ready 3-scene JSON via write_file (zero terminal commands)."""
+    from core import skill_store
+
+    out_file = output_file_for(entry_id)
+    skill_path = skill_store.active_path()
+    transcript_block = (
+        f"\nLời thoại bóc tự động từ video gốc (tham khảo thêm khi xem):\n{transcript_text.strip()[:2500]}\n"
+        if (transcript_text or "").strip()
+        else ""
+    )
+
+    return (
+        f"Bạn là đạo diễn hài viral cho dự án tại `{ROOT_DIR}`.\n\n"
+        f"NHIỆM VỤ: XEM TRỰC TIẾP video gốc của người khác tại đường dẫn:\n"
+        f"  `{video_path}`\n"
+        f"(Hãy dùng công cụ `read_file` mở thẳng file video đó để xem hình ảnh, bối cảnh, đạo cụ, nhịp hài và biểu cảm!)"
+        f"{transcript_block}\n"
+        "QUY TẮC REMAKE & NÂNG CẤP KỊCH BẢN:\n"
+        f"1. Đọc kỹ file `{skill_path}` và tuân thủ đầy đủ khóa nhân vật (`@khi` bên TRÁI, `@nguoi` bên PHẢI), "
+        "cấu trúc cảnh 10s/cảnh, mốc giây thoại, âm sắc giọng cao lanh lảnh của `@khi`, nụ cười bùng nổ ở cuối, "
+        "an toàn chính sách Google Flow (không bạo lực/nhạy cảm) và không nhạc nền.\n"
+        "2. BÁM SÁT & NÂNG CẤP HÀI CỰC ĐẠI:\n"
+        "   - Nếu video gốc đã rất buồn cười: giữ nguyên cái duyên, nhịp miếng hài và tình huống cốt lõi, chuyển sang "
+        "bộ đôi `@khi` và `@nguoi`.\n"
+        "   - Nếu thấy chỗ nào còn nhạt hoặc chưa đủ bùng nổ: **TỰ DO CHỈNH SỬA, NÂNG CẤP LỜI THOẠI, CÚ BẺ LÁI VÀ BIỂU CẢM "
+        "ĐỂ HÀI NHẤT CÓ THỂ — CƯỜI ĐAU BỤNG LUÔN, CHỈ CÓ HAY HƠN THÔI VÀ LINH HOẠT LÊN!**\n"
+        "   - Không chép y hệt tên kênh/tên người thật trong video gốc.\n"
+        "3. KHUNG CẢNH (SET_LOCK) PHẢI LIÊN QUAN TRỰC TIẾP TỚI VIDEO GỐC:\n"
+        "   - Quan sát bối cảnh thực tế trong video gốc (vd: chợ, quán ăn, tiệm sửa xe, sân nhà, phòng khách, quán cà phê, "
+        "công sở, đường làng, phòng gym, đám cưới...) và đạo cụ trong video gốc.\n"
+        "   - Thiết kế `SET_LOCK` tiếng Anh sáng rõ, tự nhiên, mang đúng không khí & đạo cụ liên quan mật thiết tới video gốc "
+        "(KHÔNG ép cứng về sân nhà nếu video gốc ở bối cảnh khác), đồng thời giữ nguyên trang phục khóa của `@khi` và `@nguoi`.\n"
+        f"4. CHỈ dùng công cụ `write_file` (Overwrite=true) ghi JSON hợp lệ vào đúng đường dẫn `{out_file}` theo cấu trúc:\n"
+        '   {\n'
+        '     "title": "<tên video ngắn, cực hút, gây tò mò>",\n'
+        '     "setting": "<bối cảnh SET_LOCK liên quan trực tiếp tới video gốc>",\n'
+        '     "hook_summary": "<hook>",\n'
+        '     "twist_summary": "<cú chốt lật cực mặn>",\n'
+        '     "viral_quote": "<câu chốt đắt nhất khiến người xem cười đau bụng>",\n'
+        '     "caption": "<caption Facebook hài hước + emoji>",\n'
+        '     "hashtags": "#haihuoc #reelsfb #khibietnoi #chuyendoithuong",\n'
+        '     "engagement_prompt": "<câu mồi comment kích tranh luận>",\n'
+        '     "viral_score": 9.0,\n'
+        '     "youtube_title": "<tiêu đề YouTube Shorts <= 90 ký tự #Shorts>",\n'
+        '     "scenes": [\n'
+        '       {\n'
+        '         "scene_title": "Cảnh 1 — HOOK",\n'
+        '         "duration": "10s",\n'
+        '         "lines": [\n'
+        '           {"speaker": "@nguoi", "text": "<thoại <= 15 chữ>"},\n'
+        '           {"speaker": "@khi", "text": "<thoại <= 15 chữ>"}\n'
+        '         ],\n'
+        '         "type": "dialogue",\n'
+        '         "prompt": "<Prompt Veo/Flow tiếng Anh đầy đủ theo SKILL.md, khung cảnh & đạo cụ khớp video gốc>"\n'
+        '       }\n'
+        '     ]\n'
+        '   }\n'
+        "5. QUAN TRỌNG: KHÔNG chạy bất kỳ lệnh terminal nào (`run_command`). Bot Telegram đang tự động theo dõi file JSON đó "
+        "và sẽ gửi bản nháp kịch bản + nút tạo video Flow lên Telegram ngay sau khi bạn ghi xong file."
+    )
+
+
+def dispatch_video_remake_to_antigravity(
+    video_path: Path,
+    entry_id: str,
+    transcript_text: str = "",
+    model: str | None = None,
+    timeout: int = 20,
+) -> dict[str, Any]:
+    """Create a local Antigravity conversation to watch `video_path` and write a funnier @khi & @nguoi Flow script."""
+    cfg = load_bridge_config()
+    if not cfg["ls_address"] or not cfg["csrf_token"]:
+        raise AntigravityBridgeError(
+            "Chưa có thông tin kết nối Antigravity (storage/antigravity_bridge.json). "
+            "Hãy mở Antigravity IDE trên máy chủ và chạy scripts/save_antigravity_bridge.py từ phiên Antigravity."
+        )
+
+    resolved_video = Path(video_path).resolve()
+    out_file = output_file_for(entry_id)
+    try:
+        out_file.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+    prompt_text = build_video_remake_prompt(resolved_video, entry_id, transcript_text=transcript_text)
+    body: dict[str, Any] = {
+        "title": f"Remake video hài: {resolved_video.stem[:42]}",
+        "model": (model or cfg["model"] or "flash").strip(),
+        "tags": ["telegram-remake", "automation"],
+        "prompt": [{"text": prompt_text}],
+    }
+    if cfg["project_id"]:
+        body["projectId"] = cfg["project_id"]
+
+    url = f"http://{cfg['ls_address']}/product.v1.ConversationService/CreateConversation"
+    headers = {
+        "Content-Type": "application/json",
+        "Connect-Protocol-Version": "1",
+        "x-antigravity-csrf-token": cfg["csrf_token"],
+    }
+    try:
+        resp = requests.post(url, json=body, headers=headers, timeout=timeout)
+    except requests.RequestException as exc:
+        raise AntigravityBridgeError(
+            f"Không kết nối được tới Antigravity cục bộ ({cfg['ls_address']}): {exc}"
+        ) from exc
+
+    if resp.status_code != 200:
+        raise AntigravityBridgeError(
+            f"Antigravity từ chối yêu cầu (HTTP {resp.status_code}): {resp.text[:200]}"
+        )
+    data = resp.json() if resp.content else {}
+    conv = data.get("conversation") if isinstance(data, dict) else {}
+    conv_id = str((conv or {}).get("id") or "")
+    LOGGER.info("Đã đẩy video '%s' sang Antigravity remake conversation %s.", resolved_video.name, conv_id)
+    return {"ok": True, "conversation_id": conv_id, "output_file": str(out_file)}
+
+
+# ---------------------------------------------------------------- Flow policy prompt rewrite via Antigravity
+
+
+def policy_rewrite_output_file_for(req_id: str) -> Path:
+    safe_id = "".join(ch for ch in (req_id or "pol") if ch.isalnum() or ch in {"-", "_"})[:24] or "pol"
+    return STORAGE_DIR / f"antigravity_policy_{safe_id}.txt"
+
+
+def rewrite_policy_safe_prompt_with_antigravity(
+    prompt: str,
+    attempt: int = 1,
+    timeout_seconds: int = 90,
+    http_timeout: int = 20,
+) -> str:
+    """Use local Antigravity (0 Gemini API key) to rewrite a Flow prompt flagged for policy violation."""
+    import uuid
+
+    cfg = load_bridge_config()
+    if not cfg["ls_address"] or not cfg["csrf_token"]:
+        raise AntigravityBridgeError("Chưa cấu hình Antigravity bridge.")
+
+    req_id = f"{attempt}_{uuid.uuid4().hex[:8]}"
+    out_file = policy_rewrite_output_file_for(req_id)
+    try:
+        out_file.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+    instruction = (
+        "Google Flow vừa từ chối prompt tạo video dưới đây với lỗi:\n"
+        "'Lượt tạo này có thể vi phạm các chính sách của chúng tôi. Vui lòng thử một câu lệnh khác.'\n"
+        f"Đây là lần sửa an toàn #{attempt}. Hãy viết lại prompt để VƯỢT QUA BỘ LỌC AN TOÀN GOOGLE FLOW 100%:\n"
+        "- GIỮ NGUYÊN toàn bộ tag nhân vật (`@khi` bên TRÁI, `@nguoi` bên PHẢI, `@Voice_Khi`, `@Voice_Nguoi`), "
+        "trang phục, bối cảnh, định dạng Veo/Flow và tinh thần hài hước tiếng Việt.\n"
+        "- XÓA hoặc LÀM MỀM mọi từ/hành động có thể bị filter hiểu nhầm là xung đột/bạo lực/nhạy cảm: "
+        "cãi nhau/arguing/fighting/anger/scolding/furious, chỉ tay gay gắt, tiền mặt/lừa đảo/nợ nần, "
+        "vũ khí/cầm cờ-lê giơ cao, chửi bới/xúc phạm, động vật khó chịu... Chuyển thành không khí hài hước, "
+        "vui vẻ, thân thiện cho mọi lứa tuổi.\n"
+        "- Nếu câu thoại tiếng Việt có từ hơi gắt, làm mềm nhẹ mà vẫn giữ nguyên miếng hài.\n"
+        f"- CHỈ dùng công cụ `write_file` (Overwrite=true) ghi DUY NHẤT nội dung prompt đã sửa (không markdown ```, "
+        f"không giải thích) vào đúng file:\n  `{out_file}`\n"
+        "- KHÔNG chạy bất kỳ lệnh terminal nào (`run_command`).\n\n"
+        f"PROMPT GỐC BỊ TỪ CHỐI:\n{prompt}"
+    )
+    body: dict[str, Any] = {
+        "title": f"Sửa prompt Flow vi phạm (lần {attempt})",
+        "model": cfg["model"] or "flash",
+        "tags": ["telegram-policy-fix", "automation"],
+        "prompt": [{"text": instruction}],
+    }
+    if cfg["project_id"]:
+        body["projectId"] = cfg["project_id"]
+
+    url = f"http://{cfg['ls_address']}/product.v1.ConversationService/CreateConversation"
+    headers = {
+        "Content-Type": "application/json",
+        "Connect-Protocol-Version": "1",
+        "x-antigravity-csrf-token": cfg["csrf_token"],
+    }
+    try:
+        resp = requests.post(url, json=body, headers=headers, timeout=http_timeout)
+    except requests.RequestException as exc:
+        raise AntigravityBridgeError(f"Không gọi được Antigravity sửa prompt: {exc}") from exc
+    if resp.status_code != 200:
+        raise AntigravityBridgeError(f"Antigravity trả HTTP {resp.status_code}: {resp.text[:200]}")
+
+    deadline = time.monotonic() + max(10, timeout_seconds)
+    while time.monotonic() < deadline:
+        text = consume_vibe_output_file(out_file)
+        if text:
+            return text
+        time.sleep(1.5)
+    raise AntigravityBridgeError(f"Hết {timeout_seconds}s chờ Antigravity sửa prompt vi phạm chính sách.")
+
+
 # ---------------------------------------------------------------- Funniest moment & meme picking via Antigravity
 
 
