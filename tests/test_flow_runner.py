@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import json
 import re
@@ -519,3 +519,95 @@ class FlowProfileQualityTests(unittest.TestCase):
             self.assertIsNone(fr._preferred_quality_pattern().search('720p'))
         with mock.patch.object(flow_ui, 'get_runtime_pref', return_value='720'):
             self.assertTrue(fr._preferred_quality_pattern().search('720p'))
+
+
+class FlowPolicyRewriteRetryTests(unittest.TestCase):
+    def test_vietnamese_policy_error_tile_is_detected(self) -> None:
+        import asyncio
+        from unittest.mock import AsyncMock, MagicMock
+        from core import flow_runner as fr
+
+        self.assertIn("có thể vi phạm các chính sách", fr._POLICY_BLOCK_TEXTS)
+        page = MagicMock()
+        page.evaluate = AsyncMock(return_value=1)
+        locator = MagicMock()
+        locator.count = AsyncMock(return_value=0)
+        page.get_by_text.return_value = locator
+        hits = asyncio.run(fr._count_policy_block_messages(page))
+        self.assertEqual(hits, 1)
+
+    def test_rewrite_policy_safe_prompt_softens_and_uses_gemini(self) -> None:
+        from unittest.mock import patch
+        from core.gemini import idea_generator as ig
+
+        raw = "Man and monkey arguing angrily about money"
+        with patch("core.antigravity_bridge.is_bridge_configured", return_value=False), \
+                patch.object(ig, "_call_gemini_api", return_value="Man and monkey chatting playfully in a warm shop"):
+            rewritten = ig.rewrite_policy_safe_prompt(raw, attempt=1)
+        self.assertEqual(rewritten, "Man and monkey chatting playfully in a warm shop")
+
+        with patch("core.antigravity_bridge.is_bridge_configured", return_value=False), \
+                patch.object(ig, "_call_gemini_api", side_effect=RuntimeError("offline")):
+            fallback = ig.rewrite_policy_safe_prompt(raw, attempt=1)
+        self.assertNotIn("arguing", fallback.lower())
+        self.assertIn("chatting playfully", fallback.lower())
+
+    def test_policy_violation_rewrites_prompt_and_retries_on_same_account(self) -> None:
+        import asyncio
+        import tempfile
+        from unittest.mock import AsyncMock, MagicMock, patch
+        from core import flow_runner as fr, flow_ui
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            auth = root / "auth.json"
+            auth.write_text("{}", encoding="utf-8")
+            clip_ok = root / "scene1.mp4"
+            clip_ok.write_bytes(b"mp4")
+            profiles = [
+                fr.FlowProfile(name="a", auth_file=auth, profile_dir=root / "pa", project_url="https://flow.google/p/1"),
+                fr.FlowProfile(name="b", auth_file=auth, profile_dir=root / "pb", project_url="https://flow.google/p/2"),
+            ]
+            idea = {
+                "title": "Test",
+                "scenes": [{"prompt": "Man and monkey arguing", "dialogue": "Chú ơi", "duration": "10s"}],
+            }
+            fake_context = MagicMock()
+            fake_context.pages = [MagicMock()]
+            fake_context.close = AsyncMock()
+            fake_browser = MagicMock()
+            fake_browser.new_context = AsyncMock(return_value=fake_context)
+            fake_browser.close = AsyncMock()
+            fake_pw = MagicMock()
+            fake_pw.chromium.launch = AsyncMock(return_value=fake_browser)
+            fake_pw_cm = MagicMock()
+            fake_pw_cm.__aenter__ = AsyncMock(return_value=fake_pw)
+            fake_pw_cm.__aexit__ = AsyncMock(return_value=False)
+
+            used_profiles: list[str] = []
+            used_prompts: list[str] = []
+
+            async def fake_generate_one_clip(*args, **kwargs):
+                used_profiles.append(kwargs.get("profile_name", ""))
+                used_prompts.append(args[4])
+                if len(used_prompts) == 1:
+                    raise fr.FlowPolicyViolationError("Lượt tạo này có thể vi phạm các chính sách của chúng tôi.")
+                return clip_ok
+
+            with patch.object(fr, "list_flow_profiles", return_value=profiles), \
+                    patch.object(fr, "async_playwright", return_value=fake_pw_cm), \
+                    patch.object(fr, "_generate_one_clip", side_effect=fake_generate_one_clip), \
+                    patch.object(flow_ui, "flow_settings", return_value=flow_ui.FlowSettings(
+                        mode="scene", input_mode="ingredients", aspect_ratio="9:16",
+                        video_model="Omni 1.1 Flash", resolution="720p", duration="10",
+                        output_count="1", download_quality="1080", attach_voice=False,
+                    )), \
+                    patch("core.gemini.idea_generator.rewrite_policy_safe_prompt",
+                          return_value="Man and monkey chatting playfully") as rewriter:
+                clips = asyncio.run(fr.generate_video_clips("item-1", idea))
+
+        self.assertEqual(clips, [clip_ok])
+        rewriter.assert_called_once()
+        # Both attempts ran on the SAME profile 'a' (never switched to 'b')
+        self.assertEqual(used_profiles, ["a", "a"])
+        self.assertEqual(used_prompts[1], "Man and monkey chatting playfully")

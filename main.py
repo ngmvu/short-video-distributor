@@ -6,6 +6,7 @@ import json
 import logging
 import sys
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from filelock import FileLock
@@ -26,6 +27,7 @@ from core.flow_runner import (
     generate_video,
     get_scene_failures_for_item,
     get_scene_clips_for_item,
+    pop_account_runs_for_item,
     read_approved_queue,
 )
 from core.gemini.idea_generator import _normalize_social_posts, generate_ideas
@@ -41,7 +43,7 @@ from core.storage import (
     save_video_social_metadata,
     write_json_atomic,
 )
-from core.tele.notifier import send_final_report, send_video_to_telegram
+from core.tele.notifier import format_account_report, send_final_report, send_video_to_telegram
 
 LOGGER = logging.getLogger("short_video_distributor")
 WORKFLOW_STATUS_FILE = STORAGE_DIR / "workflow_status.json"
@@ -65,6 +67,60 @@ async def generate_and_send(
     LOGGER.info("Generated %s idea(s); sending Telegram approval messages.", len(ideas))
     await send_draft_ideas(ideas, bot=bot)
     LOGGER.info("Sent %s ideas to the configured Telegram chat.", len(ideas))
+
+
+def _postprocess_video(
+    video_path: Path,
+    item: dict[str, Any],
+    scene_clips: list[Path],
+    publish: bool,
+) -> tuple[Path, dict[str, Any] | None, str]:
+    """Remove Gemini watermark first (per-scene then merge), then splice meme on the clean video.
+
+    Runs for Antigravity-generated scripts (both Telegram-only and publish) and for any published
+    multi-scene or meme-enabled item. Never splices a meme if logo removal fails.
+    """
+    from core.antigravity_bridge import is_antigravity_idea
+    from core.publish_schedule import add_meme, load_config, meme_choice, prepare_video
+    from core.watermark import LogoNotRemovedError, is_logo_free
+
+    idea = item.get("idea") if isinstance(item.get("idea"), dict) else {}
+    is_ag = is_antigravity_idea(idea) or bool(idea.get("auto_meme"))
+    if not publish and not is_ag:
+        return video_path, None, ""
+
+    cfg = load_config()
+    configured_meme = meme_choice(cfg)
+    explicit_choice = str(idea.get("meme_choice") or "").strip()
+    if explicit_choice:
+        want_meme = explicit_choice != "off"
+        resolved_choice = explicit_choice
+    else:
+        want_meme = is_ag or (publish and configured_meme != "off")
+        resolved_choice = "auto" if is_ag else configured_meme
+    if len(scene_clips) <= 1 and not want_meme:
+        return video_path, None, ""
+
+    try:
+        clean_path = prepare_video(Path(video_path), cfg, scene_clips)
+    except LogoNotRemovedError as exc:
+        LOGGER.error("%s", exc)
+        note = f"⚠️ Không xóa được logo ✦ nên chưa ghép meme: {str(exc)[:250]}" if want_meme else ""
+        return video_path, None, note
+
+    if not want_meme or not is_logo_free(clean_path):
+        return clean_path, None, ""
+
+    final_path, meme_info = add_meme(clean_path, {**cfg, "meme": resolved_choice}, idea)
+    if isinstance(meme_info, dict) and meme_info.get("name"):
+        note = f"🧽 Đã xóa logo ✦ & 🎭 ghép meme \"{meme_info['name']}\" ở giây {float(meme_info['at']):.1f}"
+        if meme_info.get("reason"):
+            note += f" — {str(meme_info['reason'])[:200]}"
+    elif isinstance(meme_info, dict) and meme_info.get("error"):
+        note = f"🧽 Đã xóa logo ✦ xong (⚠️ chưa ghép được meme: {str(meme_info['error'])[:200]})"
+    else:
+        note = "🧽 Đã xóa logo ✦ (kho meme trống nên chưa ghép meme)"
+    return final_path, meme_info, note
 
 
 async def _process_one(
@@ -95,7 +151,12 @@ async def _process_one(
         except Exception:
             pass
 
-    video_path = await generate_video(item_id, idea)
+    made_by = ""
+    try:
+        video_path = await generate_video(item_id, idea)
+    finally:  # also when every account failed
+        made_by = await _report_flow_accounts(item, bot)
+    made_by_kwargs = {"made_by": made_by} if made_by else {}
     scene_clips = get_scene_clips_for_item(item_id, video_path)
     scene_failures = get_scene_failures_for_item(item_id)
     failure_kwargs = {"scene_failures": scene_failures} if scene_failures else {}
@@ -114,6 +175,22 @@ async def _process_one(
     )
     if not item_publish:
         acknowledge_processed(item_id)
+        postprocess_note = ""
+        if not isinstance(item.get("schedule"), dict):
+            raw_name = video_path.name
+            video_path, _, postprocess_note = await asyncio.to_thread(
+                _postprocess_video, video_path, item, scene_clips, False
+            )
+            if video_path.name != raw_name:
+                await asyncio.to_thread(
+                    save_video_social_metadata,
+                    video_path.name,
+                    social_posts,
+                    idea.get("title", ""),
+                    item_id,
+                )
+        extra_kwargs = {"postprocess_note": postprocess_note} if postprocess_note else {}
+        extra_kwargs.update(made_by_kwargs)
         try:
             if scene_clips:
                 await send_video_to_telegram(
@@ -122,6 +199,7 @@ async def _process_one(
                     bot,
                     scene_clips=scene_clips,
                     scenes_info=idea.get("scenes"),
+                    **extra_kwargs,
                     **failure_kwargs,
                 )
             else:
@@ -129,18 +207,33 @@ async def _process_one(
                     str(video_path),
                     idea["title"],
                     bot,
+                    **extra_kwargs,
                     **failure_kwargs,
                 )
             LOGGER.info("Sent approved video %s (and %d scene clips) to Telegram.", item_id, len(scene_clips))
         except Exception as tg_exc:
             LOGGER.warning(
-                "Đã tạo và ghép xong video tại '%s' nhưng gửi qua Telegram bị nghẽn mạng (%s). Bạn có thể xem/đăng trực tiếp trên Web UI!",
+                "Đã tạo và ghép xong video tại '%s' nhưng gửi qua Telegram bị nghẽn mạng (%s).",
                 video_path,
                 tg_exc,
             )
+        if isinstance(item.get("schedule"), dict):
+            await _publish_scheduled_item(item, video_path, bot, scene_clips)
         return
 
     acknowledge_processed(item_id)
+    raw_name = video_path.name
+    video_path, meme_info, postprocess_note = await asyncio.to_thread(
+        _postprocess_video, video_path, item, scene_clips, True
+    )
+    if video_path.name != raw_name:
+        await asyncio.to_thread(
+            save_video_social_metadata,
+            video_path.name,
+            social_posts,
+            idea.get("title", ""),
+            item_id,
+        )
     platform_configs = {
         platform: {
             "enabled": True,
@@ -152,6 +245,9 @@ async def _process_one(
         }
         for platform in ("tiktok", "facebook", "youtube")
     }
+    from core import fb_captions
+
+    platform_configs["facebook"]["hashtags"] = fb_captions.facebook_hashtags("page")  # API = the Page
     statuses = await asyncio.to_thread(
         publish_to_social,
         str(video_path),
@@ -168,6 +264,7 @@ async def _process_one(
             "video": video_path.name,
             "video_name": video_path.name,
             "published_at": datetime.now(timezone.utc).isoformat(),
+            **({"meme": meme_info} if meme_info else {}),
             "platform_configs": {
                 platform: {
                     "enabled": True,
@@ -189,6 +286,7 @@ async def _process_one(
             scene_clips=scene_clips,
             scenes_info=idea.get("scenes"),
             **failure_kwargs,
+            **made_by_kwargs,
         )
     else:
         await send_final_report(
@@ -197,8 +295,154 @@ async def _process_one(
             statuses,
             bot=bot,
             **failure_kwargs,
+            **made_by_kwargs,
         )
+    if postprocess_note and bot is not None:
+        try:
+            from html import escape
+
+            await bot.send_message(
+                chat_id=get_setting("TELEGRAM_CHAT_ID"),
+                text=escape(postprocess_note),
+                parse_mode=ParseMode.HTML,
+            )
+        except Exception:  # noqa: BLE001
+            LOGGER.warning("Không gửi được thông báo ghép meme lên Telegram.", exc_info=True)
     LOGGER.info("Processed approved video %s at %s.", item_id, video_path)
+
+
+async def _report_flow_accounts(item: dict[str, Any], bot: Bot | None) -> str:
+    """Tell Telegram which Flow accounts (by email) failed / made the video in the run that just ended.
+    Returns the "👤 Tạo bằng tài khoản Flow: <email>" line for the video message. Never raises."""
+    from core.tele.notifier import made_by_text
+
+    runs = pop_account_runs_for_item(item["id"])
+    made_by = made_by_text(runs)
+    if not runs or bot is None:
+        return made_by
+    title = str(item.get("idea", {}).get("title") or item["id"])
+    try:
+        await bot.send_message(
+            chat_id=get_setting("TELEGRAM_CHAT_ID"),
+            text=format_account_report(title, runs),
+            parse_mode=ParseMode.HTML,
+        )
+    except Exception:  # noqa: BLE001 - a report must not hide the video or the real error
+        LOGGER.warning("Không gửi được báo cáo tài khoản Flow lên Telegram.", exc_info=True)
+    return made_by
+
+
+async def _publish_scheduled_item(
+    item: dict[str, Any], video_path: Path, bot: Bot | None, scene_clips: list[Path] | None = None
+) -> None:
+    """Auto-publish slot (/lich): logo off each scene → merge → 🎭 meme → outro → upload, report back."""
+    from html import escape
+
+    from core.publish_schedule import apply_move, describe_time, publish_scheduled
+
+    item = await asyncio.to_thread(apply_move, item)  # 🔁 moved to another slot while being made
+    title = str(item.get("idea", {}).get("title") or item["id"])
+    if item["schedule"].get("manual"):  # 🔁 pushed out of a full day: you post it by hand
+        await _send_manual_slot_pack(item, Path(video_path), bot, scene_clips)
+        return
+    slot = describe_time(item["schedule"]["publish_at"])
+    now_post = bool(item["schedule"].get("now"))  # 🚀 Đăng ngay (not a 🗓 slot)
+    icon = "🚀" if now_post else "🗓"
+    try:
+        status = await asyncio.to_thread(publish_scheduled, item, Path(video_path), scene_clips)
+    except Exception as exc:  # noqa: BLE001
+        LOGGER.exception("Đăng YouTube theo lịch thất bại cho %s.", item["id"])
+        status = {"success": False, "error": str(exc)}
+    report_statuses: dict[str, Any] = {} if status.get("skipped") else {"youtube": status}
+    for platform in ("facebook", "facebook_page", "tiktok"):
+        if isinstance(status.get(platform), dict):
+            report_statuses[platform] = status[platform]
+    await asyncio.to_thread(
+        save_publish_report,
+        {
+            "item_id": item["id"],
+            "title": title,
+            "video": status.get("video") or Path(video_path).name,
+            "video_name": status.get("video") or Path(video_path).name,
+            "published_at": datetime.now(timezone.utc).isoformat(),
+            "source": "now" if now_post else "schedule",
+            "schedule": item["schedule"],
+            "statuses": report_statuses,
+        },
+    )
+    def outro_note(flag: Any) -> str:
+        return " (có outro)" if flag else " (không outro)"
+
+    if status.get("skipped"):  # YouTube turned off in 🗓 Lịch đăng
+        text = f"{icon} <b>{escape(title)}</b>"
+    elif status.get("success"):
+        when = (
+            f"công khai lúc {slot}" if status.get("publish_at")
+            else "đã công khai ngay" + ("" if now_post else " (quá giờ hẹn)")
+        )
+        text = (
+            f"{icon} <b>YouTube</b>{outro_note(status.get('outro'))} — {escape(title)}\n"
+            f"✅ Đã tải lên, {when}.\n{escape(str(status.get('url') or ''))}"
+        )
+    else:
+        reason = status.get("error") or status.get("message") or "không rõ lỗi"
+        what = "Đăng ngay" if now_post else f"Đăng theo lịch {slot}"
+        text = f"{icon} <b>YouTube</b> — {escape(title)}\n❌ {what} thất bại: {escape(str(reason)[:400])}"
+    from core.publish_schedule import target_status_line
+
+    for target in ("facebook", "facebook_page", "tiktok"):
+        if isinstance(status.get(target), dict):
+            text += "\n\n" + target_status_line(target, status[target])
+    fb_status = status.get("facebook")
+    meme = status.get("meme")
+    if isinstance(meme, dict) and meme.get("name"):
+        text += f"\n\n🎭 Meme <b>{escape(str(meme['name']))}</b> chèn ở giây {float(meme['at']):.1f}"
+        text += f" — {escape(str(meme.get('reason') or '')[:200])}" if meme.get("reason") else ""
+    elif isinstance(meme, dict) and meme.get("error"):
+        text += f"\n\n🎭 ⚠️ Không chèn được meme (đã đăng không meme): {escape(str(meme['error'])[:200])}"
+    if bot is None:
+        return
+    chat_id = get_setting("TELEGRAM_CHAT_ID")
+    try:
+        await bot.send_message(
+            chat_id=chat_id, text=text, parse_mode=ParseMode.HTML,
+            disable_web_page_preview=True,
+        )
+    except Exception:  # noqa: BLE001
+        LOGGER.warning("Không gửi được kết quả đăng theo lịch lên Telegram.", exc_info=True)
+
+    if isinstance(fb_status, dict) and fb_status.get("manual") and not fb_status.get("pending"):
+        await _send_facebook_manual_pack(bot, chat_id, title, fb_status)
+
+
+async def _send_manual_slot_pack(
+    item: dict[str, Any], video_path: Path, bot: Bot | None, scene_clips: list[Path] | None = None
+) -> None:
+    """A slot video pushed out by 🔁 (no free time left that day): logo off, then the video + a caption
+    per target go to Telegram for you to post whenever you like."""
+    from core.publish_schedule import prepare_video, schedule_targets
+    from core.tele.notifier import send_manual_post_pack
+
+    try:
+        video = await asyncio.to_thread(prepare_video, video_path, item["schedule"], scene_clips)
+    except Exception:  # noqa: BLE001 — still hand over the raw video
+        LOGGER.warning("Không xóa được logo video tự đăng %s.", item["id"], exc_info=True)
+        video = video_path
+    if bot is None:
+        return
+    await send_manual_post_pack(
+        bot, get_setting("TELEGRAM_CHAT_ID"), str(item.get("idea", {}).get("title") or item["id"]), video,
+        item.get("idea") or {}, schedule_targets(item["schedule"]),
+        header="📨 Video bị đổi khỏi lịch (hôm đó hết giờ trống) — tự đăng khi bạn muốn",
+    )
+
+
+async def _send_facebook_manual_pack(
+    bot: Bot, chat_id: str, title: str, fb_status: dict[str, Any]
+) -> None:
+    from core.tele.notifier import send_facebook_manual_pack
+
+    await send_facebook_manual_pack(bot, chat_id, title, fb_status)
 
 
 async def _notify_processing_failure(item_id: str, bot: Bot | None) -> None:
@@ -248,6 +492,33 @@ async def _cancel_policy_blocked_item(
         )
 
 
+def _still_queued(item_id: str) -> bool:
+    """The list is read once when the worker starts; skip items deleted from Telegram meanwhile."""
+    if any(isinstance(item, dict) and item.get("id") == item_id for item in read_approved_queue()):
+        return True
+    LOGGER.info("Bỏ qua kịch bản %s: đã bị xoá khỏi hàng đợi.", item_id)
+    return False
+
+
+def _queue_in_order(skip_failed_ids: set[str] | None = None) -> Any:
+    """Queue items one by one, re-reading the queue before each, so a 🗓 slot video approved while
+    another renders (put ahead by its post time — storage._slot_queue_position) is made next."""
+    tried: set[str] = set()
+    while True:
+        item = next(
+            (
+                i for i in read_approved_queue()
+                if isinstance(i, dict) and i.get("id") and i["id"] not in tried
+                and (skip_failed_ids is None or i["id"] not in skip_failed_ids)
+            ),
+            None,
+        )
+        if item is None:
+            return
+        tried.add(item["id"])
+        yield item
+
+
 async def process_queue(
     bot: Bot | None = None,
     publish: bool = True,
@@ -264,7 +535,9 @@ async def process_queue(
             return
         failures: list[str] = []
         if bot is not None:
-            for item in items:
+            for item in _queue_in_order(skip_failed_ids):
+                if not _still_queued(item["id"]):
+                    continue
                 try:
                     await _process_one(item, bot, publish=publish)
                 except FlowAuthError as auth_error:
@@ -303,7 +576,9 @@ async def process_queue(
                         skip_failed_ids.add(item["id"])
         else:
             async with Bot(get_setting("TELEGRAM_BOT_TOKEN")) as standalone_bot:
-                for item in items:
+                for item in _queue_in_order(skip_failed_ids):
+                    if not _still_queued(item["id"]):
+                        continue
                     try:
                         await _process_one(item, standalone_bot, publish=publish)
                     except FlowAuthError as auth_error:

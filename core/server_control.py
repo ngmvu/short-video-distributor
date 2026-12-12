@@ -279,7 +279,58 @@ def relaunch_command(procs: list[ProcInfo], self_pid: int | None = None) -> list
     return [python_executable(), str(ROOT_DIR / "main.py"), *sys.argv[1:]]
 
 
-def _popen_detached(cmd: list[str], log_path: Path, env: dict[str, str] | None = None) -> subprocess.Popen:
+class _DetachedHandle:
+    """Minimal Popen-like handle returned when launching via Windows Task Scheduler."""
+
+    def __init__(self, pid: int = 0) -> None:
+        self.pid = pid
+
+
+def _launch_via_schtasks(cmd: list[str], log_path: Path) -> _DetachedHandle:
+    """Launch `cmd` through a one-shot Scheduled Task in the current user's interactive session.
+
+    Processes started this way run outside GitHub Actions Runner's Job Object (so they survive
+    when the deploy job finishes) while still having desktop access for Chrome / Google Flow.
+    Uses a tiny VBS -> `python -m core.server_control launch` hop instead of `cmd.exe >>`
+    because `cmd.exe` redirection holds an exclusive write lock on dashboard.log on Windows.
+    """
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    spec_file = STORAGE_DIR / "relaunch_cmd.json"
+    vbs_file = STORAGE_DIR / "relaunch.vbs"
+    spec_file.write_text(json.dumps({"cmd": cmd, "log": str(log_path)}, ensure_ascii=False), encoding="utf-8")
+    launcher = subprocess.list2cmdline(
+        [python_executable(), "-m", "core.server_control", "launch", "--spec", str(spec_file)]
+    )
+    vbs_cmd = launcher.replace('"', '""')
+    vbs_content = (
+        'Set shell = CreateObject("WScript.Shell")\r\n'
+        f'shell.CurrentDirectory = "{str(ROOT_DIR).replace(chr(34), chr(34) * 2)}"\r\n'
+        f'shell.Run "{vbs_cmd}", 0, False\r\n'
+    )
+    vbs_file.write_text(vbs_content, encoding="utf-8")
+
+    task_name = "ShortVideoBot-Server"
+    subprocess.run(
+        [
+            "schtasks", "/Create", "/TN", task_name,
+            "/TR", f'wscript.exe "{vbs_file}"',
+            "/SC", "ONCE", "/ST", "00:00", "/RL", "LIMITED", "/F",
+        ],
+        capture_output=True, text=True, check=True, timeout=30, creationflags=_NO_WINDOW,
+    )
+    subprocess.run(
+        ["schtasks", "/Run", "/TN", task_name],
+        capture_output=True, text=True, check=True, timeout=30, creationflags=_NO_WINDOW,
+    )
+    return _DetachedHandle(0)
+
+
+def _popen_detached(cmd: list[str], log_path: Path, env: dict[str, str] | None = None) -> subprocess.Popen | _DetachedHandle:
+    if os.name == "nt" and (os.environ.get("GITHUB_ACTIONS") or os.environ.get("RUNNER_NAME")):
+        try:
+            return _launch_via_schtasks(cmd, log_path)
+        except (OSError, subprocess.SubprocessError) as exc:
+            LOGGER.warning("Không khởi chạy được qua schtasks (%s), thử Popen trực tiếp.", exc)
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("ab", buffering=0) as log:
         kwargs = dict(cwd=ROOT_DIR, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
@@ -292,19 +343,47 @@ def _popen_detached(cmd: list[str], log_path: Path, env: dict[str, str] | None =
     raise RuntimeError("unreachable")
 
 
-def request_restart(chat_id: str | int, self_pid: int | None = None) -> list[str]:
-    """Spawn the detached restart helper. Returns the command that will be relaunched."""
+def deploy_relaunch_command(procs: list[ProcInfo]) -> list[str]:
+    """What an auto-deploy restarts: the dashboard when it runs (it starts the listener), else the
+    running listener's own command, else the dashboard (the normal way to start the server)."""
+    items = project_processes(procs)
+    dashboard = [python_executable(), str(ROOT_DIR / "web_app.py")]
+    if any(item.role == ROLE_DASHBOARD for item in items):
+        return dashboard
+    listener = next((item for item in collapse_launchers(items) if item.role == ROLE_LISTENER), None)
+    if listener is not None:
+        import shlex
+
+        parts = [part.strip('"') for part in shlex.split(listener.proc.cmd, posix=False)]
+        script = next((i for i, part in enumerate(parts) if part.lower().endswith("main.py")), None)
+        if script is not None:
+            return [python_executable(), str(ROOT_DIR / "main.py"), *parts[script + 1:]]
+    return dashboard
+
+
+def request_restart(
+    chat_id: str | int,
+    self_pid: int | None = None,
+    relaunch: list[str] | None = None,
+    note: str = "",
+    inline: bool = False,
+) -> list[str]:
+    """Spawn the detached restart helper (or run inline when called from deploy.py).
+    Returns the command that will be relaunched. `note` (HTML) is added to the Telegram message."""
     self_pid = self_pid or os.getpid()
-    procs = list_processes()
-    relaunch = relaunch_command(procs, self_pid)
+    if relaunch is None:
+        relaunch = relaunch_command(list_processes(), self_pid)
     RESTART_MARKER_FILE.parent.mkdir(parents=True, exist_ok=True)
     RESTART_MARKER_FILE.write_text(
         json.dumps(
-            {"chat_id": str(chat_id), "requested_at": int(time.time()), "relaunch": relaunch},
+            {"chat_id": str(chat_id), "requested_at": int(time.time()), "relaunch": relaunch, "note": note},
             ensure_ascii=False,
         ),
         encoding="utf-8",
     )
+    if inline:
+        _restart_main(relaunch, delay=0.0)
+        return relaunch
     helper = [python_executable(), "-m", "core.server_control", "restart", "--cmd-json", json.dumps(relaunch)]
     _popen_detached(helper, LOG_FILE)
     return relaunch
@@ -399,18 +478,44 @@ def format_started(created: str) -> str:
     return datetime.strptime(match.group(0), "%Y-%m-%dT%H:%M").strftime("%d/%m %H:%M")
 
 
+def _launch_spec(spec_path: Path) -> int:
+    data = json.loads(spec_path.read_text(encoding="utf-8"))
+    cmd = data["cmd"]
+    log_path = Path(data.get("log") or LOG_FILE)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    env = _fresh_env()
+    env.pop("RUNNER_TRACKING_ID", None)
+    env.pop("GITHUB_ACTIONS", None)
+    env.pop("RUNNER_NAME", None)
+    with log_path.open("ab", buffering=0) as log:
+        subprocess.Popen(
+            cmd,
+            cwd=ROOT_DIR,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            creationflags=_NO_WINDOW | _NEW_GROUP,
+        )
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Restart helper for the short-video server.")
     sub = parser.add_subparsers(dest="action", required=True)
     restart = sub.add_parser("restart")
     restart.add_argument("--cmd-json", required=True)
     restart.add_argument("--delay", type=float, default=3.0)
+    launch = sub.add_parser("launch")
+    launch.add_argument("--spec", required=True)
     args = parser.parse_args()
     if args.action == "restart":
         relaunch = json.loads(args.cmd_json)
         if not isinstance(relaunch, list) or not all(isinstance(part, str) for part in relaunch):
             raise SystemExit("--cmd-json must be a JSON list of strings")
         return _restart_main(relaunch, args.delay)
+    if args.action == "launch":
+        return _launch_spec(Path(args.spec))
     return 1
 
 

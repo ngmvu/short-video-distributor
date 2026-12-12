@@ -18,6 +18,7 @@ import logging
 import os
 import subprocess
 import time
+from pathlib import Path
 from typing import Any
 
 from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup
@@ -33,6 +34,9 @@ LOGGER = logging.getLogger("short_video_distributor")
 CALLBACK_PREFIX = "sys:"
 ACCOUNT_COMMANDS = ["account", "accounts", "tai_khoan"]
 SERVER_COMMANDS = ["server", "he_thong"]
+SOCIAL_API_COMMANDS = ["check_api", "checkapi", "kiemtra_api", "mxh"]
+CLEANUP_COMMANDS = ["don_dep", "clean", "xoa_video"]
+DOWNLOADS_DIR = STORAGE_DIR / "downloads"
 CONTROL_STATE_FILE = STORAGE_DIR / "tele_control_state.json"
 
 _background_tasks: set[asyncio.Task] = set()
@@ -262,7 +266,10 @@ def server_keyboard(has_workers: bool, can_run: bool) -> InlineKeyboardMarkup:
     if can_run:
         first_row.append(InlineKeyboardButton("▶️ Chạy hàng đợi", callback_data=f"{CALLBACK_PREFIX}run"))
     rows = [first_row] if first_row else []
-    rows.append([InlineKeyboardButton("🔄 Restart server", callback_data=f"{CALLBACK_PREFIX}rst")])
+    rows.append([
+        InlineKeyboardButton("🧹 Dọn video downloads", callback_data=f"{CALLBACK_PREFIX}cln"),
+        InlineKeyboardButton("🔄 Restart server", callback_data=f"{CALLBACK_PREFIX}rst"),
+    ])
     rows.append(
         [
             InlineKeyboardButton("🔄 Làm mới", callback_data=f"{CALLBACK_PREFIX}srv"),
@@ -293,6 +300,8 @@ async def announce_restart(bot: Bot) -> None:
     if marker.get("stopped") is not None:
         text += f", dừng {int(marker['stopped'])} tiến trình cũ"
     text += ").\nDashboard/bot giờ chạy ngầm, log ở <code>storage/dashboard.log</code>."
+    if marker.get("note"):
+        text += f"\n{marker['note']}"
     try:
         await bot.send_message(chat_id=marker["chat_id"], text=text, parse_mode=ParseMode.HTML)
     except Exception:
@@ -448,4 +457,298 @@ async def handle_callback(query: Any, update_id: int | None = None) -> None:
         await _edit(query, "🔄 Đang khởi động lại server… bot sẽ nhắn khi chạy lại xong.", None)
         return
 
+    if action == "chk_api":
+        await query.answer("⏳ Đang kiểm tra API YouTube & Facebook…")
+        await _edit(query, "⏳ <b>Đang kiểm tra kết nối API YouTube & Facebook…</b>", None)
+        from core.social_uploader import check_social_apis
+
+        results = await asyncio.to_thread(check_social_apis)
+        await _edit(query, format_social_api_report(results), social_api_keyboard())
+        return
+
+    if action == "chk_api_new":
+        await query.answer("⏳ Đang kiểm tra API YouTube & Facebook…")
+        await send_social_api_check(query.message)
+        return
+
+    if action == "cln":
+        await query.answer()
+        await _edit(query, cleanup_text(), cleanup_keyboard())
+        return
+
+    if action == "cln:3":
+        deleted, freed, failed = await asyncio.to_thread(clean_all, 3)
+        note = clean_result_note(deleted, freed, failed, "file cũ (&gt;3 ngày)")
+        await query.answer("Đã dọn xong" if deleted else "Không có file cũ")
+        await _edit(query, cleanup_text(note), cleanup_keyboard())
+        return
+
+    if action == "cln:all":
+        total_files, total_bytes = await asyncio.to_thread(cleanup_totals)
+        if not total_files:
+            await query.answer("Thư mục đang trống")
+            await _edit(query, cleanup_text("ℹ️ Không có video nào để xóa."), cleanup_keyboard())
+            return
+        await query.answer()
+        await _edit(
+            query,
+            f"⚠️ <b>Xác nhận xóa TẤT CẢ {total_files} file ({_fmt_bytes(total_bytes)})?</b>\n"
+            "Gồm mọi file trong storage/downloads và các file VIDEO trong thư mục Downloads của Windows "
+            "(ảnh, nhạc, zip… và thư mục con trong Downloads được giữ nguyên).\n"
+            "Hành động này không thể hoàn tác.",
+            InlineKeyboardMarkup(
+                [
+                    [
+                        InlineKeyboardButton("🗑 Xác nhận xóa HẾT", callback_data=f"{CALLBACK_PREFIX}cln:all!"),
+                        InlineKeyboardButton("⬅️ Thôi", callback_data=f"{CALLBACK_PREFIX}cln"),
+                    ]
+                ]
+            ),
+        )
+        return
+
+    if action == "cln:all!":
+        deleted, freed, failed = await asyncio.to_thread(clean_all, 0)
+        note = clean_result_note(deleted, freed, failed, "file")
+        await query.answer(f"Đã xóa {deleted} file")
+        await _edit(query, cleanup_text(note), cleanup_keyboard())
+        return
+
     await query.answer()
+
+
+# ---------------------------------------------------------------- downloads cleanup
+
+def _fmt_bytes(num_bytes: int) -> str:
+    if num_bytes >= 1024 ** 3:
+        return f"{num_bytes / (1024 ** 3):.2f} GB"
+    if num_bytes >= 1024 ** 2:
+        return f"{num_bytes / (1024 ** 2):.1f} MB"
+    if num_bytes >= 1024:
+        return f"{num_bytes / 1024:.1f} KB"
+    return f"{num_bytes} B"
+
+
+# 📥 The Windows Downloads folder: Chrome / Flow downloads land there too. Only video files go,
+# only at its top level (subfolders and other files — photos, audio, zips — are never touched).
+VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv", ".m4v", ".avi", ".crdownload"}
+
+
+def user_downloads_dir() -> Path | None:
+    """~/Downloads (or CLEANUP_USER_DOWNLOADS; "off" to skip it)."""
+    raw = os.getenv("CLEANUP_USER_DOWNLOADS", "").strip()
+    if raw.lower() in {"0", "off", "false", "no"}:
+        return None
+    path = Path(raw).expanduser() if raw else Path.home() / "Downloads"
+    try:
+        if not path.is_dir() or path.resolve() == DOWNLOADS_DIR.resolve():
+            return None
+    except OSError:
+        return None
+    return path
+
+
+def _cleanable_files(root: Path, videos_only: bool) -> list[Path]:
+    if not root.is_dir():
+        return []
+    entries = root.iterdir() if videos_only else root.rglob("*")
+    try:
+        return [
+            p for p in entries
+            if p.is_file() and p.name != ".gitkeep" and (not videos_only or p.suffix.lower() in VIDEO_EXTS)
+        ]
+    except OSError:
+        return []
+
+
+def downloads_stats(
+    directory: Path | None = None, old_days: int = 3, videos_only: bool = False
+) -> tuple[int, int, int, int]:
+    """Return (total_files, total_bytes, old_files, old_bytes) under storage/downloads (skipping .gitkeep)."""
+    root = directory or DOWNLOADS_DIR
+    cutoff = time.time() - old_days * 86_400
+    total_files = total_bytes = old_files = old_bytes = 0
+    for path in _cleanable_files(root, videos_only):
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        total_files += 1
+        total_bytes += st.st_size
+        if st.st_mtime < cutoff:
+            old_files += 1
+            old_bytes += st.st_size
+    return total_files, total_bytes, old_files, old_bytes
+
+
+def _unlink(path: Path) -> None:
+    try:
+        path.unlink()
+    except PermissionError:  # read-only file on Windows: clear the flag and try again
+        os.chmod(path, 0o666)
+        path.unlink()
+
+
+def clean_folder(
+    older_than_days: int = 0, directory: Path | None = None, videos_only: bool = False
+) -> tuple[int, int, list[str]]:
+    """Delete the files (keeping .gitkeep). Returns (deleted_count, freed_bytes, names that could not
+    be deleted — e.g. a video still open in a player / being merged)."""
+    root = directory or DOWNLOADS_DIR
+    cutoff = time.time() - older_than_days * 86_400 if older_than_days > 0 else float("inf")
+    deleted = freed = 0
+    failed: list[str] = []
+    for path in _cleanable_files(root, videos_only):
+        try:
+            st = path.stat()
+            if older_than_days > 0 and st.st_mtime >= cutoff:
+                continue
+            _unlink(path)
+            deleted += 1
+            freed += st.st_size
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            LOGGER.warning("Không xóa được %s: %s", path, exc)
+            failed.append(path.name)
+    if not videos_only:  # empty subfolders inside storage/downloads
+        for sub in sorted((p for p in root.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
+            try:
+                if not any(sub.iterdir()):
+                    sub.rmdir()
+            except OSError:
+                pass
+    return deleted, freed, failed
+
+
+def clean_downloads(older_than_days: int = 0, directory: Path | None = None) -> tuple[int, int]:
+    """Delete files in storage/downloads (keeping .gitkeep). Returns (deleted_count, freed_bytes)."""
+    deleted, freed, _failed = clean_folder(older_than_days, directory)
+    return deleted, freed
+
+
+def cleanup_targets() -> list[tuple[str, Path, bool]]:
+    """(label, folder, videos_only) of everything the 🧹 menu cleans."""
+    targets = [("📁 storage/downloads (video Flow, clip cảnh, file tạm)", DOWNLOADS_DIR, False)]
+    user_dir = user_downloads_dir()
+    if user_dir is not None:
+        targets.append((f"📥 Downloads của Windows — chỉ file video ({user_dir})", user_dir, True))
+    return targets
+
+
+def clean_all(older_than_days: int = 0) -> tuple[int, int, list[str]]:
+    deleted = freed = 0
+    failed: list[str] = []
+    for _label, folder, videos_only in cleanup_targets():
+        d, f, bad = clean_folder(older_than_days, folder, videos_only)
+        deleted, freed, failed = deleted + d, freed + f, failed + bad
+    return deleted, freed, failed
+
+
+def cleanup_totals() -> tuple[int, int]:
+    files = size = 0
+    for _label, folder, videos_only in cleanup_targets():
+        total_files, total_bytes, _, _ = downloads_stats(folder, videos_only=videos_only)
+        files, size = files + total_files, size + total_bytes
+    return files, size
+
+
+def clean_result_note(deleted: int, freed: int, failed: list[str], what: str) -> str:
+    note = (
+        f"✅ Đã xóa <b>{deleted}</b> {what}, giải phóng <b>{_fmt_bytes(freed)}</b>."
+        if deleted else f"ℹ️ Không có {what} nào để xóa."
+    )
+    if failed:
+        names = ", ".join(html.escape(n) for n in failed[:5]) + (" …" if len(failed) > 5 else "")
+        note += f"\n⚠️ Không xóa được <b>{len(failed)}</b> file (đang được mở/dùng?): {names}"
+    return note
+
+
+def cleanup_text(note: str = "") -> str:
+    lines = ["🧹 <b>Dọn dẹp bộ nhớ</b>"]
+    for label, folder, videos_only in cleanup_targets():
+        total_files, total_bytes, old_files, old_bytes = downloads_stats(folder, videos_only=videos_only)
+        lines += [
+            "",
+            html.escape(label),
+            f"   Tổng: <b>{total_files}</b> file (<b>{_fmt_bytes(total_bytes)}</b>) · "
+            f"cũ hơn 3 ngày: <b>{old_files}</b> file (<b>{_fmt_bytes(old_bytes)}</b>)",
+        ]
+    if note:
+        lines += ["", note]
+    return "\n".join(lines)
+
+
+def cleanup_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("🧹 Xóa file cũ (>3 ngày)", callback_data=f"{CALLBACK_PREFIX}cln:3"),
+                InlineKeyboardButton("🗑 Xóa TẤT CẢ", callback_data=f"{CALLBACK_PREFIX}cln:all"),
+            ],
+            [
+                InlineKeyboardButton("🔄 Làm mới", callback_data=f"{CALLBACK_PREFIX}cln"),
+                InlineKeyboardButton("✖️ Đóng", callback_data=f"{CALLBACK_PREFIX}close"),
+            ],
+        ]
+    )
+
+
+async def send_cleanup(message: Any) -> None:
+    text = await asyncio.to_thread(cleanup_text)
+    await message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=cleanup_keyboard())
+
+
+def format_social_api_report(results: dict[str, dict[str, Any]]) -> str:
+    """HTML Telegram report for YouTube & Facebook API readiness checks."""
+    yt = results.get("youtube") or {}
+    fb = results.get("facebook") or {}
+    lines = ["🔌 <b>Kiểm tra kết nối API đăng video</b>", ""]
+    if yt.get("ok"):
+        lines.append(f"▶️ <b>YouTube API</b>: ✅ Hoạt động tốt\n    {html.escape(str(yt.get('detail') or ''))}")
+    else:
+        lines.append(f"▶️ <b>YouTube API</b>: ❌ Lỗi\n    {html.escape(str(yt.get('error') or 'Không rõ lỗi'))}")
+    lines.append("")
+    if fb.get("ok"):
+        lines.append(f"📘 <b>Facebook Reels API</b>: ✅ Hoạt động tốt\n    {html.escape(str(fb.get('detail') or ''))}")
+    else:
+        lines.append(f"📘 <b>Facebook Reels API</b>: ❌ Lỗi\n    {html.escape(str(fb.get('error') or 'Không rõ lỗi'))}")
+    stamp = time.strftime("%H:%M:%S %d/%m")
+    lines += ["", f"<i>Kiểm tra lúc {stamp} · Dùng /check_api để kiểm tra bất cứ lúc nào.</i>"]
+    return "\n".join(lines)
+
+
+def social_api_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("🔄 Kiểm tra lại", callback_data=f"{CALLBACK_PREFIX}chk_api"),
+                InlineKeyboardButton("✅ Xong", callback_data=f"{CALLBACK_PREFIX}close"),
+            ]
+        ]
+    )
+
+
+async def send_social_api_check(message: Any) -> None:
+    from core.social_uploader import check_social_apis
+
+    status_msg = await message.reply_text(
+        "⏳ <b>Đang kiểm tra kết nối API YouTube & Facebook…</b>",
+        parse_mode=ParseMode.HTML,
+    )
+    results = await asyncio.to_thread(check_social_apis)
+    text = format_social_api_report(results)
+    try:
+        await status_msg.edit_text(
+            text,
+            parse_mode=ParseMode.HTML,
+            reply_markup=social_api_keyboard(),
+            disable_web_page_preview=True,
+        )
+    except Exception:
+        await message.reply_text(
+            text,
+            parse_mode=ParseMode.HTML,
+            reply_markup=social_api_keyboard(),
+            disable_web_page_preview=True,
+        )

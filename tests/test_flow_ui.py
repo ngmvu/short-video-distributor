@@ -72,6 +72,137 @@ class FlowCreditsTests(unittest.TestCase):
         self.assertEqual(reset_at, int(datetime(2026, 12, 7, 13, 27).timestamp()))
         self.assertEqual(flow_ui.parse_reset("491 tín dụng Google Flow", now), (None, ""))
 
+    def test_parse_daily_refresh_from_new_account_panel(self) -> None:
+        from datetime import datetime
+
+        # Text of the new (Nov 2026) account panel, as read from the live page.
+        panel = (
+            "close\nHương Nguyễn Thị Thu\nChuyển đổi tài khoản\nmovie_filter_auto\n"
+            "50 tín dụng Google Flow\nSố tín dụng được làm mới hằng ngày vào lúc 17:54\nNâng cấp\n"
+            "Hình mờ có thể nhìn thấy"
+        )
+        before = datetime(2026, 11, 20, 10, 0).timestamp()
+        info = flow_ui.parse_account_menu(panel, before)
+        self.assertEqual(info.credits, 50)
+        self.assertEqual(info.reset_at, int(datetime(2026, 11, 20, 17, 54).timestamp()))
+        self.assertEqual(info.reset_text, "Số tín dụng được làm mới hằng ngày vào lúc 17:54")
+        after = datetime(2026, 11, 20, 18, 0).timestamp()  # already refreshed today -> tomorrow
+        self.assertEqual(
+            flow_ui.parse_account_menu(panel, after).reset_at,
+            int(datetime(2026, 11, 21, 17, 54).timestamp()),
+        )
+        reset_at, _ = flow_ui.parse_reset("Credits refresh daily at 5:54 PM", before)
+        self.assertEqual(reset_at, int(datetime(2026, 11, 20, 17, 54).timestamp()))
+
+    def test_profile_tiers_put_free_daily_accounts_first(self) -> None:
+        now = 1_000_000.0
+        daily = {"credits": 50, "reset_at": now + 3600, "reset_text": "Số tín dụng được làm mới hằng ngày vào lúc 17:54"}
+        paid = {"credits": 845, "reset_at": now + 86400 * 20, "reset_text": "Resets Dec 19 at 10:22 AM"}
+        empty_paid = {"credits": 6, "reset_at": now + 86400 * 10, "reset_text": "Resets Dec 5 at 4:12 PM"}
+        empty_daily_refreshed = {**daily, "credits": 3, "reset_at": now - 60}  # refresh time passed
+        tier = lambda info: flow_ui.profile_tier(info, now=now, threshold=20)  # noqa: E731
+        self.assertEqual(tier(daily), flow_ui.TIER_DAILY)
+        self.assertEqual(tier(None), flow_ui.TIER_UNKNOWN)
+        self.assertEqual(tier(paid), flow_ui.TIER_PAID)
+        self.assertEqual(tier(empty_paid), flow_ui.TIER_EXHAUSTED)
+        self.assertEqual(tier({**daily, "credits": 3}), flow_ui.TIER_EXHAUSTED)
+        self.assertEqual(tier(empty_daily_refreshed), flow_ui.TIER_DAILY)
+        self.assertTrue(flow_ui.is_daily_plan({"reset_text": "Credits refresh daily at 5:54 PM"}))
+
+    def test_waits_before_typing_the_prompt(self) -> None:
+        import asyncio
+
+        from core import flow_runner as fr
+
+        for raw, expected in (("45", 45), ("60", 60), ("abc", 45), ("9999", 300)):
+            with patch.object(flow_ui, "flow_setting", return_value=raw), \
+                    patch.object(fr.asyncio, "sleep") as sleep:
+                asyncio.run(fr._wait_before_prompt("d"))
+            sleep.assert_awaited_once_with(expected)
+        with patch.object(flow_ui, "flow_setting", return_value="0"), \
+                patch.object(fr.asyncio, "sleep") as sleep:
+            asyncio.run(fr._wait_before_prompt("d"))
+        sleep.assert_not_awaited()
+
+    def test_accounts_under_50_credits_count_as_free_and_run_first(self) -> None:
+        """Free = 0 < credits <= 50 (runs first); > 50 = paid (runs after, lowest first); <= 0 / < min = exhausted."""
+        import time
+
+        now = time.time()
+        hour, day = 3600, 86400
+        accounts = {
+            "e": (50, 20 * hour), "c": (675, 25 * day), "a": (300, 21 * day), "b": (45, 7 * day),
+            "d": (50, 9 * day), "default": (53, 7 * day), "f": (5, 58 * 60), "zero": (0, 2 * hour),
+        }
+        credits = {
+            name: {"credits": c, "reset_at": now + left, "reset_text": "Resets Dec 5 at 4:12 PM"}
+            for name, (c, left) in accounts.items()
+        }
+        with patch.object(flow_ui, "flow_setting", side_effect=lambda k: flow_ui.FLOW_SETTING_DEFAULTS[k]):
+            order = sorted(["d", "a", "b", "c", "e", "f", "default", "zero"],
+                           key=lambda name: flow_ui.profile_sort_key(credits[name]))
+            self.assertEqual(flow_ui.profile_tier({"credits": 50, "reset_text": "x"}), flow_ui.TIER_DAILY)
+            self.assertEqual(flow_ui.profile_tier({"credits": 51, "reset_text": "x"}), flow_ui.TIER_PAID)
+            self.assertEqual(flow_ui.profile_tier({"credits": 0, "reset_text": "x"}, threshold=0), flow_ui.TIER_EXHAUSTED)
+            self.assertEqual(
+                flow_ui.profile_tier({"credits": 50, "reset_text": "x"}, free_max=0), flow_ui.TIER_PAID
+            )
+        # free (<= 50, soonest refresh first) → many credits (> 50, lowest credits first) → out of credits
+        self.assertEqual(order, ["e", "b", "d", "default", "a", "c", "f", "zero"])
+
+    def test_paid_accounts_run_lowest_credits_first_regardless_of_configured_order(self) -> None:
+        import time
+
+        now = time.time()
+        credits = {
+            "big": {"credits": 1000, "reset_at": now + 86400 * 10, "reset_text": "Resets Dec 20"},
+            "mid": {"credits": 300, "reset_at": now + 86400 * 20, "reset_text": "Resets Dec 25"},
+            "small_paid": {"credits": 80, "reset_at": now + 86400 * 15, "reset_text": "Resets Dec 22"},
+            "free_low": {"credits": 35, "reset_at": None, "reset_text": ""},
+            "free_high": {"credits": 50, "reset_at": None, "reset_text": ""},
+            "empty": {"credits": 5, "reset_at": now + 3600, "reset_text": "Resets soon"},
+        }
+        with patch.object(flow_ui, "flow_setting", side_effect=lambda k: flow_ui.FLOW_SETTING_DEFAULTS[k]):
+            order = sorted(
+                ["big", "mid", "small_paid", "free_high", "free_low", "empty"],
+                key=lambda name: flow_ui.profile_sort_key(credits[name]),
+            )
+        self.assertEqual(order, ["free_low", "free_high", "small_paid", "mid", "big", "empty"])
+
+    def test_list_flow_profiles_orders_by_tier_keeping_configured_order(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        from core import flow_runner as fr
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("a", "b", "d", "g", "x"):
+                (root / "flow_profiles" / name).mkdir(parents=True)
+                (root / "flow_profiles" / name / "auth.json").write_text("{}", encoding="utf-8")
+            far = 4_000_000_000
+            credits = {
+                "a": {"credits": 845, "reset_at": far, "reset_text": "Resets Dec 19 at 10:22 AM"},
+                "b": {"credits": 6, "reset_at": far, "reset_text": "Resets Dec 5 at 4:12 PM"},
+                "d": {"credits": 50, "reset_at": far, "reset_text": "Làm mới hằng ngày vào lúc 01:27"},
+                "g": {"credits": 40, "reset_at": far, "reset_text": "Số tín dụng được làm mới hằng ngày vào lúc 17:54"},
+            }
+            with patch.object(fr, "STORAGE_DIR", root), \
+                    patch.object(fr, "setting_path", return_value=root / "no-default-auth.json"), \
+                    patch.object(fr.flow_ui, "flow_setting", return_value="a,b,g,d,x"), \
+                    patch.object(fr.flow_ui, "load_profile_credits", return_value=credits), \
+                    patch.object(fr.flow_ui, "min_credits", return_value=20), \
+                    patch.object(fr, "_active_profile_name", None):
+                names = [p.name for p in fr.list_flow_profiles()]
+                order = fr.describe_profile_order(fr.list_flow_profiles())
+        self.assertEqual(names, ["g", "d", "x", "a", "b"])
+        self.assertTrue(order.startswith("g (miễn phí"))
+
+    def test_new_ui_locators(self) -> None:
+        self.assertIn("flow-agent-mode-switch button", flow_ui.AGENT_CHIP)
+        self.assertIn("flow-agent-mode-toggle-chip button", flow_ui.AGENT_CHIP)
+        self.assertTrue(flow_ui.ACCOUNT_MENU_BUTTON.startswith("flow-header-user-icon"))
+
     def test_format_reset(self) -> None:
         from datetime import datetime
 
@@ -200,6 +331,25 @@ class ProfileFailoverTests(unittest.TestCase):
         calls, clips = self._run({("d", 2): FlowGenerationFailedError("unusual activity")})
         self.assertEqual(calls, [("d", 1), ("d", 2), ("a", 2), ("a", 3)])
         self.assertEqual([c.read_bytes().decode() for c in clips], ["d-1", "a-2", "a-3"])
+
+    def test_each_account_result_is_recorded_for_the_report(self) -> None:
+        from core import flow_runner as fr
+
+        self._run({("d", 2): fr.FlowGenerationFailedError("unusual activity")})
+        runs = fr.pop_account_runs_for_item("item1")
+        self.assertEqual(
+            [(r["profile"], r["requested"], r["done"], r["kind"]) for r in runs],
+            [("d", [1, 2, 3], [1], "generation"), ("a", [2, 3], [2, 3], "")],
+        )
+        self.assertEqual(fr.pop_account_runs_for_item("item1"), [])  # reported once
+
+        with self.assertRaises(fr.FlowCreditExhaustedError):  # every account failed
+            self._run({
+                ("d", 1): fr.FlowAuthError("het phien"),
+                ("a", 1): fr.FlowCreditExhaustedError("con 5 credit"),
+            })
+        runs = fr.pop_account_runs_for_item("item1")
+        self.assertEqual([(r["kind"], r["error"]) for r in runs], [("auth", "het phien"), ("credit", "con 5 credit")])
 
     def test_any_playwright_error_switches_account(self) -> None:
         from playwright.async_api import TimeoutError as PlaywrightTimeoutError

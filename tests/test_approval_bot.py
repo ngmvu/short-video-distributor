@@ -1,5 +1,5 @@
-﻿from typing import Any
 from __future__ import annotations
+from typing import Any
 
 import unittest
 
@@ -281,6 +281,39 @@ class TelegramInteractiveBotTests(unittest.TestCase):
         self.assertEqual(missing_position, 0)
         self.assertEqual([item["id"] for item in queue], ["selected", "first"])
 
+    def test_auto_produce_drafts_skip_approval_and_start_the_worker(self) -> None:
+        import json
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import AsyncMock, MagicMock, patch
+
+        from core.tele import approval_bot
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            drafts_file = root / "drafts.json"
+            with (
+                patch("core.storage.STORAGE_DIR", root),
+                patch("core.storage.ensure_storage", lambda: None),
+                patch("core.storage.APPROVED_QUEUE_FILE", root / "queue.json"),
+                patch("core.storage.DRAFTS_FILE", drafts_file),
+                patch("core.storage.QUEUE_LOCK_FILE", root / "queue.lock"),
+                patch.object(approval_bot, "DRAFTS_FILE", drafts_file),
+                patch.object(approval_bot, "get_setting", return_value="42"),
+                patch.object(approval_bot, "_send_drafts", new_callable=AsyncMock) as send,
+                patch.object(approval_bot, "_auto_start_video_worker_if_needed") as start_worker,
+            ):
+                drafts = _run_coroutine(approval_bot.send_draft_ideas(
+                    [{"title": "Khỉ đi chợ", "scenes": []}], bot=MagicMock(), auto_produce=True,
+                ))
+            queue = json.loads((root / "queue.json").read_text(encoding="utf-8"))
+
+        self.assertEqual(drafts[0]["state"], "approved")  # card shows "đang trong hàng đợi"
+        self.assertEqual([item["id"] for item in queue], [drafts[0]["id"]])
+        self.assertFalse(queue[0]["publish"])  # the video comes back on Telegram, not posted
+        send.assert_awaited_once()
+        start_worker.assert_called_once_with(publish=False)
+
     def test_queue_status_offers_each_item_as_run_first(self) -> None:
         from unittest.mock import AsyncMock, patch
 
@@ -304,10 +337,13 @@ class TelegramInteractiveBotTests(unittest.TestCase):
             for row in kwargs["reply_markup"].inline_keyboard
             for button in row
         ]
-        self.assertEqual(len(buttons), 2)
-        self.assertTrue(all(button.callback_data.startswith("queue_run:") for button in buttons))
-        self.assertTrue(any("Câu chuyện một" in button.text for button in buttons))
-        self.assertTrue(any("Câu chuyện hai" in button.text for button in buttons))
+        run_buttons = [b for b in buttons if b.callback_data.startswith("queue_run:")]
+        self.assertEqual(len(run_buttons), 2)
+        self.assertTrue(any("Câu chuyện một" in button.text for button in run_buttons))
+        self.assertTrue(any("Câu chuyện hai" in button.text for button in run_buttons))
+        # each item also gets its own 🗑 delete button, plus one "delete all"
+        self.assertEqual(sum(b.callback_data.startswith("queue_del:") for b in buttons), 2)
+        self.assertEqual(sum(b.callback_data == "queue_clear:ask" for b in buttons), 1)
 
     def test_queue_run_callback_promotes_selected_item_and_starts_worker(self) -> None:
         from unittest.mock import AsyncMock, Mock, patch
@@ -381,7 +417,10 @@ class TelegramInteractiveBotTests(unittest.TestCase):
         )
         self.assertEqual(
             [command.command for command in TELEGRAM_BOT_COMMANDS],
-            ["gemini", "choice", "new", "direct", "hang_doi", "quality", "flow"],
+            [
+                "gemini", "choice", "new", "direct", "hang_doi", "quality", "flow",
+                "thoai", "meme", "lich", "y", "quet", "agent", "skill", "import", "xoalogo", "chelogo", "log", "account", "check_api", "don_dep", "code", "server",
+            ],
         )
 
     def test_command_registration_includes_new_and_choice_aliases(self) -> None:
@@ -493,8 +532,9 @@ class TelegramInteractiveBotTests(unittest.TestCase):
         labels = [button.text for row in keyboard.keyboard for button in row]
         self.assertEqual(
             labels,
-            ["✍️ Ý tưởng mới", "💡 Gợi ý chủ đề", "🎬 Dán kịch bản", "⚡ Prompt Flow",
-             "📋 Hàng đợi", "⚙️ Cấu hình", "❌ Hủy"],
+            ["✍️ Ý tưởng mới", "🎭 Kho meme", "🎬 Dán kịch bản", "⚡ Prompt Flow", "🤖 Agent",
+             "📋 Hàng đợi", "🗓 Lịch đăng", "Quét idea from social", "⚙️ Cấu hình", "👤 Tài khoản Flow", "🖥 Server",
+             "🧽 Xóa logo ✦", "🧾 Skill", "🎵 Bóc thoại TikTok", "📜 Log", "❌ Hủy"],
         )
         self.assertNotIn("Đăng nhập Flow", args[0])
 
@@ -692,6 +732,53 @@ class TelegramInteractiveBotTests(unittest.TestCase):
         )
         auto_start_mock.assert_called_once_with(publish=False)
         query.edit_message_text.assert_awaited_once()
+
+    def test_publish_now_first_asks_where_then_enqueues_with_the_chosen_targets(self) -> None:
+        from unittest.mock import AsyncMock, Mock, patch
+
+        from core.tele.approval_bot import handle_approval_callback
+
+        def press(data: str) -> AsyncMock:
+            query = AsyncMock()
+            query.data = data
+            query.message = AsyncMock()
+            query.message.chat_id = "123456"
+            update = Mock()
+            update.callback_query = query
+            _run_coroutine(handle_approval_callback(update, Mock()))
+            return query
+
+        draft = ({"id": "d1", "idea": {"title": "Test", "scenes": []}}, 1)
+        with (
+            patch("core.tele.approval_bot.get_setting", return_value="123456"),
+            patch("core.tele.approval_bot._auto_start_video_worker_if_needed") as auto_start_mock,
+            patch("core.tele.approval_bot.enqueue_draft_with_options", return_value=2) as enqueue_mock,
+            patch("core.tele.approval_bot._find_draft_and_index", return_value=draft),
+            patch("core.tele.approval_bot._default_publish_mask", return_value=1 | 4),
+            patch.dict("os.environ", {"FB_PAGE_NAME": "Khỉ Mốc TV"}),
+        ):
+            query = press("prod_pub:d1")
+            enqueue_mock.assert_not_called()
+            markup = query.edit_message_reply_markup.await_args.kwargs["reply_markup"]
+            buttons = {b.text: b.callback_data for row in markup.inline_keyboard for b in row}
+            self.assertEqual(buttons["✅ ▶️ YouTube"], "pubt:d1:4")
+            self.assertEqual(buttons["✅ 📄 Khỉ Mốc TV (FB API)"], "pubt:d1:1")
+            self.assertEqual(buttons["⬜ 🎵 TikTok"], "pubt:d1:13")
+            self.assertEqual(buttons["🚀 Đăng ngay → 2 nơi"], "pubgo:d1:5")
+
+            press("pubt:d1:13")
+            markup = query.edit_message_reply_markup.await_args.kwargs["reply_markup"]
+            self.assertTrue(press("pubgo:d1:0").answer.await_args.kwargs.get("show_alert"))
+            enqueue_mock.assert_not_called()
+
+            press("pubgo:d1:12")  # 📄 Page + 🎵 TikTok
+            args, kwargs = enqueue_mock.call_args
+            self.assertEqual(args, ("d1",))
+            self.assertFalse(kwargs["publish"])
+            self.assertTrue(kwargs["schedule"]["now"])
+            self.assertEqual(kwargs["schedule"]["platforms"], ["facebook", "tiktok"])
+            self.assertEqual(kwargs["schedule"]["facebook_accounts"], ["page"])
+            auto_start_mock.assert_called_with(publish=False)
 
     def test_handle_approval_callback_gen_count_uses_context_bot(self) -> None:
         from unittest.mock import AsyncMock, Mock, patch

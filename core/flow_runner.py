@@ -68,15 +68,17 @@ _generation_failure_baseline = 0
 
 
 async def _count_failed_tiles(page: Any) -> int:
-    """Failed tiles have no <flow-video-tile>, so scan every grid tile on the page."""
+    """Scan every grid tile on the page for <flow-error-tile> or failure text."""
     try:
         return await page.evaluate(
             """([markers, titles]) => Array.from(
                 document.querySelectorAll('flow-grid-tile-container[role="group"]')
             ).filter(el => {
+                if (el.querySelector('flow-error-tile')) return true;
                 const text = (el.innerText || '').trim().toLowerCase();
                 if (!text) return false;
-                const firstLine = text.split('\\n')[0].replace(/^warning\\s*/, '').trim();
+                const lines = text.split('\\n').map(l => l.trim()).filter(l => l && l !== 'warning');
+                const firstLine = (lines[0] || '').replace(/^warning\\s*/, '').trim();
                 return markers.some(m => text.includes(m)) || titles.includes(firstLine);
             }).length""",
             [list(_TILE_FAILURE_MARKERS), list(_TILE_FAILURE_TITLES)],
@@ -106,7 +108,13 @@ class FlowProfile:
 
 _POLICY_BLOCK_TEXTS = (
     "might violate our policies",
+    "violate our policies",
     "failed video generation",
+    "có thể vi phạm các chính sách",
+    "vi phạm các chính sách của chúng tôi",
+    "vi phạm chính sách",
+    "thử một câu lệnh khác",
+    "try a different prompt",
 )
 _CREDIT_EXHAUSTED_TEXTS = (
     "out of credits",
@@ -224,17 +232,51 @@ def list_flow_profiles() -> list[FlowProfile]:
                 profiles = profiles[idx:] + profiles[:idx]
                 break
 
+    # Free accounts first (daily refresh or < FLOW_FREE_MAX_CREDITS; soonest refresh first), then
+    # unknown, then accounts with many credits; accounts out of credits until their next refresh go
+    # last. Otherwise the configured order (and the active profile rotation above) is kept.
+    credits = flow_ui.load_profile_credits()
+    profiles.sort(key=lambda prof: flow_ui.profile_sort_key(credits.get(prof.name)))
     return profiles
 
 
+def describe_profile_order(profiles: list[FlowProfile]) -> str:
+    """'g (miễn phí · 40 cr) → a (nhiều credit · 300 cr)' for logs and Telegram."""
+    credits = flow_ui.load_profile_credits()
+    parts: list[str] = []
+    for prof in profiles:
+        info = credits.get(prof.name)
+        label = flow_ui.TIER_LABELS[flow_ui.profile_tier(info)]
+        if info and info.get("credits") is not None:
+            parts.append(f"{prof.name} ({label} · {int(info['credits'])} cr)")
+        else:
+            parts.append(f"{prof.name} ({label})")
+    return " → ".join(parts)
+
+
 async def _count_policy_block_messages(page: Any) -> int:
+    tile_hits = 0
+    try:
+        evaluated = await page.evaluate(
+            """(markers) => Array.from(document.querySelectorAll('flow-error-tile')).filter(el => {
+                const text = (el.innerText || '').toLowerCase();
+                return markers.some(m => text.includes(m));
+            }).length""",
+            list(_POLICY_BLOCK_TEXTS),
+        )
+        if isinstance(evaluated, int):
+            tile_hits = evaluated
+    except Exception:
+        tile_hits = 0
     total = 0
     for text in _POLICY_BLOCK_TEXTS:
         try:
-            total += await page.get_by_text(text, exact=False).count()
+            count = await page.get_by_text(text, exact=False).count()
+            if isinstance(count, int):
+                total += count
         except Exception:
             continue
-    return total
+    return max(tile_hits, total)
 
 
 async def _count_credit_exhausted_messages(page: Any) -> int:
@@ -478,6 +520,14 @@ async def _paste_into_flow_prompt_and_submit(
     LOGGER.info("Đã gửi prompt cho Google Flow.")
 
 
+async def _wait_before_prompt(profile_name: str) -> None:
+    """Fixed pause between opening the project and typing the prompt (FLOW_PROMPT_WAIT)."""
+    seconds = flow_ui.prompt_wait_seconds()
+    if seconds > 0:
+        LOGGER.info("[Profile: %s] Chờ %ds trước khi gõ prompt...", profile_name, seconds)
+        await asyncio.sleep(seconds)
+
+
 async def _ensure_enough_credits(page: Any, profile_name: str) -> None:
     """Read the account credits; raise FlowCreditExhaustedError below FLOW_MIN_CREDITS so the
     caller switches to the next profile (scenes already downloaded are kept)."""
@@ -568,11 +618,18 @@ async def _inspect_tiles(results: Any) -> list[dict[str, Any]]:
             const label = el.getAttribute('aria-label');
             const isExisting = el.getAttribute('data-svd-existing') === '1';
             const hasVideoTile = Boolean(el.querySelector('flow-video-tile'));
-            const hasMoreOptions = Boolean(el.querySelector('button[aria-label="More options"]'));
+            const hasMoreOptions = Boolean(el.querySelector(
+                'button[aria-label="More options"], button[aria-label="Tuỳ chọn khác"], button[aria-label="Tùy chọn khác"]'
+            ));
             const video = el.querySelector('video');
-            const src = video
+            // New UI (Nov 2026): a finished tile shows <img class="thumbnail"> and only swaps in
+            // <video> on hover; both point at the same media URL, so either identifies the clip.
+            const thumb = el.querySelector('flow-video-tile img.thumbnail');
+            const thumbSrc = thumb ? (thumb.currentSrc || thumb.getAttribute('src') || '') : '';
+            const videoSrc = video
                 ? (video.currentSrc || video.getAttribute('src') || (video.querySelector('source') && video.querySelector('source').getAttribute('src')) || '')
                 : '';
+            const src = videoSrc || thumbSrc;
             const hasProgress = Boolean(
                 el.querySelector('[role="progressbar"], mat-progress-spinner, mat-spinner, [aria-busy="true"]')
             );
@@ -591,7 +648,7 @@ async def _inspect_tiles(results: Any) -> list[dict[str, Any]]:
             ].some(marker => lowerText.includes(marker));
             const percentMatch = text.match(/\\b(\\d{1,3})%\\b/);
             const percent = percentMatch ? percentMatch[1] + '%' : null;
-            const hasVideo = Boolean(video && src && src !== 'about:blank');
+            const hasVideo = Boolean((video || thumb) && src && src !== 'about:blank');
             const isReady = Boolean(
                 hasVideo
                 && !hasProgress
@@ -956,6 +1013,17 @@ async def _click_preferred_quality(page: Any) -> bool:
     item = page.get_by_role("menuitem", name=_preferred_quality_pattern()).first
     try:
         if await item.count() and await item.is_visible():
+            if await flow_ui.is_menu_item_disabled(item):
+                # e.g. free plans: 1080p / 4K upscales are greyed out -> take the original 720p.
+                original = page.get_by_role("menuitem", name=flow_ui.quality_menu_regex("720")).first
+                if await original.count() and await original.is_visible():
+                    LOGGER.warning(
+                        "Tài khoản Flow này không cho tải %s; tải bản 720p gốc thay thế.",
+                        flow_ui.flow_settings().download_quality,
+                    )
+                    await original.click(timeout=4_000)
+                    return True
+                return False
             await item.click(timeout=4_000)
             return True
     except Exception:
@@ -1155,8 +1223,45 @@ def _scene_duration_seconds(scene: dict[str, Any], fallback: int = 8) -> int:
 
 
 def _generation_mode_for_idea(idea: dict[str, Any], configured_mode: str) -> str:
-    """Use the configured Flow generation mode for all prompt sources."""
+    """Use the configured Flow generation mode, except simple Agent ideas (/agent) which always
+    go to the Agent tab."""
+    if str(idea.get("agent_prompt") or "").strip():
+        return "agent"
     return configured_mode
+
+
+def manual_flow_prompts(idea: dict[str, Any]) -> list[dict[str, Any]]:
+    """The prompts the bot itself would type into Google Flow, to paste by hand:
+    [{"label", "prompt", "tags"}] — one per scene (a single one for combined / Agent ideas)."""
+    scenes = [s for s in idea.get("scenes", []) if isinstance(s, dict)]
+    if str(idea.get("agent_prompt") or "").strip():
+        return [{"label": "Tab Agent", "prompt": simple_agent_prompt(idea), "tags": _idea_character_tags(idea)}]
+    try:
+        mode = _generation_mode_for_idea(idea, flow_ui.flow_settings().mode)
+    except Exception:  # noqa: BLE001 — settings unreadable: per-scene prompts
+        mode = "scene"
+    if mode == "combined" or not scenes:
+        return [{"label": "Cả video", "prompt": _combined_video_prompt(idea), "tags": _idea_character_tags(idea)}]
+    return [
+        {"label": f"Cảnh {n}/{len(scenes)}", "prompt": _scene_video_prompt(idea, scene),
+         "tags": _scene_character_tags(scene)}
+        for n, scene in enumerate(scenes, start=1)
+    ]
+
+
+def simple_agent_prompt(idea: dict[str, Any], scene_numbers: list[int] | None = None) -> str:
+    """One short Agent-tab prompt (/agent): "Tạo N đoạn để ghép thành một video" + the user's text.
+
+    The @khi / @nguoi characters are attached as ingredient chips, not typed. When a previous
+    account already rendered some parts, only the missing ones are asked for."""
+    total = len([s for s in idea.get("scenes", []) if isinstance(s, dict)]) or 1
+    numbers = scene_numbers or list(range(1, total + 1))
+    if len(numbers) >= total:
+        head = f"Tạo {total} đoạn để ghép thành một video"
+    else:
+        missing = ", ".join(f"đoạn {n}" for n in numbers)
+        head = f"Tạo {len(numbers)} đoạn còn thiếu ({missing} trong tổng {total} đoạn) để ghép thành một video"
+    return f"{head}\n{str(idea.get('agent_prompt') or '').strip()}"
 
 
 def _use_agent_tab_for_idea(idea: dict[str, Any], configured_value: str) -> bool:
@@ -1176,6 +1281,16 @@ def _scene_video_prompt(idea: dict[str, Any], scene: dict[str, Any]) -> str:
     if primary_tag and primary_tag not in prompt:
         prompt = f"{primary_tag} {prompt}"
     character_tags = _scene_character_tags(scene)
+    speakers = [s for s in (scene.get("speakers") or []) if isinstance(s, str)]
+    if len(set(speakers)) >= 2:
+        # SKILL turn-taking scene: the DIALOGUE block already says who speaks when; adding
+        # "X is the only speaker" here is what made Veo swap or merge the two characters' lines.
+        prompt = (
+            f"{prompt.rstrip().rstrip('.')}.\nPERFORMANCE: {speakers[0]} speaks first, then "
+            f"{speakers[1]} answers; while one speaks the other keeps a closed mouth but keeps "
+            "reacting with eyes, head and small gestures; never freeze or hold a static pose."
+        )
+        return _with_character_lock(prompt)
     speaker_match = re.search(r"\bSpeaker\s*:\s*(@[\w.]+)", prompt, re.IGNORECASE)
     speaker_tag = (
         speaker_match.group(1)
@@ -1235,6 +1350,11 @@ def _character_look(key: str, default: str) -> str:
 
 def _with_character_lock(prompt: str) -> str:
     """Append the fixed outfit/position lock unless the prompt already contains it verbatim."""
+    if re.search(r"^\s*CHARACTER (?:IDENTITY )?LOCK\s*:", prompt, re.IGNORECASE | re.MULTILINE):
+        # SKILL prompts (v16.1 "CHARACTER IDENTITY LOCK", v16.6 "CHARACTER LOCK") and hand-written
+        # ones carry their own lock (tank top + shorts + half helmet); appending the older
+        # mechanic-outfit lock here would contradict it.
+        return prompt
     looks = [
         _character_look("CHARACTER_1_LOOK", DEFAULT_CHARACTER_1_LOOK),
         _character_look("CHARACTER_2_LOOK", DEFAULT_CHARACTER_2_LOOK),
@@ -1482,6 +1602,7 @@ async def _generate_one_clip(
         project_url_override=project_url_override,
     )
     await _ensure_enough_credits(page, profile_name)
+    await _wait_before_prompt(profile_name)
 
     if use_agent_tab:
         await _ensure_agent_tab_open(page, selectors)
@@ -1561,6 +1682,7 @@ async def _generate_agent_multi_scene_clips(
         project_url_override=project_url_override,
     )
     await _ensure_enough_credits(page, profile_name)
+    await _wait_before_prompt(profile_name)
 
     await _ensure_agent_tab_open(page, selectors)
 
@@ -1868,8 +1990,13 @@ async def _generate_agent_multi_scene_clips(
             if saved_path is not None:
                 scene_to_path[matched_scene] = saved_path
 
-    # Fallback for any scene not downloaded via Scene Builder
-    for tile_info in ready_new_tiles:
+    # Fallback for any scene not downloaded via Scene Builder. The grid lists the newest clip
+    # first; a simple /agent idea has no per-scene prompt to match, so walk the tiles oldest-first
+    # to keep the order the Agent rendered them in (đoạn 1, 2, 3…).
+    fallback_tiles = (
+        list(reversed(ready_new_tiles)) if str(idea.get("agent_prompt") or "").strip() else ready_new_tiles
+    )
+    for tile_info in fallback_tiles:
         scene_num = _match_prompt_to_scene_number(
             str(tile_info.get("label") or ""), scenes, set()
         )
@@ -1934,6 +2061,8 @@ async def generate_video_clips(item_id: str, idea: dict[str, Any]) -> list[Path]
     global _active_profile_name
     ensure_storage()
     _last_scene_failures[item_id] = []
+    account_runs: list[dict[str, Any]] = []
+    _last_account_runs[item_id] = account_runs
 
     profiles = list_flow_profiles()
     if not profiles or not profiles[0].auth_file.is_file():
@@ -1941,6 +2070,7 @@ async def generate_video_clips(item_id: str, idea: dict[str, Any]) -> list[Path]
         raise FlowAuthError(
             f"Flow storage state not found: {missing_path}. Run scripts/save_flow_auth.py."
         )
+    LOGGER.info("Thứ tự tài khoản Flow: %s", describe_profile_order(profiles))
 
     flow_settings = flow_ui.flow_settings()
     # "scene" = Agent OFF, paste each scene separately with the composer settings applied.
@@ -1977,6 +2107,11 @@ async def generate_video_clips(item_id: str, idea: dict[str, Any]) -> list[Path]
                 idea.get("title", item_id),
             )
 
+            account_run: dict[str, Any] = {
+                "profile": profile.name, "email": _profile_email(profile), "requested": missing_scene_nums,
+                "done": [], "kind": "", "error": "",
+            }
+            account_runs.append(account_run)
             browser = None
             context = None
             page = None
@@ -2027,7 +2162,11 @@ async def generate_video_clips(item_id: str, idea: dict[str, Any]) -> list[Path]
                     sub_idea["_force_scene_numbering"] = len(scenes) > 1
                     # Rebuild prompt for only the missing scenes
                     sub_idea.pop("full_script_text", None)
-                    script_text = format_flow_agent_prompt(sub_idea)
+                    script_text = (
+                        simple_agent_prompt(idea, missing_scene_nums)
+                        if str(idea.get("agent_prompt") or "").strip()
+                        else format_flow_agent_prompt(sub_idea)
+                    )
                     expected_count = len(sub_scenes)
                     LOGGER.info(
                         "▶ [Profile: %s] Gửi %d Scene (%s) cho Flow Agent cho '%s' [headless=%s]...",
@@ -2037,21 +2176,46 @@ async def generate_video_clips(item_id: str, idea: dict[str, Any]) -> list[Path]
                         idea.get("title", item_id),
                         headless,
                     )
-                    batch_clips, _ = await _generate_agent_multi_scene_clips(
-                        page=page,
-                        context=context,
-                        auth_file=profile.auth_file,
-                        selectors=_flow_selectors(idea.get("duration_seconds", 20)),
-                        script_text=script_text,
-                        item_id=item_id,
-                        idea=sub_idea,
-                        base_name=base_name,
-                        expected_count=expected_count,
-                        render_timeout_ms=render_timeout_ms,
-                        headless=headless,
-                        project_url_override=profile.project_url,
-                        profile_name=profile.name,
-                    )
+                    try:
+                        max_policy_rewrites = max(0, int(get_setting("FLOW_POLICY_REWRITE_RETRIES", "2")))
+                    except (KeyError, ValueError):
+                        max_policy_rewrites = 2
+                    current_script_text = script_text
+                    batch_clips: list[Path] = []
+                    for rewrite_attempt in range(max_policy_rewrites + 1):
+                        try:
+                            batch_clips, _ = await _generate_agent_multi_scene_clips(
+                                page=page,
+                                context=context,
+                                auth_file=profile.auth_file,
+                                selectors=_flow_selectors(idea.get("duration_seconds", 20)),
+                                script_text=current_script_text,
+                                item_id=item_id,
+                                idea=sub_idea,
+                                base_name=base_name,
+                                expected_count=expected_count,
+                                render_timeout_ms=render_timeout_ms,
+                                headless=headless,
+                                project_url_override=profile.project_url,
+                                profile_name=profile.name,
+                            )
+                            break
+                        except FlowPolicyViolationError:
+                            if rewrite_attempt >= max_policy_rewrites:
+                                raise
+                            from core.gemini.idea_generator import rewrite_policy_safe_prompt
+
+                            LOGGER.warning(
+                                "⚠️ [Profile: %s] Flow Agent bị từ chối do chính sách. "
+                                "Dừng chờ ngay, sửa lại prompt an toàn hơn (lần %d/%d) và thử lại ngay bằng chính tài khoản '%s'...",
+                                profile.name,
+                                rewrite_attempt + 1,
+                                max_policy_rewrites,
+                                profile.name,
+                            )
+                            current_script_text = await asyncio.to_thread(
+                                rewrite_policy_safe_prompt, current_script_text, rewrite_attempt + 1
+                            )
                     for pos, clip_path in enumerate(batch_clips):
                         fallback_num = missing_scene_nums[min(pos, len(missing_scene_nums) - 1)]
                         s_num = _extract_scene_number_from_clip_path(clip_path, fallback_num)
@@ -2116,26 +2280,53 @@ async def generate_video_clips(item_id: str, idea: dict[str, Any]) -> list[Path]
                             headless,
                             job_uses_agent_tab,
                         )
-                        clip = await _generate_one_clip(
-                            page,
-                            context,
-                            profile.auth_file,
-                            _flow_selectors(seconds),
-                            video_prompt,
-                            label,
-                            item_id,
-                            idea,
-                            filename,
-                            render_timeout_ms,
-                            use_agent_tab=job_uses_agent_tab,
-                            headless=headless,
-                            character_tags=character_tags,
-                            expected_dialogue=dialogue,
-                            project_url_override=profile.project_url,
-                            duration_seconds=seconds,
-                            ingredient_tags=ingredient_tags,
-                            profile_name=profile.name,
-                        )
+                        try:
+                            max_policy_rewrites = max(0, int(get_setting("FLOW_POLICY_REWRITE_RETRIES", "2")))
+                        except (KeyError, ValueError):
+                            max_policy_rewrites = 2
+                        current_prompt = video_prompt
+                        clip: Path | None = None
+                        for rewrite_attempt in range(max_policy_rewrites + 1):
+                            try:
+                                clip = await _generate_one_clip(
+                                    page,
+                                    context,
+                                    profile.auth_file,
+                                    _flow_selectors(seconds),
+                                    current_prompt,
+                                    label,
+                                    item_id,
+                                    idea,
+                                    filename,
+                                    render_timeout_ms,
+                                    use_agent_tab=job_uses_agent_tab,
+                                    headless=headless,
+                                    character_tags=character_tags,
+                                    expected_dialogue=dialogue,
+                                    project_url_override=profile.project_url,
+                                    duration_seconds=seconds,
+                                    ingredient_tags=ingredient_tags,
+                                    profile_name=profile.name,
+                                )
+                                break
+                            except FlowPolicyViolationError:
+                                if rewrite_attempt >= max_policy_rewrites:
+                                    raise
+                                from core.gemini.idea_generator import rewrite_policy_safe_prompt
+
+                                LOGGER.warning(
+                                    "⚠️ [Profile: %s] %s bị Flow từ chối do chính sách. "
+                                    "Dừng chờ ngay, sửa lại prompt an toàn hơn (lần %d/%d) và thử lại bằng chính tài khoản '%s'...",
+                                    profile.name,
+                                    label,
+                                    rewrite_attempt + 1,
+                                    max_policy_rewrites,
+                                    profile.name,
+                                )
+                                current_prompt = await asyncio.to_thread(
+                                    rewrite_policy_safe_prompt, current_prompt, rewrite_attempt + 1
+                                )
+                        assert clip is not None
                         completed_scene_clips[s_num] = clip
                         _active_profile_name = profile.name
                         LOGGER.info(
@@ -2145,6 +2336,7 @@ async def generate_video_clips(item_id: str, idea: dict[str, Any]) -> list[Path]
                             clip.name,
                         )
             except FlowPolicyViolationError as exc:
+                account_run["kind"], account_run["error"] = _account_failure(exc)
                 # "Failed video generation / might violate our policies" is also what Flow shows
                 # when an account is out of credits. Try the remaining accounts before cancelling.
                 if not has_next_profile:
@@ -2162,6 +2354,7 @@ async def generate_video_clips(item_id: str, idea: dict[str, Any]) -> list[Path]
             except Exception as exc:  # noqa: BLE001 - any account/UI issue -> try the next account
                 # Credits, auth, "unusual activity" failed tiles, Playwright timeouts, overlays...:
                 # keep the scenes already downloaded and let the next profile render the rest.
+                account_run["kind"], account_run["error"] = _account_failure(exc)
                 last_error = exc
                 if page is not None:
                     try:
@@ -2191,6 +2384,9 @@ async def generate_video_clips(item_id: str, idea: dict[str, Any]) -> list[Path]
                 if not completed_scene_clips:
                     raise
             finally:
+                account_run["done"] = [n for n in missing_scene_nums if n in completed_scene_clips]
+                if not account_run["kind"] and len(account_run["done"]) < len(missing_scene_nums):
+                    account_run["kind"] = "incomplete"  # the Agent stopped early without an error
                 if browser is not None:
                     await browser.close()
                 elif context is not None:
@@ -2213,6 +2409,41 @@ async def generate_video_clips(item_id: str, idea: dict[str, Any]) -> list[Path]
 
 _last_generated_clips: dict[str, list[Path]] = {}
 _last_scene_failures: dict[str, list[dict[str, Any]]] = {}
+_last_account_runs: dict[str, list[dict[str, Any]]] = {}
+
+
+def _account_failure(exc: Exception) -> tuple[str, str]:
+    """(kind, first line of the message) of the error that stopped one account."""
+    if isinstance(exc, FlowAuthError):
+        kind = "auth"
+    elif isinstance(exc, FlowCreditExhaustedError):
+        kind = "credit"
+    elif isinstance(exc, FlowPolicyViolationError):
+        kind = "policy"
+    elif isinstance(exc, FlowGenerationFailedError):
+        kind = "generation"
+    elif isinstance(exc, PlaywrightTimeoutError):
+        kind = "timeout"
+    else:
+        kind = "other"
+    lines = str(exc).strip().splitlines()
+    return kind, (lines[0] if lines else type(exc).__name__)[:200]
+
+
+def _profile_email(profile: FlowProfile) -> str:
+    """Google email signed in to this Flow profile ("" when unknown) — shown instead of the profile letter."""
+    try:
+        from core.flow_accounts import profile_email
+
+        return profile_email(profile.name, profile.profile_dir)
+    except Exception:  # noqa: BLE001 — a report detail must never stop the run
+        return ""
+
+
+def pop_account_runs_for_item(item_id: str) -> list[dict[str, Any]]:
+    """What each Flow account did in the item's last run (once): profile, requested / done scene
+    numbers, kind ("" = ok) and error. Empty when no account was tried."""
+    return _last_account_runs.pop(item_id, [])
 
 
 def get_scene_clips_for_item(
@@ -2315,7 +2546,7 @@ async def _legacy_generate_video(item_id: str, idea: dict[str, Any]) -> Path:
                     "Run scripts/save_flow_auth.py, sign in in its Chromium window, "
                     "open the configured project, and save the session again."
                 ) from error
-            await _ensure_direct_video_composer(page, selectors)
+            await flow_ui.set_agent_mode(page, False)
             try:
                 await _configure_video_settings(page, selectors)
                 try:

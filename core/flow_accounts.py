@@ -81,6 +81,14 @@ def read_chrome_identity(profile_dir: Path) -> tuple[str, str]:
     return "", ""
 
 
+def profile_email(name: str, profile_dir: Path | None = None) -> str:
+    """Google email of a Flow profile: the Chrome profile's signed-in account, else the last live check."""
+    email = read_chrome_identity(profile_dir)[0] if profile_dir is not None else ""
+    if not email:
+        email = str((load_status().get(name) or {}).get("email") or "")
+    return email
+
+
 def read_cookie_summary(auth_file: Path) -> tuple[bool, int]:
     """(has Google session cookie, earliest expiry epoch) from a Playwright storage_state file."""
     try:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import logging
 import re
 import subprocess
@@ -20,7 +21,7 @@ from telegram import (
     Update,
 )
 from telegram.constants import ParseMode
-from telegram.error import NetworkError, TimedOut
+from telegram.error import BadRequest, NetworkError, TimedOut
 from telegram.ext import (
     CallbackQueryHandler,
     CommandHandler,
@@ -30,8 +31,22 @@ from telegram.ext import (
 )
 from telegram.helpers import escape_markdown
 
+from core import server_control
 from core.config import ROOT_DIR, STORAGE_DIR, get_setting
-from core.tele import flow_settings_bot, log_bot, system_bot, transcribe_bot
+from core.tele import (
+    agent_bot,
+    flow_settings_bot,
+    idea_bank_bot,
+    import_bot,
+    log_bot,
+    meme_bot,
+    schedule_bot,
+    skill_bot,
+    system_bot,
+    transcribe_bot,
+    vibe_bot,
+    watermark_bot,
+)
 from core.gemini.idea_generator import (
     rewrite_idea_twist_or_refine,
     suggest_trending_topics,
@@ -50,6 +65,8 @@ from core.storage import (
     append_pending_draft,
     approve_draft,
     enqueue_draft_with_options,
+    clear_approved_queue,
+    delete_queue_item,
     promote_approved_queue_item,
     read_json,
     save_drafts,
@@ -176,8 +193,20 @@ TELEGRAM_BOT_COMMANDS = [
     BotCommand("quality", "Chọn chất lượng tải video 720p / 1080p"),
     BotCommand("flow", "Xem / đổi cấu hình Google Flow"),
     BotCommand("thoai", "Bóc lời thoại từ link video TikTok"),
+    BotCommand("meme", "Kho meme: thêm video/GIF meme, chọn meme chèn vào đoạn cười nhất"),
+    BotCommand("lich", "Lịch tự đăng YouTube: giờ đăng, Gemini viết ý tưởng theo skill"),
+    BotCommand("y", "Kho ý tưởng: /y <ý/link> · /y nguon <yt tên kênh | tt @id | fb trang>"),
+    BotCommand("quet", "Menu quét video hay nhất từ Facebook / TikTok / YouTube → tạo prompt"),
+    BotCommand("agent", "Flow Agent: dán lời thoại → 1 prompt tạo N đoạn, tải & ghép"),
+    BotCommand("skill", "Skill viết kịch bản: xem phiên bản, import SKILL.md mới"),
+    BotCommand("import", "Import video từ Telegram → xóa logo / đăng MXH"),
+    BotCommand("xoalogo", "Xóa logo ✦ Gemini/Veo khỏi video, không cắt khung"),
+    BotCommand("chelogo", "Che logo ✦ bằng nhãn dán khỉ & chú (vừa đủ che logo)"),
     BotCommand("log", "Xem log: crawl thoại, lỗi, mới nhất"),
     BotCommand("account", "Tài khoản Flow: tên, kiểm tra phiên đăng nhập"),
+    BotCommand("check_api", "Kiểm tra kết nối API Facebook & YouTube trước khi đăng"),
+    BotCommand("don_dep", "Dọn dẹp: xóa video trong storage/downloads + Downloads của Windows"),
+    BotCommand("code", "Vibe code qua Antigravity: nhắn yêu cầu sửa code ngay từ Telegram"),
     BotCommand("server", "Trạng thái server, dừng worker ngầm, restart"),
 ]
 
@@ -332,8 +361,12 @@ def _find_draft_and_index(draft_id: str) -> tuple[dict[str, Any] | None, int]:
 
 
 async def send_draft_ideas(
-    ideas: list[dict[str, Any]], bot: Bot | None = None
-) -> None:
+    ideas: list[dict[str, Any]], bot: Bot | None = None, auto_produce: bool = False,
+    schedule: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Save the scripts as drafts and send their cards (+ the raw Flow prompts). With auto_produce
+    the drafts skip the approve step: they go straight into the video queue — sent to Telegram, and
+    with `schedule` (a 🚀 Đăng ngay block) also posted to its targets once rendered."""
     chat_id = get_setting("TELEGRAM_CHAT_ID")
     new_drafts = [
         {"id": uuid.uuid4().hex[:16], "idea": idea, "state": "pending"}
@@ -345,18 +378,30 @@ async def send_draft_ideas(
             item
             for item in existing
             if isinstance(item, dict)
-            and item.get("state") in {"approved", "processed"}
+            and (
+                item.get("state") in {"approved", "processed"}
+                # pending /lich ideas must survive: the auto-approve step looks them up later
+                or (item.get("schedule") and item.get("state") == "pending")
+            )
         ][-30:]
         combined.extend(new_drafts)
     else:
         combined = new_drafts
     save_drafts(combined)
+    if auto_produce:
+        for draft in new_drafts:
+            extra = {"schedule": schedule} if isinstance(schedule, dict) else {}
+            if enqueue_draft_with_options(draft["id"], publish=False, notify_progress=True, **extra) > 0:
+                draft["state"] = "approved"
 
     if bot is None:
         async with Bot(get_setting("TELEGRAM_BOT_TOKEN")) as standalone_bot:
             await _send_drafts(standalone_bot, chat_id, new_drafts)
-        return
-    await _send_drafts(bot, chat_id, new_drafts)
+    else:
+        await _send_drafts(bot, chat_id, new_drafts)
+    if auto_produce and any(d["state"] == "approved" for d in new_drafts):
+        _auto_start_video_worker_if_needed(publish=False)
+    return new_drafts
 
 
 async def send_existing_drafts(bot: Bot | None = None) -> int:
@@ -388,9 +433,83 @@ async def send_existing_drafts(bot: Bot | None = None) -> int:
     return len(reusable)
 
 
+
+def _default_publish_mask() -> int:
+    """🚀 Đăng ngay starts from the 🔍 Quét targets (by default the ones on in 🗓 Lịch đăng)."""
+    from core import publish_schedule as ps
+
+    return ps.targets_mask(ps.scan_targets(ps.load_config())) or ps.TARGET_BITS["youtube"]
+
+
+def _publish_picker_markup(draft_id: str, mask: int) -> InlineKeyboardMarkup:
+    """Toggle each platform / Facebook account, then 🚀 Đăng ngay."""
+    from core import fb_captions
+    from core import publish_schedule as ps
+
+    labels = {
+        "youtube": "▶️ YouTube",
+        "tiktok": "🎵 TikTok",
+        "facebook": f"{fb_captions.account_label('personal')} (FB, tự đăng)",
+        "facebook_page": f"{fb_captions.account_label('page')} (FB API)",
+    }
+
+    def toggle(target: str) -> InlineKeyboardButton:
+        on = bool(mask & ps.TARGET_BITS[target])
+        return InlineKeyboardButton(
+            f"{'✅' if on else '⬜'} {labels[target]}",
+            callback_data=f"pubt:{draft_id}:{mask ^ ps.TARGET_BITS[target]}",
+        )
+
+    count = len(ps.mask_targets(mask))
+    return InlineKeyboardMarkup([
+        [toggle("youtube"), toggle("tiktok")],
+        [toggle("facebook"), toggle("facebook_page")],
+        [InlineKeyboardButton(
+            f"🚀 Đăng ngay → {count} nơi" if count else "🚀 Chọn ít nhất 1 nơi",
+            callback_data=f"pubgo:{draft_id}:{mask}",
+        )],
+        [InlineKeyboardButton("↩️ Quay lại", callback_data=f"pubback:{draft_id}")],
+    ])
+
+
+def _draft_action_markup(
+    draft_id: str,
+    idea: dict[str, Any] | None = None,
+    regen_label: str = "🔄 Đổi twist khác",
+) -> InlineKeyboardMarkup:
+    from core.antigravity_bridge import is_antigravity_idea
+
+    rows: list[list[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton("🎬 Duyệt → Gửi Tele", callback_data=f"prod_tele:{draft_id}"),
+            InlineKeyboardButton("🚀 Duyệt → Đăng MXH", callback_data=f"prod_pub:{draft_id}"),
+        ],
+    ]
+    if isinstance(idea, dict) and (is_antigravity_idea(idea) or idea.get("auto_meme")):
+        from core import meme_library
+
+        choice = str(idea.get("meme_choice") or "auto")
+        label = meme_library.choice_label(choice)
+        if len(label) > 22:
+            label = label[:21] + "…"
+        rows.append([
+            InlineKeyboardButton(
+                f"🎭 Meme (sau xóa logo): {label}",
+                callback_data=f"meme:a:{draft_id}",
+            )
+        ])
+    rows.append([
+        InlineKeyboardButton(regen_label, callback_data=f"regen_twist:{draft_id}"),
+        InlineKeyboardButton("❌ Bỏ qua", callback_data=f"skip:{draft_id}"),
+    ])
+    return InlineKeyboardMarkup(rows)
+
+
 async def _send_drafts(
     bot: Bot, chat_id: str, drafts: list[dict[str, Any]]
 ) -> None:
+    from core.tele.notifier import send_raw_prompts
+
     for index, draft in enumerate(drafts, start=1):
         is_approved = draft.get("state") == "approved"
         if is_approved:
@@ -406,29 +525,7 @@ async def _send_drafts(
             )
             status_label = "✅ ĐÃ APPROVE — Đang trong hàng đợi tạo video"
         else:
-            keyboard = InlineKeyboardMarkup(
-                [
-                    [
-                        InlineKeyboardButton(
-                            f"🎬 Duyệt → Gửi Tele",
-                            callback_data=f"prod_tele:{draft['id']}",
-                        ),
-                        InlineKeyboardButton(
-                            f"🚀 Duyệt → Đăng MXH",
-                            callback_data=f"prod_pub:{draft['id']}",
-                        ),
-                    ],
-                    [
-                        InlineKeyboardButton(
-                            "🔄 Đổi twist khác",
-                            callback_data=f"regen_twist:{draft['id']}",
-                        ),
-                        InlineKeyboardButton(
-                            "❌ Bỏ qua", callback_data=f"skip:{draft['id']}"
-                        ),
-                    ],
-                ]
-            )
+            keyboard = _draft_action_markup(draft["id"], draft.get("idea"))
             status_label = None
         LOGGER.info("Sending Telegram approval draft %s/%s.", index, len(drafts))
         for attempt in range(1, 4):
@@ -439,6 +536,7 @@ async def _send_drafts(
                     parse_mode=ParseMode.MARKDOWN_V2,
                     reply_markup=keyboard,
                 )
+                await send_raw_prompts(bot, chat_id, draft["idea"])
                 break
             except (TimedOut, NetworkError) as exc:
                 if attempt == 3:
@@ -532,26 +630,7 @@ async def _run_background_regen_twist(
                     d["idea"] = new_idea
                     break
             save_drafts(existing)
-        keyboard = InlineKeyboardMarkup(
-            [
-                [
-                    InlineKeyboardButton(
-                        "🎬 Duyệt → Gửi Tele", callback_data=f"prod_tele:{draft_id}"
-                    ),
-                    InlineKeyboardButton(
-                        "🚀 Duyệt → Đăng MXH", callback_data=f"prod_pub:{draft_id}"
-                    ),
-                ],
-                [
-                    InlineKeyboardButton(
-                        "🔄 Đổi twist khác nữa", callback_data=f"regen_twist:{draft_id}"
-                    ),
-                    InlineKeyboardButton(
-                        "❌ Bỏ qua", callback_data=f"skip:{draft_id}"
-                    ),
-                ],
-            ]
-        )
+        keyboard = _draft_action_markup(draft_id, new_idea, regen_label="🔄 Đổi twist khác nữa")
         if message:
             await message.edit_text(
                 text=_format_idea(new_idea, index, status_label="✨ ĐÃ ĐỔI TWIST MỚI"),
@@ -749,6 +828,67 @@ async def handle_approval_callback(
         )
         return
 
+    if action == "queue_del":
+        item_id = _queue_run_cache.get(draft_id)
+        if not item_id:
+            await query.answer("Nút đã hết hạn. Mở lại 📋 Hàng đợi.", show_alert=True)
+            return
+        removed = await asyncio.to_thread(delete_queue_item, item_id)
+        busy = await asyncio.to_thread(server_control.worker_lock_busy)
+        if not removed:
+            await query.answer("Mục này không còn trong hàng đợi.")
+        elif busy:
+            await query.answer(
+                "🗑 Đã xoá khỏi hàng đợi. Nếu worker đang render đúng kịch bản này thì nó vẫn chạy nốt; "
+                "dừng hẳn bằng 🗑 Xoá tất cả hoặc /server → ⏹ Dừng worker.",
+                show_alert=True,
+            )
+        else:
+            await query.answer("🗑 Đã xoá khỏi hàng đợi.")
+        LOGGER.info("🗑 Telegram: xoá kịch bản %s khỏi hàng đợi (removed=%s).", item_id, removed)
+        await _edit_queue_status(query)
+        return
+
+    if action == "queue_clear":
+        if draft_id == "ask":
+            count = len(read_json(APPROVED_QUEUE_FILE, []) or [])
+            await query.answer()
+            await query.edit_message_text(
+                f"🗑 <b>Xoá tất cả {count} kịch bản trong hàng đợi?</b>\n"
+                "Worker đang render (nếu có) sẽ bị dừng để không tạo tiếp. Kịch bản quay về trạng thái "
+                "chờ duyệt, không bị mất.",
+                parse_mode=ParseMode.HTML,
+                reply_markup=InlineKeyboardMarkup(
+                    [
+                        [
+                            InlineKeyboardButton("✅ Xoá hết", callback_data="queue_clear:yes"),
+                            InlineKeyboardButton("⬅️ Thôi", callback_data="queue_clear:no"),
+                        ]
+                    ]
+                ),
+            )
+            return
+        if draft_id == "yes":
+            if not system_bot.claim_update(update.update_id):
+                await query.answer()
+                return
+            await query.answer("Đang xoá…")
+            try:
+                # stop first: a running worker holds its own copy of the queue and would keep rendering
+                stopped = await asyncio.to_thread(server_control.stop_workers)
+            except Exception:
+                LOGGER.exception("Không dừng được worker khi xoá hàng đợi.")
+                stopped = []
+            cleared = await asyncio.to_thread(clear_approved_queue)
+            LOGGER.info("🗑 Telegram: xoá %d kịch bản, dừng %d worker.", cleared, len(stopped))
+            note = f"🗑 Đã xoá {cleared} kịch bản khỏi hàng đợi"
+            note += f" và dừng {len(stopped)} worker." if stopped else "."
+            await _edit_queue_status(query, note)
+            return
+        await query.answer()
+        await _edit_queue_status(query)
+        return
+
     if action == "queue_run":
         from filelock import FileLock, Timeout
 
@@ -875,10 +1015,43 @@ async def handle_approval_callback(
             )
         return
 
-    if action in {"prod_tele", "prod_pub"}:
-        publish = action == "prod_pub"
-        pos = enqueue_draft_with_options(draft_id, publish=publish, notify_progress=True)
-        label_action = "Tạo video & Đăng MXH" if publish else "Tạo video & gửi Telegram"
+    if action == "prod_pub":  # 🚀 → first pick where it goes (defaults: 🗓 Lịch đăng)
+        await query.answer("Chọn nơi đăng rồi bấm 🚀 Đăng ngay.")
+        if query.message:
+            await query.edit_message_reply_markup(reply_markup=_publish_picker_markup(draft_id, _default_publish_mask()))
+        return
+
+    if action in {"pubt", "pubback"}:
+        draft_id, _, raw_mask = draft_id.partition(":")
+        if action == "pubback":
+            draft, _index = _find_draft_and_index(draft_id)
+            markup = _draft_action_markup(draft_id, (draft or {}).get("idea"))
+        else:
+            markup = _publish_picker_markup(draft_id, int(raw_mask) if raw_mask.isdigit() else 0)
+        await query.answer()
+        if query.message:
+            await query.edit_message_reply_markup(reply_markup=markup)
+        return
+
+    if action in {"prod_tele", "pubgo"}:
+        publish = action == "pubgo"
+        if publish:
+            from core import publish_schedule as ps
+
+            draft_id, _, raw_mask = draft_id.partition(":")
+            targets = ps.mask_targets(int(raw_mask) if raw_mask.isdigit() else 0)
+            if not targets:
+                await query.answer("Chọn ít nhất 1 nơi để đăng.", show_alert=True)
+                return
+            # Rendered like a 🗓 slot that is due now: logo off → meme → outro → each chosen target
+            # (📄 Page: hook-first + its own caption), reported back to Telegram.
+            pos = enqueue_draft_with_options(
+                draft_id, publish=False, notify_progress=True, schedule=ps.now_schedule(targets)
+            )
+            label_action = "Tạo video & Đăng ngay → " + ", ".join(ps.target_label(t) for t in targets)
+        else:
+            pos = enqueue_draft_with_options(draft_id, publish=False, notify_progress=True)
+            label_action = "Tạo video & gửi Telegram"
         message = (
             f"✅ Đã đưa vào hàng đợi #{pos} ({label_action})!"
             if pos > 0
@@ -909,7 +1082,7 @@ async def handle_approval_callback(
                     parse_mode=ParseMode.MARKDOWN_V2,
                     reply_markup=updated_keyboard,
                 )
-            _auto_start_video_worker_if_needed(publish=publish)
+            _auto_start_video_worker_if_needed(publish=False)
         return
 
     if action == "regen_twist":
@@ -1019,46 +1192,54 @@ async def handle_approval_callback(
     await query.answer("Lệnh không hợp lệ.", show_alert=True)
 
 
-async def _send_queue_status(message: Any) -> None:
+def _queue_status_view(note: str = "") -> tuple[str, InlineKeyboardMarkup | None]:
+    """Text + buttons of the approved queue (HTML). `note` is shown on top (e.g. 'Đã xoá …')."""
     queue = read_json(APPROVED_QUEUE_FILE, [])
     _queue_run_cache.clear()
+    head = f"{note}\n\n" if note else ""
     if not isinstance(queue, list) or not queue:
-        await message.reply_text(
-            "📋 *Hàng đợi duyệt hiện đang trống.*\nChưa có video nào chờ sản xuất.",
-            parse_mode=ParseMode.MARKDOWN,
-        )
-        return
-    lines = [f"📋 *Hàng đợi sản xuất video ({len(queue)} kịch bản):*"]
+        return head + "📋 <b>Hàng đợi duyệt hiện đang trống.</b>\nChưa có video nào chờ sản xuất.", None
+    lines = [f"📋 <b>Hàng đợi sản xuất video ({len(queue)} kịch bản):</b>"]
     buttons: list[list[InlineKeyboardButton]] = []
     for idx, item in enumerate(queue, start=1):
         if not isinstance(item, dict):
             continue
         idea = item.get("idea", {}) if isinstance(item.get("idea"), dict) else {}
-        title = idea.get("title", item.get("id", "Kịch bản"))
+        title = str(idea.get("title", item.get("id", "Kịch bản")))
         pub_tag = "🚀 Tạo & Đăng MXH" if item.get("publish") else "🎬 Tạo & gửi Tele"
-        lines.append(f"{idx}. *{title}* — _{pub_tag}_")
+        lines.append(f"{idx}. <b>{html.escape(title)}</b> — <i>{pub_tag}</i>")
         item_id = str(item.get("id") or "")
         if item_id:
             token = uuid.uuid4().hex[:12]
             _queue_run_cache[token] = item_id
             buttons.append(
                 [
-                    InlineKeyboardButton(
-                        f"▶ Chạy trước: {str(title)[:35]}",
-                        callback_data=f"queue_run:{token}",
-                    )
+                    InlineKeyboardButton(f"▶ Chạy trước: {title[:30]}", callback_data=f"queue_run:{token}"),
+                    InlineKeyboardButton(f"🗑 Xoá #{idx}", callback_data=f"queue_del:{token}"),
                 ]
             )
+    buttons.append(
+        [InlineKeyboardButton(f"🗑 Xoá tất cả ({len(queue)})", callback_data="queue_clear:ask")]
+    )
     lines.append(
-        "\n_Bấm “Chạy trước” để đưa một mục lên đầu hàng đợi. "
-        "Worker sẽ xử lý mục đó trước rồi tiếp tục các mục còn lại._"
+        "\n<i>“Chạy trước” đưa một mục lên đầu hàng đợi. “🗑 Xoá” bỏ kịch bản khỏi hàng đợi "
+        "(nó quay về trạng thái chờ duyệt, không mất).</i>"
     )
-    markup = InlineKeyboardMarkup(buttons) if buttons else None
-    await message.reply_text(
-        "\n".join(lines),
-        parse_mode=ParseMode.MARKDOWN,
-        reply_markup=markup,
-    )
+    return head + "\n".join(lines), InlineKeyboardMarkup(buttons)
+
+
+async def _send_queue_status(message: Any) -> None:
+    text, markup = _queue_status_view()
+    await message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=markup)
+
+
+async def _edit_queue_status(query: Any, note: str = "") -> None:
+    text, markup = _queue_status_view(note)
+    try:
+        await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=markup)
+    except BadRequest as exc:  # "message is not modified"
+        if "not modified" not in str(exc).lower():
+            raise
 
 
 async def _run_background_ideas_generation(
@@ -1171,14 +1352,18 @@ async def _send_choice_menu(message: Any) -> None:
 
 # Persistent bottom keyboard (like other bots). Button text -> menu action.
 MENU_BUTTONS: tuple[tuple[tuple[str, str], ...], ...] = (
-    (("✍️ Ý tưởng mới", "prompt_theme"), ("💡 Gợi ý chủ đề", "suggest_topics")),
-    (("🎬 Dán kịch bản", "paste_script"), ("⚡ Prompt Flow", "direct_prompt")),
-    (("📋 Hàng đợi", "view_queue"), ("⚙️ Cấu hình", "flow_settings")),
-    (("👤 Tài khoản Flow", "flow_accounts"), ("🖥 Server", "server_control")),
+    (("✍️ Ý tưởng mới", "prompt_theme"), ("🎭 Kho meme", "meme_library")),
+    (("🎬 Dán kịch bản", "paste_script"), ("⚡ Prompt Flow", "direct_prompt"), ("🤖 Agent", "agent_prompt")),
+    (("📋 Hàng đợi", "view_queue"), ("🗓 Lịch đăng", "publish_schedule"), ("Quét idea from social", "idea_bank")),
+    (("⚙️ Cấu hình", "flow_settings"), ("👤 Tài khoản Flow", "flow_accounts"), ("🖥 Server", "server_control")),
+    (("🧽 Xóa logo ✦", "remove_watermark"), ("🧾 Skill", "skill")),
     (("🎵 Bóc thoại TikTok", "tiktok_transcribe"), ("📜 Log", "view_logs"), ("❌ Hủy", "cancel")),
 )
 MENU_BUTTON_ACTIONS: dict[str, str] = {
-    label: action for row in MENU_BUTTONS for label, action in row
+    # old keyboards still on phones until the new one arrives
+    "🧠 Kho ý tưởng": "idea_bank",
+    "📥 Import video": "remove_watermark",
+    **{label: action for row in MENU_BUTTONS for label, action in row},
 }
 
 
@@ -1192,7 +1377,7 @@ def main_menu_keyboard() -> ReplyKeyboardMarkup:
 
 
 # Bump when MENU_BUTTONS changes so the new bottom keyboard is pushed once automatically.
-MENU_KEYBOARD_VERSION = "6"
+MENU_KEYBOARD_VERSION = "17"
 MENU_VERSION_FILE = STORAGE_DIR / "telegram_menu_version.txt"
 
 
@@ -1234,6 +1419,13 @@ async def _run_menu_action(message: Any, action: str) -> None:
     chat_id = str(message.chat_id)
     _reset_session(chat_id)  # a menu tap always starts fresh (no stale "waiting_*" state)
     transcribe_bot.cancel(chat_id)
+    watermark_bot.cancel(chat_id)
+    import_bot.cancel(chat_id)
+    schedule_bot.cancel(chat_id)
+    idea_bank_bot.cancel(chat_id)
+    meme_bot.cancel(chat_id)
+    agent_bot.cancel(chat_id)
+    skill_bot.cancel(chat_id)
     session = _get_session(chat_id)
 
     if action == "prompt_theme":
@@ -1281,6 +1473,27 @@ async def _run_menu_action(message: Any, action: str) -> None:
         return
     if action == "tiktok_transcribe":
         await transcribe_bot.start_link_mode(message)
+        return
+    if action == "publish_schedule":
+        await schedule_bot.send_menu(message)
+        return
+    if action == "meme_library":
+        await meme_bot.send_menu(message)
+        return
+    if action == "skill":
+        await skill_bot.send_menu(message)
+        return
+    if action == "agent_prompt":
+        await agent_bot.start_mode(message)
+        return
+    if action == "idea_bank":
+        await idea_bank_bot.send_menu(message)
+        return
+    if action == "import_video":
+        await import_bot.start_mode(message)
+        return
+    if action == "remove_watermark":
+        await watermark_bot.start_mode(message)
         return
     if action == "view_logs":
         await log_bot.send_menu(message)
@@ -1550,6 +1763,13 @@ async def handle_cancel_command(
         return
     _reset_session(message.chat_id)
     transcribe_bot.cancel(message.chat_id)
+    watermark_bot.cancel(message.chat_id)
+    import_bot.cancel(message.chat_id)
+    schedule_bot.cancel(message.chat_id)
+    idea_bank_bot.cancel(message.chat_id)
+    meme_bot.cancel(message.chat_id)
+    agent_bot.cancel(message.chat_id)
+    skill_bot.cancel(message.chat_id)
     await message.reply_text(
         "👌 Đã hủy thao tác đang chờ. Gõ /menu để mở lại bảng chọn.",
         parse_mode=ParseMode.MARKDOWN,
@@ -1615,7 +1835,25 @@ async def handle_text_message(
     text = message.text.strip()
     session = _get_session(chat_id)
 
+    # Skill import first: in that mode every message is part of the pasted SKILL.md.
+    if text not in MENU_BUTTON_ACTIONS and await vibe_bot.handle_text(message, text):
+        return
+    if text not in MENU_BUTTON_ACTIONS and await skill_bot.handle_text(message, text):
+        return
+    # Kho ý tưởng first: in its add mode a pasted link is an idea, not a /thoai transcription.
+    if text not in MENU_BUTTON_ACTIONS and await meme_bot.handle_text(message, text):
+        return
+    if text not in MENU_BUTTON_ACTIONS and await idea_bank_bot.handle_text(message, text):
+        return
+    if text not in MENU_BUTTON_ACTIONS and await agent_bot.handle_text(message, text):
+        return
     if text not in MENU_BUTTON_ACTIONS and await transcribe_bot.handle_text(message, text):
+        return
+    if text not in MENU_BUTTON_ACTIONS and await watermark_bot.handle_text(message, text):
+        return
+    if text not in MENU_BUTTON_ACTIONS and await import_bot.handle_text(message, text):
+        return
+    if text not in MENU_BUTTON_ACTIONS and await schedule_bot.handle_text(message, text):
         return
 
     if session.get("state") == "waiting_direct":
@@ -1775,6 +2013,180 @@ async def handle_transcribe_command(
     await transcribe_bot.handle_command(message, list(context.args or []))
 
 
+async def handle_watermark_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.message
+    if message is None or not _is_authorized_chat(message.chat_id):
+        return
+    _reset_session(message.chat_id)
+    transcribe_bot.cancel(message.chat_id)
+    import_bot.cancel(message.chat_id)
+    await watermark_bot.handle_command(message, list(context.args or []))
+
+
+async def handle_sticker_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.message
+    if message is None or not _is_authorized_chat(message.chat_id):
+        return
+    _reset_session(message.chat_id)
+    transcribe_bot.cancel(message.chat_id)
+    import_bot.cancel(message.chat_id)
+    await watermark_bot.handle_command(message, list(context.args or []), mode="sticker")
+
+
+async def handle_schedule_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.message
+    if message is None or not _is_authorized_chat(message.chat_id):
+        return
+    _reset_session(message.chat_id)
+    args = [a.lower() for a in (context.args or [])]
+    if args and args[0] in {"xem", "plan", "video"}:  # /lich xem → 📅 which video goes out when
+        await schedule_bot.send_plan(message)
+        return
+    await schedule_bot.send_menu(message)
+
+
+async def handle_skill_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.message
+    if message is None or not _is_authorized_chat(message.chat_id):
+        return
+    _reset_session(message.chat_id)
+    await skill_bot.handle_command(message, list(context.args or []))
+
+
+async def handle_skill_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if query is None or query.message is None:
+        return
+    if not _is_authorized_chat(query.message.chat_id):
+        await query.answer("Bạn không có quyền sử dụng nút này.", show_alert=True)
+        return
+    await skill_bot.handle_callback(query)
+
+
+async def handle_skill_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """A .md / .txt file: a SKILL.md to import (in /skill import mode or captioned /skill)."""
+    message = update.message
+    if message is None or not _is_authorized_chat(message.chat_id):
+        return
+    await skill_bot.handle_document(message)
+
+
+async def handle_agent_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.message
+    if message is None or not _is_authorized_chat(message.chat_id):
+        return
+    _reset_session(message.chat_id)
+    transcribe_bot.cancel(message.chat_id)
+    idea_bank_bot.cancel(message.chat_id)
+    await agent_bot.handle_command(message, list(context.args or []))
+
+
+async def handle_agent_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if query is None or query.message is None:
+        return
+    if not _is_authorized_chat(query.message.chat_id):
+        await query.answer("Bạn không có quyền sử dụng nút này.", show_alert=True)
+        return
+    await agent_bot.handle_callback(query)
+
+
+async def handle_idea_bank_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.message
+    if message is None or not _is_authorized_chat(message.chat_id):
+        return
+    _reset_session(message.chat_id)
+    await idea_bank_bot.handle_command(message, list(context.args or []))
+
+
+async def handle_scan_menu_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.message
+    if message is None or not _is_authorized_chat(message.chat_id):
+        return
+    _reset_session(message.chat_id)
+    await idea_bank_bot.send_scan_menu(message)
+
+
+async def handle_idea_bank_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if query is None or query.message is None:
+        return
+    if not _is_authorized_chat(query.message.chat_id):
+        await query.answer("Bạn không có quyền sử dụng nút này.", show_alert=True)
+        return
+    await idea_bank_bot.handle_callback(query)
+
+
+async def handle_meme_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.message
+    if message is None or not _is_authorized_chat(message.chat_id):
+        return
+    _reset_session(message.chat_id)
+    await meme_bot.handle_command(message, list(context.args or []))
+
+
+async def handle_meme_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if query is None or query.message is None:
+        return
+    if not _is_authorized_chat(query.message.chat_id):
+        await query.answer("Bạn không có quyền sử dụng nút này.", show_alert=True)
+        return
+    await meme_bot.handle_callback(query)
+
+
+async def handle_schedule_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if query is None or query.message is None:
+        return
+    if not _is_authorized_chat(query.message.chat_id):
+        await query.answer("Bạn không có quyền sử dụng nút này.", show_alert=True)
+        return
+    await schedule_bot.handle_callback(query)
+
+
+async def handle_import_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.message
+    if message is None or not _is_authorized_chat(message.chat_id):
+        return
+    _reset_session(message.chat_id)
+    transcribe_bot.cancel(message.chat_id)
+    watermark_bot.cancel(message.chat_id)
+    await import_bot.handle_command(message, list(context.args or []))
+
+
+async def handle_video_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Video in xóa-logo mode (or captioned /xoalogo) → remove logo; any other video → import."""
+    message = update.message
+    if message is None or not _is_authorized_chat(message.chat_id):
+        return
+    if await meme_bot.handle_video(message):  # 🎭 add mode or captioned /meme
+        return
+    if await watermark_bot.handle_video(message):
+        return
+    await import_bot.handle_video(message)
+
+
+async def handle_import_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if query is None or query.message is None:
+        return
+    if not _is_authorized_chat(query.message.chat_id):
+        await query.answer("Bạn không có quyền sử dụng nút này.", show_alert=True)
+        return
+    await import_bot.handle_callback(query)
+
+
+async def handle_watermark_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if query is None or query.message is None:
+        return
+    if not _is_authorized_chat(query.message.chat_id):
+        await query.answer("Bạn không có quyền sử dụng nút này.", show_alert=True)
+        return
+    await watermark_bot.handle_callback(query)
+
+
 async def handle_log_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.message
     if message is None or not _is_authorized_chat(message.chat_id):
@@ -1828,14 +2240,93 @@ async def handle_system_callback(update: Update, context: ContextTypes.DEFAULT_T
     await system_bot.handle_callback(query, update.update_id)
 
 
+async def handle_social_api_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.message
+    if message is None or not _is_authorized_chat(message.chat_id):
+        return
+    _reset_session(message.chat_id)
+    await system_bot.send_social_api_check(message)
+
+
+async def handle_cleanup_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.message
+    if message is None or not _is_authorized_chat(message.chat_id):
+        return
+    _reset_session(message.chat_id)
+    await system_bot.send_cleanup(message)
+
+
+async def handle_vibe_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.message
+    if message is None or not _is_authorized_chat(message.chat_id):
+        return
+    _reset_session(message.chat_id)
+    await vibe_bot.handle_command(message, list(context.args or []))
+
+
+async def handle_vibe_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if query is None or query.message is None:
+        return
+    if not _is_authorized_chat(query.message.chat_id):
+        await query.answer("Bạn không có quyền sử dụng nút này.", show_alert=True)
+        return
+    await vibe_bot.handle_callback(query)
+
+
 def register_approval_handler(application: Any) -> None:
     application.add_handler(CommandHandler(system_bot.ACCOUNT_COMMANDS, handle_account_command))
     application.add_handler(CommandHandler(system_bot.SERVER_COMMANDS, handle_server_command))
+    application.add_handler(CommandHandler(system_bot.SOCIAL_API_COMMANDS, handle_social_api_command))
+    application.add_handler(CommandHandler(system_bot.CLEANUP_COMMANDS, handle_cleanup_command))
+    application.add_handler(CommandHandler(vibe_bot.COMMANDS, handle_vibe_command))
+    application.add_handler(
+        CallbackQueryHandler(handle_vibe_callback, pattern=rf"^{vibe_bot.CALLBACK_PREFIX}")
+    )
     application.add_handler(
         CallbackQueryHandler(handle_system_callback, pattern=rf"^{system_bot.CALLBACK_PREFIX}")
     )
     application.add_handler(CommandHandler(transcribe_bot.COMMANDS, handle_transcribe_command))
     application.add_handler(CommandHandler(log_bot.COMMANDS, handle_log_command))
+    application.add_handler(CommandHandler(watermark_bot.COMMANDS, handle_watermark_command))
+    application.add_handler(CommandHandler(watermark_bot.STICKER_COMMANDS, handle_sticker_command))
+    application.add_handler(CommandHandler(import_bot.COMMANDS, handle_import_command))
+    application.add_handler(CommandHandler(schedule_bot.COMMANDS, handle_schedule_command))
+    application.add_handler(CommandHandler(meme_bot.COMMANDS, handle_meme_command))
+    application.add_handler(CommandHandler(idea_bank_bot.COMMANDS, handle_idea_bank_command))
+    application.add_handler(CommandHandler(idea_bank_bot.SCAN_COMMANDS, handle_scan_menu_command))
+    application.add_handler(CommandHandler(agent_bot.COMMANDS, handle_agent_command))
+    application.add_handler(CommandHandler(skill_bot.COMMANDS, handle_skill_command))
+    application.add_handler(
+        CallbackQueryHandler(handle_skill_callback, pattern=rf"^{skill_bot.CALLBACK_PREFIX}")
+    )
+    application.add_handler(
+        MessageHandler(
+            filters.Document.FileExtension("md") | filters.Document.FileExtension("txt"),
+            handle_skill_document,
+        )
+    )
+    application.add_handler(
+        CallbackQueryHandler(handle_agent_callback, pattern=rf"^{agent_bot.CALLBACK_PREFIX}")
+    )
+    application.add_handler(
+        CallbackQueryHandler(handle_idea_bank_callback, pattern=rf"^{idea_bank_bot.CALLBACK_PREFIX}")
+    )
+    application.add_handler(
+        CallbackQueryHandler(handle_schedule_callback, pattern=rf"^{schedule_bot.CALLBACK_PREFIX}")
+    )
+    application.add_handler(
+        CallbackQueryHandler(handle_meme_callback, pattern=rf"^{meme_bot.CALLBACK_PREFIX}")
+    )
+    application.add_handler(
+        CallbackQueryHandler(handle_import_callback, pattern=rf"^{import_bot.CALLBACK_PREFIX}")
+    )
+    application.add_handler(
+        CallbackQueryHandler(handle_watermark_callback, pattern=rf"^{watermark_bot.CALLBACK_PREFIX}")
+    )
+    application.add_handler(
+        MessageHandler(filters.VIDEO | filters.ANIMATION | filters.Document.VIDEO, handle_video_message)
+    )
     application.add_handler(
         CallbackQueryHandler(handle_transcribe_callback, pattern=rf"^{transcribe_bot.CALLBACK_PREFIX}")
     )

@@ -1,0 +1,250 @@
+"""📥 Video gửi từ máy lên → 🎙 tách giọng (Whisper) → 🤖 Antigravity viết caption → 🚀 Đăng ngay.
+
+  1. extract_voice: ffmpeg lấy riêng tiếng (16 kHz mono) — Whisper chạy nhanh hơn trên file nhỏ.
+  2. transcribe_video: Whisper bóc lời thoại kèm mốc thời gian.
+  3. captions_with_antigravity: lời thoại (+ đường dẫn video nếu Antigravity muốn xem) → Antigravity ghi
+     JSON caption cho ▶️ YouTube / 🎵 TikTok / 👤 FB cá nhân / 📄 FB Page + giây "hook_at" (ngay sau câu
+     hay nhất — Page đăng bản hook-first cắt từ đó).
+  4. publish_item: khối dữ liệu cho core.publish_schedule.publish_scheduled (cùng đường đăng với 🗓 Lịch
+     đăng / 🚀 Đăng ngay), với keep_video=True: video của bạn giữ nguyên — không xóa logo, không meme,
+     không outro.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+import subprocess
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+from core.config import STORAGE_DIR, get_setting
+
+LOGGER = logging.getLogger("short_video_distributor.upload_captions")
+VOICE_DIR = STORAGE_DIR / "downloads" / "upload_voice"
+AG_TIMEOUT_SECONDS = 300
+TRANSCRIPT_LIMIT = 8000  # characters of timed transcript sent to Antigravity
+
+
+class UploadCaptionError(RuntimeError):
+    """Voice extraction / transcription / Antigravity could not produce captions."""
+
+
+# ---------------------------------------------------------------- 🎙 voice
+
+def extract_voice(video: Path, out_dir: Path = VOICE_DIR) -> Path:
+    """The video's sound as 16 kHz mono WAV (raises UploadCaptionError when there is no sound)."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out = out_dir / f"{Path(video).stem[:60]}_{uuid.uuid4().hex[:6]}.wav"
+    cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(video), "-vn", "-ac", "1", "-ar", "16000", str(out)]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=600)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise UploadCaptionError(f"ffmpeg không tách được tiếng: {exc}") from exc
+    if proc.returncode != 0 or not out.is_file() or out.stat().st_size < 1024:
+        out.unlink(missing_ok=True)
+        LOGGER.info("ffmpeg tách tiếng %s: %s", Path(video).name, proc.stderr.decode(errors="replace")[-300:].strip())
+        raise UploadCaptionError("Video không có tiếng để tách giọng.")
+    return out
+
+
+def _clock(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    return f"{seconds // 60:02d}:{seconds % 60:02d}"
+
+
+def transcript_text(segments: list[dict[str, Any]], limit: int = TRANSCRIPT_LIMIT) -> str:
+    """'[00:03 → 3.1s–5.8s] câu thoại' lines (start/end seconds kept so Antigravity can pick hook_at)."""
+    lines = [
+        f"[{_clock(float(s.get('start') or 0))} | {float(s.get('start') or 0):.1f}s–{float(s.get('end') or 0):.1f}s] "
+        f"{str(s.get('text') or '').strip()}"
+        for s in segments
+        if str(s.get("text") or "").strip()
+    ]
+    text = "\n".join(lines)
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def transcribe_video(video: Path, language: str | None = "vi") -> dict[str, Any]:
+    """{"language", "duration", "segments": [{start, end, text}], "text"} of the video's speech."""
+    from core.link_transcriber import get_whisper_model, release_whisper_models
+    from core.storage import read_json
+    from core.transcription import TRANSCRIPT_DIR, transcribe_media
+
+    voice = extract_voice(Path(video))
+    model_size = get_setting("WHISPER_MODEL", "base") or "base"
+    try:
+        model = get_whisper_model(model_size)
+        out = transcribe_media(model, voice, f"upload://{Path(video).name}", model_size, language, TRANSCRIPT_DIR)
+        payload = read_json(out, {})
+    except Exception as exc:  # noqa: BLE001 — Whisper / onnx / RAM problems: tell the user why
+        raise UploadCaptionError(f"Whisper không bóc được lời thoại: {exc}") from exc
+    finally:
+        voice.unlink(missing_ok=True)
+        release_whisper_models()
+    segments = [s for s in payload.get("segments") or [] if isinstance(s, dict)]
+    LOGGER.info("Tách giọng %s: %d đoạn thoại (%s).", Path(video).name, len(segments), payload.get("language"))
+    return {
+        "language": str(payload.get("language") or ""),
+        "duration": float(payload.get("duration_seconds") or 0),
+        "segments": segments,
+        "text": " ".join(str(s.get("text") or "").strip() for s in segments).strip(),
+    }
+
+
+# ---------------------------------------------------------------- 🤖 Antigravity
+
+def output_file_for(req_id: str) -> Path:
+    safe = "".join(ch for ch in req_id if ch.isalnum() or ch in "-_")[:24] or "upload"
+    return STORAGE_DIR / f"antigravity_upload_caption_{safe}.json"
+
+
+def build_caption_prompt(video: Path, transcript: dict[str, Any], out_file: Path, title: str = "") -> str:
+    """File-only instruction (no terminal command → no Allow popups in Antigravity)."""
+    from core import fb_captions
+    from core.config import ROOT_DIR
+
+    timed = transcript_text(transcript.get("segments") or []) or "(video không có lời thoại rõ ràng)"
+    duration = float(transcript.get("duration") or 0)
+    page = fb_captions.account_name("page")
+    personal = fb_captions.account_name("personal")
+    personal_tag = f" #{fb_captions.channel_tag('personal')}" if fb_captions.channel_tag("personal") else ""
+    page_tag = f" #{fb_captions.channel_tag('page')}" if fb_captions.channel_tag("page") else ""
+    return (
+        f"Bạn là người viết caption mạng xã hội tiếng Việt cho dự án tại `{ROOT_DIR}`.\n"
+        f"Chủ kênh vừa gửi 1 video ngắn tự làm (tên file: `{Path(video).name}`"
+        + (f", tiêu đề tạm: {title}" if title else "")
+        + (f", dài {duration:.1f} giây" if duration else "")
+        + ").\n"
+        "Dưới đây là LỜI THOẠI đã tách giọng bằng Whisper (có thể sai chính tả vài chữ — hiểu theo ngữ cảnh):\n"
+        f"{timed}\n\n"
+        f"(Nếu cần xem hình, có thể `read_file` video tại `{Path(video).resolve()}` — không bắt buộc.)\n\n"
+        "1. Hiểu nội dung, chọn góc hài/đắt nhất. Viết caption ĐÚNG nội dung video, không bịa chi tiết không có.\n"
+        "2. Mỗi nền tảng một giọng riêng, caption các tài khoản KHÁC NHAU (khác câu mở, khác góc kể); "
+        "không từ ngữ bạo lực/nhạy cảm để giữ bật kiếm tiền.\n"
+        "3. Chọn `hook_at`: số giây NGAY SAU KHI câu thoại / khoảnh khắc hay nhất kết thúc (dựa vào mốc thời gian ở trên) — "
+        "Page sẽ đăng bản mở đầu bằng đoạn đó.\n"
+        f"4. CHỈ dùng `write_file` (Overwrite=true) ghi 1 JSON object hợp lệ vào `{out_file}`:\n"
+        "   {\n"
+        '     "title": "<tiêu đề chung ngắn, gây tò mò>",\n'
+        '     "summary": "<1 câu tóm tắt nội dung video>",\n'
+        '     "hook_at": 12.4,\n'
+        '     "hook_reason": "<vì sao đoạn đó hay nhất>",\n'
+        '     "social_posts": {\n'
+        '       "youtube": {"title": "<tiêu đề Shorts <= 90 ký tự>", "caption": "<mô tả + câu mồi comment>", "hashtags": "#Shorts #..."},\n'
+        '       "tiktok": {"title": "<tiêu đề>", "caption": "<caption ngắn kiểu TikTok + emoji>", "hashtags": "#xuhuong #..."},\n'
+        f'       "facebook": {{"title": "<tiêu đề>", "caption": "<caption FB cá nhân ({personal}): giọng kể chuyện thân mật>", "hashtags": "#reelsfb{personal_tag}"}},\n'
+        f'       "facebook_page": {{"title": "<tiêu đề>", "caption": "<caption Fanpage {page}: mở bằng câu hay nhất, cuối có câu mồi comment + mời theo dõi Page>", "hashtags": "#reelsfb{page_tag}"}}\n'
+        "     }\n"
+        "   }\n"
+        "5. QUAN TRỌNG: KHÔNG chạy lệnh terminal (`run_command`). Bot Telegram đang chờ file JSON đó."
+    )
+
+
+def normalize_caption_output(raw: Any, fallback_title: str = "") -> dict[str, Any]:
+    """Antigravity's JSON → {"title", "summary", "hook_at", "hook_reason", "social_posts"} (4 targets)."""
+    from core.gemini.idea_generator import _normalize_social_posts
+
+    if isinstance(raw, list) and raw and isinstance(raw[0], dict):
+        raw = raw[0]
+    if not isinstance(raw, dict) or not isinstance(raw.get("social_posts"), dict):
+        raise ValueError("JSON thiếu social_posts")
+    title = str(raw.get("title") or fallback_title or "Video ngắn").strip()[:150]
+    posts = _normalize_social_posts(raw["social_posts"], title)
+    try:
+        hook_at = float(raw.get("hook_at"))
+    except (TypeError, ValueError):
+        hook_at = None
+    return {
+        "title": title,
+        "summary": str(raw.get("summary") or "").strip()[:300],
+        "hook_at": hook_at if hook_at is not None and hook_at > 0 else None,
+        "hook_reason": str(raw.get("hook_reason") or "").strip()[:200],
+        "social_posts": posts,
+    }
+
+
+def _read_output(out_file: Path) -> Any | None:
+    if not out_file.is_file() or out_file.stat().st_size == 0:
+        return None
+    try:
+        text = out_file.read_text(encoding="utf-8").strip()
+        return json.loads(re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", text).strip())
+    except (OSError, ValueError):
+        return None  # still being written
+
+
+def captions_with_antigravity(
+    video: Path, transcript: dict[str, Any], title: str = "", timeout_seconds: int = AG_TIMEOUT_SECONDS
+) -> dict[str, Any]:
+    """Blocking: ask local Antigravity for the 4 captions and wait for its JSON file."""
+    from core import antigravity_bridge as ag
+
+    if not ag.is_bridge_configured():
+        raise UploadCaptionError(
+            "Antigravity chưa kết nối (storage/antigravity_bridge.json) — mở Antigravity trên máy chủ "
+            "và chạy scripts/save_antigravity_bridge.py."
+        )
+    req_id = uuid.uuid4().hex[:10]
+    out_file = output_file_for(req_id)
+    out_file.unlink(missing_ok=True)
+    try:
+        ag._post_create_conversation(
+            title=f"Caption video: {(title or Path(video).stem)[:45]}",
+            prompt_text=build_caption_prompt(video, transcript, out_file, title),
+            tags=["telegram-upload-caption", "automation"],
+        )
+        deadline = time.monotonic() + max(30, int(timeout_seconds))
+        last_error = ""
+        while time.monotonic() < deadline:
+            time.sleep(2.0)
+            raw = _read_output(out_file)
+            if raw is None:
+                continue
+            try:
+                return normalize_caption_output(raw, title or Path(video).stem)
+            except ValueError as exc:
+                last_error = str(exc)
+        raise UploadCaptionError(
+            f"Quá {timeout_seconds // 60} phút chưa thấy Antigravity ghi caption"
+            + (f" hợp lệ ({last_error})" if last_error else "") + "."
+        )
+    except ag.AntigravityBridgeError as exc:
+        raise UploadCaptionError(str(exc)) from exc
+    finally:
+        out_file.unlink(missing_ok=True)
+
+
+# ---------------------------------------------------------------- 🚀 publish
+
+def publish_item(item_id: str, entry: dict[str, Any], targets: list[str],
+                 publish_at: Any = None) -> dict[str, Any]:
+    """Queue-item shape core.publish_schedule.publish_scheduled expects, posting the video as is —
+    right away, or at a 🗓 slot `publish_at` (each target keeps its ⏰ offset)."""
+    from core import publish_schedule as ps
+
+    schedule = ps.targets_schedule(targets, publish_at) if publish_at is not None else ps.now_schedule(targets)
+    schedule.update(
+        keep_video=True,  # your own video: no ✦ logo search, no meme
+        meme="off",
+        outro={p: False for p in schedule.get("platforms", [])},
+        append_outro=False,
+    )
+    if entry.get("hook_at"):
+        schedule["hook_at"] = float(entry["hook_at"])
+        schedule["hook_reason"] = str(entry.get("hook_reason") or "")
+    title = str(entry.get("title") or Path(str(entry.get("video") or "video")).stem)
+    posts = entry.get("social_posts") or {}
+    fb = posts.get("facebook") or {}
+    return {
+        "id": item_id,
+        "idea": {
+            "title": title,
+            "social_posts": posts,
+            "caption": str(fb.get("caption") or ""),
+            "hashtags": str(fb.get("hashtags") or ""),
+        },
+        "schedule": schedule,
+    }

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import math
+from datetime import timezone
 from pathlib import Path
 from typing import Any
 
 import requests
-from google.auth.exceptions import GoogleAuthError
+from google.auth.exceptions import GoogleAuthError, RefreshError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
@@ -15,8 +16,8 @@ from googleapiclient.http import MediaFileUpload
 from core.config import get_setting, setting_path
 
 YOUTUBE_SCOPE = "https://www.googleapis.com/auth/youtube.upload"
-TIKTOK_INIT_URL = "https://open.tiktokapis.com/v2/post/publish/video/init/"
-FACEBOOK_API_VERSION = "v19.0"
+TIKTOK_INIT_URL = "https://open.tiktokapis.com/v2/post/publish/video/init.0"
+FACEBOOK_API_VERSION = "v27.0"
 REQUEST_TIMEOUT = 60
 
 
@@ -149,7 +150,10 @@ def _youtube_upload(
     description: str,
     tags: list[str],
     made_for_kids: bool | None = None,
+    publish_at: Any = None,
 ) -> dict[str, Any]:
+    """Upload a Short. With `publish_at` (aware datetime, future) the video stays private and
+    YouTube makes it public at that moment; otherwise it is public immediately."""
     token_file = setting_path("YOUTUBE_TOKEN_FILE", "yt_token.json")
     if not token_file.is_file():
         raise FileNotFoundError(f"YouTube token file not found: {token_file}")
@@ -157,7 +161,17 @@ def _youtube_upload(
         str(token_file), scopes=[YOUTUBE_SCOPE]
     )
     if credentials.expired and credentials.refresh_token:
-        credentials.refresh(Request())
+        try:
+            credentials.refresh(Request())
+        except RefreshError as exc:
+            if "invalid_grant" in str(exc):
+                raise GoogleAuthError(
+                    f"Token YouTube ({token_file.name}) đã hết hạn hoặc bị thu hồi (invalid_grant). "
+                    "Chạy lại: python scripts/authorize_youtube.py trên máy này để đăng nhập kênh. "
+                    "Nếu cứ ~7 ngày lại bị: vào Google Cloud Console → OAuth consent screen → "
+                    "Publish app (chuyển từ Testing sang In production)."
+                ) from exc
+            raise
         token_file.write_text(credentials.to_json(), encoding="utf-8")
     if not credentials.valid:
         raise GoogleAuthError("YouTube credentials are invalid or expired.")
@@ -177,8 +191,13 @@ def _youtube_upload(
                 "categoryId": "23",
             },
             "status": {
-                "privacyStatus": "public",
+                "privacyStatus": "private" if publish_at else "public",
                 "selfDeclaredMadeForKids": self_declared_kids,
+                **(
+                    {"publishAt": publish_at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+                    if publish_at
+                    else {}
+                ),
             },
         },
         media_body=MediaFileUpload(
@@ -195,10 +214,36 @@ def _youtube_upload(
         "success": True,
         "id": video_id,
         "url": f"https://www.youtube.com/shorts/{video_id}",
+        **({"scheduled_for": publish_at.isoformat()} if publish_at else {}),
     }
 
 
+def _optional_setting(name: str) -> str:
+    try:
+        return str(get_setting(name, "") or "").strip()
+    except (KeyError, ValueError):
+        return ""
+
+
+def tiktok_upload_method() -> str:
+    """"browser" (TikTok Studio in Chrome, core.tiktok_web_uploader) or "api" (Content Posting API).
+
+    TIKTOK_UPLOAD_METHOD wins; otherwise the API only when TIKTOK_ACCESS_TOKEN is set."""
+    method = _optional_setting("TIKTOK_UPLOAD_METHOD").lower()
+    if method in {"api", "browser"}:
+        return method
+    return "api" if _optional_setting("TIKTOK_ACCESS_TOKEN") else "browser"
+
+
 def _tiktok_upload(video_path: Path, title: str, description: str) -> dict[str, Any]:
+    if tiktok_upload_method() == "browser":
+        from core.tiktok_web_uploader import build_caption, upload_video
+
+        return upload_video(video_path, build_caption(description, title))
+    return _tiktok_api_upload(video_path, title, description)
+
+
+def _tiktok_api_upload(video_path: Path, title: str, description: str) -> dict[str, Any]:
     access_token = get_setting("TIKTOK_ACCESS_TOKEN")
     file_size = video_path.stat().st_size
     chunk_size = max(5 * 1024 * 1024, min(file_size, 64 * 1024 * 1024))
@@ -364,6 +409,25 @@ def publish_to_social(
     if path.stat().st_size == 0:
         raise ValueError(f"Video file is empty: {path}")
 
+    # Mandatory: nothing is published with the Gemini sparkle ✦ visible.
+    from core.watermark import LogoNotRemovedError, ensure_logo_free
+
+    try:
+        path = ensure_logo_free(path)
+    except LogoNotRemovedError as exc:
+        import logging
+
+        logging.getLogger("short_video_distributor.uploader").error("%s Video: %s", exc, path.name)
+        wanted = [
+            name for name in ("youtube", "tiktok", "facebook")
+            if not platform_configs or (platform_configs.get(name) or {}).get("enabled", True)
+        ]
+        return {
+            name: {"success": False, "error": str(exc)} if name in wanted
+            else {"success": False, "skipped": True, "message": "Bỏ qua (không chọn đăng)"}
+            for name in ("youtube", "tiktok", "facebook")
+        }
+
     default_tags = parse_hashtags(tags or [])
     if not platform_configs:
         tagged_description = _append_tags(description, default_tags)
@@ -394,7 +458,8 @@ def publish_to_social(
         yt_tags = parse_hashtags(yt_cfg.get("hashtags", default_tags))
         yt_made_for_kids = _resolve_youtube_made_for_kids(yt_cfg.get("made_for_kids"))
         results["youtube"] = _attempt_upload(
-            _youtube_upload, path, yt_title, yt_caption, yt_tags, yt_made_for_kids
+            _youtube_upload, path, yt_title, yt_caption, yt_tags, yt_made_for_kids,
+            yt_cfg.get("publish_at"),
         )
     else:
         results["youtube"] = {
@@ -443,3 +508,194 @@ def publish_to_social(
         }
 
     return results
+
+
+def check_youtube_api() -> dict[str, Any]:
+    """Verify YouTube OAuth token can refresh and is accepted by Google for uploads."""
+    token_file = setting_path("YOUTUBE_TOKEN_FILE", "yt_token.json")
+    if not token_file.is_file():
+        return {
+            "ok": False,
+            "platform": "youtube",
+            "error": f"Không thấy file token ({token_file.name}). Chạy: python scripts/authorize_youtube.py",
+        }
+    try:
+        credentials = Credentials.from_authorized_user_file(str(token_file))
+        if not credentials.valid or credentials.expired:
+            if not credentials.refresh_token:
+                return {
+                    "ok": False,
+                    "platform": "youtube",
+                    "error": f"Token {token_file.name} hết hạn và không có refresh_token. Chạy lại authorize_youtube.py.",
+                }
+            credentials.refresh(Request())
+            token_file.write_text(credentials.to_json(), encoding="utf-8")
+    except RefreshError as exc:
+        if "invalid_grant" in str(exc):
+            return {
+                "ok": False,
+                "platform": "youtube",
+                "error": (
+                    f"Token YouTube ({token_file.name}) đã hết hạn hoặc bị thu hồi (invalid_grant). "
+                    "Chạy lại: python scripts/authorize_youtube.py"
+                ),
+            }
+        return {"ok": False, "platform": "youtube", "error": f"Lỗi refresh token YouTube: {exc}"}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "platform": "youtube", "error": f"Không đọc được token YouTube: {exc}"}
+
+    try:
+        info_resp = requests.get(
+            "https://oauth2.googleapis.com/tokeninfo",
+            params={"access_token": credentials.token},
+            timeout=15,
+        )
+        if info_resp.status_code != 200:
+            return {
+                "ok": False,
+                "platform": "youtube",
+                "error": f"Google từ chối access token (HTTP {info_resp.status_code}): {info_resp.text[:200]}",
+            }
+        info = info_resp.json()
+    except requests.RequestException as exc:
+        return {"ok": False, "platform": "youtube", "error": f"Không kết nối được Google OAuth: {exc}"}
+
+    scopes = str(info.get("scope") or "").split()
+    has_upload = any(
+        s in scopes
+        for s in (YOUTUBE_SCOPE, "https://www.googleapis.com/auth/youtube")
+    )
+    if not has_upload:
+        return {
+            "ok": False,
+            "platform": "youtube",
+            "error": "Token thiếu quyền youtube.upload. Chạy lại: python scripts/authorize_youtube.py",
+        }
+
+    expires_in = info.get("expires_in")
+    detail = f"Token hợp lệ, đủ quyền youtube.upload (còn ~{int(expires_in) // 60} phút trước lần tự refresh kế tiếp)" if str(expires_in or "").isdigit() else "Token hợp lệ, đủ quyền youtube.upload"
+    return {
+        "ok": True,
+        "platform": "youtube",
+        "detail": detail,
+        "scopes": scopes,
+    }
+
+
+def check_facebook_api() -> dict[str, Any]:
+    """Verify FB_PAGE_ID and FB_PAGE_ACCESS_TOKEN work with Graph API Reels endpoint."""
+    try:
+        page_id = get_setting("FB_PAGE_ID", "").strip()
+    except (KeyError, ValueError):
+        page_id = ""
+    try:
+        access_token = get_setting("FB_PAGE_ACCESS_TOKEN", "").strip()
+    except (KeyError, ValueError):
+        access_token = ""
+
+    if not access_token:
+        return {
+            "ok": False,
+            "platform": "facebook",
+            "error": "Chưa cấu hình FB_PAGE_ACCESS_TOKEN trong .env.",
+        }
+
+    if not page_id:
+        hint = ""
+        try:
+            acc = requests.get(
+                f"https://graph.facebook.com/{FACEBOOK_API_VERSION}/me/accounts",
+                params={"fields": "id,name", "access_token": access_token},
+                timeout=15,
+            )
+            if acc.status_code == 200:
+                pages = acc.json().get("data") or []
+                if pages:
+                    listed = ", ".join(f"{p.get('name')} ({p.get('id')})" for p in pages[:3])
+                    hint = f" Trang tìm thấy: {listed}."
+        except requests.RequestException:
+            pass
+        return {
+            "ok": False,
+            "platform": "facebook",
+            "error": f"Chưa điền FB_PAGE_ID trong .env.{hint}",
+        }
+
+    try:
+        page_resp = requests.get(
+            f"https://graph.facebook.com/{FACEBOOK_API_VERSION}/{page_id}",
+            params={"fields": "id,name,category", "access_token": access_token},
+            timeout=15,
+        )
+        page_data = page_resp.json()
+    except requests.RequestException as exc:
+        return {"ok": False, "platform": "facebook", "error": f"Không kết nối được Graph API: {exc}"}
+    except ValueError:
+        return {
+            "ok": False,
+            "platform": "facebook",
+            "error": f"Graph API trả về dữ liệu không hợp lệ (HTTP {page_resp.status_code}).",
+        }
+
+    if page_resp.status_code != 200 or "error" in page_data:
+        err = page_data.get("error") if isinstance(page_data, dict) else {}
+        msg = err.get("message") if isinstance(err, dict) else str(page_data)[:200]
+        code = err.get("code") if isinstance(err, dict) else page_resp.status_code
+        return {
+            "ok": False,
+            "platform": "facebook",
+            "error": f"Graph API lỗi ({code}): {msg}",
+        }
+
+    page_name = str(page_data.get("name") or page_id)
+    if not page_data.get("category"):
+        return {
+            "ok": False,
+            "platform": "facebook",
+            "page_id": page_id,
+            "page_name": page_name,
+            "error": (
+                f"ID {page_id} ({page_name}) có vẻ là tài khoản cá nhân, không phải Fanpage. "
+                "Hãy dùng Page ID và Page Access Token của Fanpage."
+            ),
+        }
+
+    try:
+        reels_resp = requests.get(
+            f"https://graph.facebook.com/{FACEBOOK_API_VERSION}/{page_id}/video_reels",
+            params={"limit": 1, "access_token": access_token},
+            timeout=15,
+        )
+        reels_data = reels_resp.json()
+    except requests.RequestException as exc:
+        return {"ok": False, "platform": "facebook", "error": f"Lỗi kiểm tra quyền Reels: {exc}"}
+    except ValueError:
+        return {"ok": False, "platform": "facebook", "error": "Phản hồi kiểm tra video_reels không hợp lệ."}
+
+    if reels_resp.status_code != 200 or "error" in reels_data:
+        err = reels_data.get("error") if isinstance(reels_data, dict) else {}
+        msg = err.get("message") if isinstance(err, dict) else str(reels_data)[:200]
+        code = err.get("code") if isinstance(err, dict) else reels_resp.status_code
+        return {
+            "ok": False,
+            "platform": "facebook",
+            "page_id": page_id,
+            "page_name": page_name,
+            "error": f"Trang '{page_name}' chưa truy cập được video_reels ({code}): {msg}",
+        }
+
+    return {
+        "ok": True,
+        "platform": "facebook",
+        "page_id": page_id,
+        "page_name": page_name,
+        "detail": f"Fanpage '{page_name}' (ID: {page_id}) · Graph API {FACEBOOK_API_VERSION} sẵn sàng đăng Reels",
+    }
+
+
+def check_social_apis() -> dict[str, dict[str, Any]]:
+    """Run live API health checks for YouTube and Facebook before publishing."""
+    return {
+        "youtube": check_youtube_api(),
+        "facebook": check_facebook_api(),
+    }

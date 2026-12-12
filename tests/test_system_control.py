@@ -161,5 +161,70 @@ class ControlStateTests(unittest.TestCase):
                 self.assertTrue(system_bot.claim_update(101))
 
 
+class DownloadsCleanupTests(unittest.TestCase):
+    def test_clean_downloads_respects_age_and_keeps_gitkeep(self) -> None:
+        import os
+        import time
+
+        from core.tele import system_bot
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gitkeep = root / ".gitkeep"
+            gitkeep.write_text("", encoding="utf-8")
+            old_vid = root / "old.mp4"
+            old_vid.write_bytes(b"123456")
+            old_time = time.time() - 5 * 86_400
+            os.utime(old_vid, (old_time, old_time))
+            new_vid = root / "sub" / "new.mp4"
+            new_vid.parent.mkdir()
+            new_vid.write_bytes(b"abcdefghi")
+
+            total, total_b, old_c, old_b = system_bot.downloads_stats(root, old_days=3)
+            self.assertEqual((total, total_b, old_c, old_b), (2, 15, 1, 6))
+
+            deleted, freed = system_bot.clean_downloads(older_than_days=3, directory=root)
+            self.assertEqual((deleted, freed), (1, 6))
+            self.assertTrue(gitkeep.is_file())
+            self.assertFalse(old_vid.exists())
+            self.assertTrue(new_vid.is_file())
+
+            deleted2, freed2 = system_bot.clean_downloads(older_than_days=0, directory=root)
+            self.assertEqual((deleted2, freed2), (1, 9))
+            self.assertTrue(gitkeep.is_file())
+            self.assertFalse(new_vid.exists())
+
+    def test_cleanup_deletes_only_videos_in_the_windows_downloads_folder(self) -> None:
+        from unittest.mock import patch
+
+        from core.tele import system_bot
+
+        with tempfile.TemporaryDirectory() as tmp:
+            storage_dl, user_dl = Path(tmp) / "storage", Path(tmp) / "Downloads"
+            storage_dl.mkdir()
+            (user_dl / "Telegram Desktop").mkdir(parents=True)
+            (storage_dl / "x-scene1.mp4").write_bytes(b"1234")
+            (storage_dl / "temp.wav").write_bytes(b"12")
+            flow_video = user_dl / "download.mp4"
+            flow_video.write_bytes(b"123456")
+            partial = user_dl / "Unconfirmed 1.crdownload"
+            partial.write_bytes(b"12")
+            keep = [user_dl / "photo.webp", user_dl / "voice.mp3", user_dl / "Telegram Desktop" / "clip.mp4"]
+            for path in keep:
+                path.write_bytes(b"keep")
+
+            with patch.object(system_bot, "DOWNLOADS_DIR", storage_dl), \
+                    patch.dict("os.environ", {"CLEANUP_USER_DOWNLOADS": str(user_dl)}):
+                text = system_bot.cleanup_text()
+                self.assertIn("Downloads của Windows", text)
+                self.assertEqual(system_bot.cleanup_totals(), (4, 14))
+                deleted, freed, failed = system_bot.clean_all(0)
+                self.assertEqual((deleted, freed, failed), (4, 14, []))
+                self.assertFalse(flow_video.exists() or partial.exists())
+                self.assertTrue(all(path.is_file() for path in keep))
+                with patch.dict("os.environ", {"CLEANUP_USER_DOWNLOADS": "off"}):
+                    self.assertEqual(len(system_bot.cleanup_targets()), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

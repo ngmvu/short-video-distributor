@@ -23,3 +23,9 @@ __pycache__/
 scratch/
 # yt-dlp cookies (secret)
 cookies*.txt
+storage/social_sources.json
+storage/social_sources.json.lock
+storage/antigravity_bridge.json
+storage/antigravity_out_*.json
+storage/antigravity_vibe_*.txt
+storage/antigravity_policy_*.txt

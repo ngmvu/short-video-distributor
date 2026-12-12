@@ -36,6 +36,8 @@ FLOW_SETTING_DEFAULTS: dict[str, str] = {
     "FLOW_ATTACH_VOICE": "true",          # also attach @Voice_* ingredients
     "FLOW_PROFILES": "d",                 # account profile order (comma separated)
     "FLOW_MIN_CREDITS": "20",             # switch to the next profile when credits drop below this (0 = off)
+    "FLOW_FREE_MAX_CREDITS": "50",        # accounts with 0 < credits <= 50 count as free and run first (0 = off)
+    "FLOW_PROMPT_WAIT": "45",             # seconds to wait after opening the project, before typing the prompt
 }
 
 FLOW_SETTING_CHOICES: dict[str, list[str]] = {
@@ -49,6 +51,8 @@ FLOW_SETTING_CHOICES: dict[str, list[str]] = {
     "FLOW_DOWNLOAD_QUALITY": ["1080", "720", "4k"],
     "FLOW_ATTACH_VOICE": ["true", "false"],
     "FLOW_MIN_CREDITS": ["20", "30", "50", "100", "0"],
+    "FLOW_FREE_MAX_CREDITS": ["50", "60", "100", "200", "0"],
+    "FLOW_PROMPT_WAIT": ["45", "60", "30", "0"],
 }
 
 # (key, label, help, {value: display label}) — shared by the dashboard page and Telegram /flow.
@@ -71,6 +75,13 @@ FLOW_SETTINGS_FORM: tuple[tuple[str, str, str, dict[str, str]], ...] = (
     ("FLOW_MIN_CREDITS", "Chuyển tài khoản khi credit dưới",
      "Trước mỗi cảnh đọc số credit Flow; dưới mức này thì chuyển sang profile kế tiếp.",
      {"20": "20 credit", "30": "30 credit", "50": "50 credit", "100": "100 credit", "0": "Tắt kiểm tra"}),
+    ("FLOW_FREE_MAX_CREDITS", "Tài khoản miễn phí = ≤",
+     "Tài khoản còn credit ≤ mức này (và > 0, hoặc hồi credit hằng ngày) được coi là miễn phí và chạy TRƯỚC; "
+     "lỗi / hết credit thì chuyển sang tài khoản miễn phí khác, cuối cùng mới tới tài khoản nhiều credit (> mức này).",
+     {"50": "50 credit", "60": "60 credit", "100": "100 credit", "200": "200 credit", "0": "Tắt (chỉ theo hồi hằng ngày)"}),
+    ("FLOW_PROMPT_WAIT", "Chờ trước khi gõ prompt",
+     "Mở project Flow xong, chờ chừng này rồi mới chỉnh cài đặt và gõ prompt (áp dụng cho mỗi cảnh).",
+     {"45": "45 giây", "60": "60 giây", "30": "30 giây", "0": "Không chờ"}),
 )
 
 
@@ -167,7 +178,8 @@ def pick_duration_seconds(
 # Selectors
 # ---------------------------------------------------------------------------
 
-AGENT_CHIP = "flow-agent-mode-toggle-chip button"
+# Old UI: a chip; new UI (Nov 2026): a switch with spark / spark_off icon. Both carry aria-pressed.
+AGENT_CHIP = "flow-agent-mode-toggle-chip button, flow-agent-mode-switch button"
 SETTINGS_TRIGGER = (
     'button.settings-trigger-button, button[aria-label="Settings trigger"], '
     'button[aria-label="Điều kiện kích hoạt cài đặt"]'
@@ -443,6 +455,8 @@ async def fill_prompt_and_submit(page: Any, prompt_text: str, ingredient_tags: l
 
 
 ACCOUNT_MENU_BUTTON = (
+    # new UI: the avatar opens an "account settings" panel holding the credits row
+    'flow-header-user-icon [role="button"]:visible, '
     'button:has-text("PRO"):visible, button:has-text("ULTRA"):visible, '
     '[role="button"]:has-text("PRO"):visible'
 )
@@ -458,6 +472,16 @@ def min_credits() -> int:
     return int(raw) if raw.isdigit() else 20
 
 
+def prompt_wait_seconds() -> int:
+    raw = flow_setting("FLOW_PROMPT_WAIT")
+    return min(int(raw), 300) if raw.isdigit() else 45
+
+
+def free_max_credits() -> int:
+    raw = flow_setting("FLOW_FREE_MAX_CREDITS")
+    return int(raw) if raw.isdigit() else 60
+
+
 def parse_credits(text: str) -> int | None:
     """'491 tín dụng Google Flow' / '1,250 Google Flow credits' -> 491 / 1250."""
     for line in (text or "").splitlines():
@@ -470,7 +494,11 @@ def parse_credits(text: str) -> int | None:
 
 
 # vi: "Đặt lại lúc 01:27 vào 7 thg 12" · en (best effort): "Resets at 1:27 AM on Dec 7"
-_RESET_LINE_RE = re.compile(r"^\s*(?:đặt lại|resets?|renews?)\b.*$", re.IGNORECASE | re.MULTILINE)
+# daily plans (new UI): "Số tín dụng được làm mới hằng ngày vào lúc 17:54" · "Credits refresh daily at 5:54 PM"
+_RESET_LINE_RE = re.compile(
+    r"^.*\b(?:đặt lại|làm mới|resets?|renews?|refresh(?:es|ed)?)\b.*$", re.IGNORECASE | re.MULTILINE
+)
+_DAILY_RE = re.compile(r"hằng ngày|hàng ngày|mỗi ngày|daily|every day", re.IGNORECASE)
 _RESET_VI_RE = re.compile(
     r"(\d{1,2}):(\d{2}).*?(\d{1,2})\s*(?:thg|tháng)\s*(\d{1,2})(?:\D+(\d{4}))?", re.IGNORECASE
 )
@@ -519,9 +547,25 @@ def parse_reset(text: str, now: float | None = None) -> tuple[int | None, str]:
                 hour = 0
             month, day = _MONTHS_EN[en_date.group(1).lower()[:3]], int(en_date.group(2))
             year = int(en_date.group(3)) if en_date.group(3) else None
+    current = datetime.fromtimestamp(time.time() if now is None else now)
+    if hour is None and _DAILY_RE.search(line):
+        daily = _RESET_EN_TIME_RE.search(line)
+        if daily:
+            hour, minute = int(daily.group(1)), int(daily.group(2))
+            meridiem = (daily.group(3) or "").upper()
+            if meridiem == "PM" and hour < 12:
+                hour += 12
+            elif meridiem == "AM" and hour == 12:
+                hour = 0
+            try:
+                when = current.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            except ValueError:
+                return None, line
+            if when <= current:
+                when += timedelta(days=1)  # next daily refresh
+            return int(when.timestamp()), line
     if hour is None:
         return None, line
-    current = datetime.fromtimestamp(time.time() if now is None else now)
     try:
         when = datetime(year or current.year, month, day, hour, minute)
         if year is None and when < current - timedelta(days=1):
@@ -628,6 +672,69 @@ def load_profile_credits() -> dict[str, dict[str, int]]:
         return {}
 
 
+# Account priority: spend free accounts first — daily-refresh ones, or any account holding fewer
+# than FLOW_FREE_MAX_CREDITS (60) — and keep the accounts with many credits for when they run dry.
+TIER_DAILY, TIER_UNKNOWN, TIER_PAID, TIER_EXHAUSTED = 0, 1, 2, 3
+TIER_LABELS = {
+    TIER_DAILY: "miễn phí",
+    TIER_UNKNOWN: "chưa rõ credit",
+    TIER_PAID: "nhiều credit",
+    TIER_EXHAUSTED: "hết credit, chờ hồi",
+}
+
+
+def is_daily_plan(info: dict[str, Any] | None) -> bool:
+    """Free accounts show 'làm mới hằng ngày' / 'refresh daily'; paid ones reset monthly."""
+    return bool(info and _DAILY_RE.search(str(info.get("reset_text") or "")))
+
+
+def profile_tier(
+    info: dict[str, Any] | None, now: float | None = None, threshold: int | None = None,
+    free_max: int | None = None,
+) -> int:
+    """Priority group of a profile from its last flow_credits.json entry (lower runs first):
+    free (daily refresh, or 0 < credits <= FLOW_FREE_MAX_CREDITS [default 50]) → unknown →
+    many credits (> 50) → exhausted (<= 0 or < FLOW_MIN_CREDITS)."""
+    import time
+
+    if not info or info.get("credits") is None:
+        return TIER_UNKNOWN
+    now = time.time() if now is None else now
+    credits = int(info["credits"])
+    threshold = min_credits() if threshold is None else threshold
+    reset_at = info.get("reset_at")
+    refreshed_since = bool(reset_at and int(reset_at) <= now)
+    if (credits <= 0 or (threshold > 0 and credits < threshold)) and not refreshed_since:
+        return TIER_EXHAUSTED
+    free_max = free_max_credits() if free_max is None else free_max
+    if is_daily_plan(info) or (free_max > 0 and 0 < credits <= free_max):
+        return TIER_DAILY
+    return TIER_PAID
+
+
+def profile_sort_key(info: dict[str, Any] | None) -> tuple[int, float, int]:
+    """Priority order:
+    1. Free / low-credit accounts (< FLOW_FREE_MAX_CREDITS or daily refresh): soonest refresh first,
+       then fewest credits first.
+    2. Unknown credits.
+    3. High-credit accounts (>= FLOW_FREE_MAX_CREDITS): fewest credits first so smaller balances
+       are spent before large balances.
+    4. Exhausted accounts (< FLOW_MIN_CREDITS and not yet refreshed): last.
+    """
+    tier = profile_tier(info)
+    credits = int(info["credits"]) if info and info.get("credits") is not None else 10**9
+    reset_at = (info or {}).get("reset_at")
+    if tier == TIER_DAILY:
+        soonest = float(reset_at) if reset_at else float("inf")
+        return tier, soonest, credits
+    if tier == TIER_PAID:
+        return tier, float(credits), credits
+    if tier == TIER_EXHAUSTED:
+        soonest = float(reset_at) if reset_at else float("inf")
+        return tier, soonest, credits
+    return tier, float("inf"), credits
+
+
 def estimate_scene_seconds(scene: dict[str, Any]) -> int:
     dialogue = str(scene.get("dialogue") or "").strip()
     if not dialogue:
@@ -635,6 +742,18 @@ def estimate_scene_seconds(scene: dict[str, Any]) -> int:
         dialogue = match.group(1) if match else ""
     words = len(dialogue.split())
     return max(4, math.ceil(words / 3 + 2))
+
+
+async def is_menu_item_disabled(item: Any) -> bool:
+    """Flow greys out upscaled downloads (1080p / 4K) on plans that don't include them."""
+    try:
+        return bool(
+            await item.get_attribute("disabled") is not None
+            or await item.get_attribute("aria-disabled") == "true"
+            or "mat-mdc-menu-item-disabled" in (await item.get_attribute("class") or "")
+        )
+    except Exception:
+        return False
 
 
 def quality_menu_regex(quality: str) -> re.Pattern[str]:
