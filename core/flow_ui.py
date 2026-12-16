@@ -28,9 +28,9 @@ FLOW_SETTING_DEFAULTS: dict[str, str] = {
     "FLOW_GENERATION_MODE": "scene",      # scene = paste each scene, Agent OFF | agent = Flow Agent
     "FLOW_INPUT_MODE": "ingredients",     # ingredients (Thành phần) | frames (Khung hình)
     "FLOW_ASPECT_RATIO": "9:16",          # 9:16 | 16:9
-    "FLOW_VIDEO_MODEL": "Omni 1.1 Flash",  # text of the model menu item
+    "FLOW_VIDEO_MODEL": "Omni 1.2 Flash",  # text of the model menu item
     "FLOW_RESOLUTION": "720p",            # 720p | 360p
-    "FLOW_DURATION": "auto",              # fallback when the prompt has no "duration N seconds": auto | 4 | 6 | 8 | 10
+    "FLOW_DURATION": "auto",              # fallback when the prompt has no "duration N seconds": auto | 3..10
     "FLOW_OUTPUT_COUNT": "1",             # 1..4
     "FLOW_DOWNLOAD_QUALITY": "1080",      # 720 | 1080 | 4k
     "FLOW_ATTACH_VOICE": "true",          # also attach @Voice_* ingredients
@@ -44,9 +44,9 @@ FLOW_SETTING_CHOICES: dict[str, list[str]] = {
     "FLOW_GENERATION_MODE": ["scene", "agent"],
     "FLOW_INPUT_MODE": ["ingredients", "frames"],
     "FLOW_ASPECT_RATIO": ["9:16", "16:9"],
-    "FLOW_VIDEO_MODEL": ["Omni 1.1 Flash", "Omni 1.2 Flash", "Veo 3.1 - Lite", "Veo 3.1 - Fast", "Veo 3.1 - Quality"],
+    "FLOW_VIDEO_MODEL": ["Omni 1.2 Flash", "Veo 3.1 - Lite", "Veo 3.1 - Fast", "Veo 3.1 - Quality"],
     "FLOW_RESOLUTION": ["720p", "360p"],
-    "FLOW_DURATION": ["auto", "10", "8", "6", "4"],
+    "FLOW_DURATION": ["auto", "10", "9", "8", "7", "6", "5", "4", "3"],
     "FLOW_OUTPUT_COUNT": ["1", "2", "3", "4"],
     "FLOW_DOWNLOAD_QUALITY": ["1080", "720", "4k"],
     "FLOW_ATTACH_VOICE": ["true", "false"],
@@ -61,10 +61,12 @@ FLOW_SETTINGS_FORM: tuple[tuple[str, str, str, dict[str, str]], ...] = (
      {"scene": "scene — tắt Agent, dán từng cảnh", "agent": "agent — Flow Agent"}),
     ("FLOW_INPUT_MODE", "Kiểu đầu vào", "", {"ingredients": "Thành phần (Ingredients)", "frames": "Khung hình (Frames)"}),
     ("FLOW_ASPECT_RATIO", "Tỉ lệ khung hình", "", {}),
-    ("FLOW_VIDEO_MODEL", "Mô hình video", "Tên đúng như menu mô hình trên Flow.", {}),
+    ("FLOW_VIDEO_MODEL", "Mô hình video",
+     "Tên đúng như menu mô hình trên Flow. Flow bỏ mô hình này thì bot tự chọn mô hình cùng họ (vd Omni 1.1 → Omni 1.2).",
+     {}),
     ("FLOW_RESOLUTION", "Độ phân giải tạo", "", {}),
     ("FLOW_DURATION", "Thời lượng mỗi cảnh (khi prompt không ghi)",
-     "Prompt ghi 'duration 8 seconds' / '8s' / 'thời lượng 8 giây' thì luôn dùng số đó (làm tròn lên 4/6/8/10s). "
+     "Prompt ghi 'duration 8 seconds' / '8s' / 'thời lượng 8 giây' thì luôn dùng số đó (thanh Độ dài 3–10 giây). "
      "Mục này chỉ dùng khi prompt không ghi; auto = ước theo độ dài thoại.",
      {"auto": "auto (theo prompt / độ dài thoại)"}),
     ("FLOW_OUTPUT_COUNT", "Số video mỗi lần tạo", "", {"1": "x1", "2": "x2", "3": "x3", "4": "x4"}),
@@ -95,7 +97,8 @@ def flow_setting_display(key: str, value: str) -> str:
     return value
 
 
-DURATION_OPTIONS = (4, 6, 8, 10)
+# New UI (Dec 2026): a "Độ dài" slider, 3..10 seconds in 1s steps (was 4/6/8/10s radios).
+DURATION_OPTIONS = (3, 4, 5, 6, 7, 8, 9, 10)
 
 
 @dataclass(frozen=True)
@@ -131,11 +134,19 @@ def flow_settings() -> FlowSettings:
 
 
 def _snap_to_option(seconds: int) -> int:
-    """Flow only offers 4/6/8/10s: round UP to the nearest option (cap at the longest)."""
+    """Round UP to the nearest length Flow offers (cap at the longest)."""
     for option in DURATION_OPTIONS:
         if option >= seconds:
             return option
     return DURATION_OPTIONS[-1]
+
+
+def _snap_to_even(seconds: int) -> int:
+    """Old radio UI: 4 / 6 / 8 / 10 s only."""
+    for option in (4, 6, 8, 10):
+        if option >= seconds:
+            return option
+    return 10
 
 
 # "duration 10 seconds", "duration: 8s", "8-second clip", "8 second long", "thời lượng 8 giây", "(6 giây)"
@@ -315,25 +326,126 @@ async def _select_model(page: Any, model_name: str) -> None:
             'button[aria-haspopup="menu"]:has-text("arrow_drop_down"):visible'
         ).last
     await trigger.wait_for(state="visible", timeout=8_000)
-    current = re.sub(r"\s*arrow_drop_down\s*$", "", (await trigger.inner_text()).strip())
+    current = _model_text(await trigger.inner_text())
     if current.lower() == model_name.lower():
         return
     await trigger.click(timeout=5_000)
     await asyncio.sleep(0.8)
-    item = page.locator('[role="menuitem"]:visible').filter(
-        has_text=re.compile(rf"^\s*{re.escape(model_name)}", re.IGNORECASE)
-    ).first
+    items = page.locator('[role="menuitem"]:visible')
     try:
-        await item.wait_for(state="visible", timeout=6_000)
-    except Exception as exc:
+        await items.first.wait_for(state="visible", timeout=6_000)
+        names = [_model_text(text) for text in await items.all_inner_texts()]
+    except Exception:
+        names = []
+    choice = pick_model(model_name, names)
+    if choice is None:
         await page.keyboard.press("Escape")
-        raise RuntimeError(
-            f"Flow không còn mô hình '{model_name}' (hiện tại: {current}). "
-            "Đổi FLOW_VIDEO_MODEL trên trang cài đặt Flow."
-        ) from exc
-    await item.click(timeout=5_000)
+        await asyncio.sleep(0.5)
+        if current:
+            # The menu didn't open / is empty: keep what Flow has selected rather than failing.
+            LOGGER.warning("Không mở được menu mô hình Flow; giữ mô hình hiện tại: %s", current)
+            return
+        raise RuntimeError(f"Không chọn được mô hình video '{model_name}' trên Flow.")
+    if choice.lower() != model_name.lower():
+        LOGGER.warning(
+            "Flow không còn mô hình '%s' (menu có: %s); dùng '%s'. Đổi FLOW_VIDEO_MODEL trong /flow nếu muốn.",
+            model_name, ", ".join(names), choice,
+        )
+    if choice.lower() == current.lower():
+        await page.keyboard.press("Escape")
+        await asyncio.sleep(0.5)
+        return
+    await items.nth(names.index(choice)).click(timeout=5_000)
     await asyncio.sleep(1.0)
-    LOGGER.info("Đã chọn mô hình video Flow: %s", model_name)
+    LOGGER.info("Đã chọn mô hình video Flow: %s", choice)
+
+
+def _model_text(text: str) -> str:
+    """'Omni 1.2 Flash arrow_drop_down' / 'Omni 1.2 Flash\\ncheck' -> 'Omni 1.2 Flash'."""
+    first = (text or "").strip().splitlines()[0] if (text or "").strip() else ""
+    return re.sub(r"\s*\b(arrow_drop_down|check|done|info|lock)\b\s*$", "", first).strip()
+
+
+def pick_model(wanted: str, available: list[str]) -> str | None:
+    """The menu entry for the configured model; when Flow dropped it (e.g. Omni 1.1 Flash
+    became Omni 1.2 Flash), the entry of the same family (first word), else the first entry."""
+    names = [name for name in available if name]
+    if not names:
+        return None
+    wanted_low = wanted.strip().lower()
+    for name in names:
+        if name.lower() == wanted_low or name.lower().startswith(wanted_low):
+            return name
+    family = wanted_low.split(" ", 1)[0]
+    for name in names:
+        if family and name.lower().split(" ", 1)[0] == family:
+            return name
+    return names[0]
+
+
+# "Độ dài" (Duration) slider in the new settings panel; its row shows "Độ dài  10 giây".
+DURATION_SLIDER = (
+    'input[type="range"][aria-label="Độ dài"], input[type="range"][aria-label="Duration"], '
+    'input[type="range"][aria-label*="length" i], input[type="range"][aria-label*="thời lượng" i]'
+)
+_SECONDS_RE = re.compile(r"(\d{1,2})\s*(?:giây|seconds?|secs?|s)\b", re.IGNORECASE)
+
+
+def parse_seconds(text: str) -> int | None:
+    match = _SECONDS_RE.search(text or "")
+    return int(match.group(1)) if match else None
+
+
+async def _slider_seconds(slider: Any) -> int | None:
+    """Seconds shown next to the slider (walks up to the row holding the 'N giây' label)."""
+    try:
+        text = await slider.evaluate(
+            """el => { let p = el;
+                for (let i = 0; i < 5 && p; i++) {
+                    p = p.parentElement;
+                    const t = (p && p.innerText) || '';
+                    if (/\\d{1,2}\\s*(giây|seconds?|secs?|s)\\b/i.test(t)) return t;
+                }
+                return ''; }"""
+        )
+    except Exception:
+        return None
+    return parse_seconds(str(text or ""))
+
+
+async def _set_duration_slider(page: Any, seconds: int) -> int | None:
+    """Move the duration slider to the shortest length >= seconds (or its maximum).
+    Returns the length now selected, None when the panel has no duration slider."""
+    slider = page.locator(DURATION_SLIDER).locator("visible=true").first
+    try:
+        if not await slider.count():
+            return None
+    except Exception:
+        return None
+    await slider.focus(timeout=5_000)
+    await page.keyboard.press("Home")
+    await asyncio.sleep(0.4)
+    chosen: int | None = None
+    for _ in range(20):
+        current = await _slider_seconds(slider)
+        if current is None:
+            break
+        chosen = current
+        if current >= seconds:
+            break
+        before = await slider.evaluate("el => el.value")
+        await page.keyboard.press("ArrowRight")
+        await asyncio.sleep(0.3)
+        if await slider.evaluate("el => el.value") == before:
+            break  # already at the longest length
+    if chosen is None:
+        LOGGER.warning("Không đọc được số giây trên thanh Độ dài của Flow; giữ nguyên.")
+        await page.keyboard.press("End")
+        await asyncio.sleep(0.3)
+        return None
+    if chosen != seconds:
+        LOGGER.info("Flow không có đúng %ds; dùng %ds.", seconds, chosen)
+    return chosen
 
 
 async def configure_composer(page: Any, settings: FlowSettings, duration_seconds: int) -> str:
@@ -388,9 +500,11 @@ async def _apply_settings(page: Any, settings: FlowSettings, duration_seconds: i
     )
     await _select_model(page, settings.video_model)
     await _click_radio(page, rf"^\s*{settings.resolution}", settings.resolution, required=False)
-    has_duration = await _click_radio(
-        page, _duration_regex(duration_seconds), f"{duration_seconds}s", required=False
-    )
+    has_duration = await _set_duration_slider(page, duration_seconds) is not None
+    if not has_duration:  # older UI: 4s / 6s / 8s / 10s radios
+        has_duration = await _click_radio(
+            page, _duration_regex(_snap_to_even(duration_seconds)), f"{duration_seconds}s", required=False
+        )
     if not has_duration:
         LOGGER.warning(
             "Mô hình '%s' không có lựa chọn thời lượng; Flow tự quyết định độ dài clip.",

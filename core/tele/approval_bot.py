@@ -36,6 +36,7 @@ from core.config import ROOT_DIR, STORAGE_DIR, get_setting
 from core.tele import (
     agent_bot,
     flow_settings_bot,
+    flowcheck_bot,
     idea_bank_bot,
     import_bot,
     log_bot,
@@ -192,6 +193,7 @@ TELEGRAM_BOT_COMMANDS = [
     BotCommand("hang_doi", "Xem các kịch bản đang chờ render"),
     BotCommand("quality", "Chọn chất lượng tải video 720p / 1080p"),
     BotCommand("flow", "Xem / đổi cấu hình Google Flow"),
+    BotCommand("flowcheck", "Kiểm tra giao diện Flow (ảnh chụp + nút bot tìm thấy), không tốn credit"),
     BotCommand("thoai", "Bóc lời thoại từ link video TikTok"),
     BotCommand("meme", "Kho meme: thêm video/GIF meme, chọn meme chèn vào đoạn cười nhất"),
     BotCommand("lich", "Lịch tự đăng YouTube: giờ đăng, Gemini viết ý tưởng theo skill"),
@@ -199,7 +201,7 @@ TELEGRAM_BOT_COMMANDS = [
     BotCommand("quet", "Menu quét video hay nhất từ Facebook / TikTok / YouTube → tạo prompt"),
     BotCommand("agent", "Flow Agent: dán lời thoại → 1 prompt tạo N đoạn, tải & ghép"),
     BotCommand("skill", "Skill viết kịch bản: xem phiên bản, import SKILL.md mới"),
-    BotCommand("import", "Import video từ Telegram → xóa logo / đăng MXH"),
+    BotCommand("import", "Import video / link Reel FB·TikTok·Shorts → caption, đăng MXH"),
     BotCommand("xoalogo", "Xóa logo ✦ Gemini/Veo khỏi video, không cắt khung"),
     BotCommand("chelogo", "Che logo ✦ bằng nhãn dán khỉ & chú (vừa đủ che logo)"),
     BotCommand("log", "Xem log: crawl thoại, lỗi, mới nhất"),
@@ -1847,11 +1849,12 @@ async def handle_text_message(
         return
     if text not in MENU_BUTTON_ACTIONS and await agent_bot.handle_text(message, text):
         return
+    # 📥 Import mode before /thoai: there a pasted Reel link means "import this video".
+    if text not in MENU_BUTTON_ACTIONS and await import_bot.handle_text(message, text):
+        return
     if text not in MENU_BUTTON_ACTIONS and await transcribe_bot.handle_text(message, text):
         return
     if text not in MENU_BUTTON_ACTIONS and await watermark_bot.handle_text(message, text):
-        return
-    if text not in MENU_BUTTON_ACTIONS and await import_bot.handle_text(message, text):
         return
     if text not in MENU_BUTTON_ACTIONS and await schedule_bot.handle_text(message, text):
         return
@@ -1989,6 +1992,15 @@ async def handle_flow_settings_command(
     if message is None or not _is_authorized_chat(message.chat_id):
         return
     await flow_settings_bot.send_menu(message)
+
+
+async def handle_flowcheck_command(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    message = update.message
+    if message is None or not _is_authorized_chat(message.chat_id):
+        return
+    await flowcheck_bot.handle(message, list(context.args or []))
 
 
 async def handle_flow_settings_callback(
@@ -2288,6 +2300,7 @@ def register_approval_handler(application: Any) -> None:
     )
     application.add_handler(CommandHandler(transcribe_bot.COMMANDS, handle_transcribe_command))
     application.add_handler(CommandHandler(log_bot.COMMANDS, handle_log_command))
+    application.add_handler(CommandHandler(flowcheck_bot.COMMANDS, handle_flowcheck_command))
     application.add_handler(CommandHandler(watermark_bot.COMMANDS, handle_watermark_command))
     application.add_handler(CommandHandler(watermark_bot.STICKER_COMMANDS, handle_sticker_command))
     application.add_handler(CommandHandler(import_bot.COMMANDS, handle_import_command))

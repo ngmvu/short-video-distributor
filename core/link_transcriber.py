@@ -197,6 +197,53 @@ def download_audio(url: str, download_dir: Path = DOWNLOAD_DIR) -> tuple[Path, d
     return path, info
 
 
+# H.264 + AAC in MP4 first (what Telegram / Facebook / TikTok / YouTube all accept), else the best
+# stream pair merged into MP4, else any single file (remuxed to MP4 below).
+_H264 = "[vcodec~='^(avc|h264)']"  # YouTube says avc1…, TikTok says h264 / h265
+VIDEO_FORMAT = (
+    f"bv*[ext=mp4]{_H264}+ba[ext=m4a]/b[ext=mp4]{_H264}/b{_H264}/"
+    "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b"
+)
+
+
+def download_video(url: str, download_dir: Path) -> tuple[Path, dict[str, Any]]:
+    """Download the whole video (picture + sound) of a Reel / TikTok / Shorts link as .mp4.
+    Returns (file path, yt-dlp info)."""
+    yt_dlp = _yt_dlp()
+    download_dir.mkdir(parents=True, exist_ok=True)
+    platform = video_platform(url) or ""
+    options = {
+        **_base_options(platform),
+        "noplaylist": True,
+        "format": VIDEO_FORMAT,
+        "merge_output_format": "mp4",
+        "postprocessors": [{"key": "FFmpegVideoRemuxer", "preferedformat": "mp4"}],
+        "max_filesize": MAX_DOWNLOAD_BYTES,
+        "outtmpl": str(download_dir / "link_%(extractor_key)s_%(id)s.%(ext)s"),
+        "restrictfilenames": True,
+        "overwrites": False,
+    }
+    try:
+        with yt_dlp.YoutubeDL(options) as ydl:
+            info = ydl.extract_info(url, download=True)
+    except yt_dlp.utils.DownloadError as exc:
+        raise TranscribeError(f"Không tải được video: {_download_error_text(exc, platform)}") from exc
+    if not isinstance(info, dict):
+        raise TranscribeError("Link này không có video để tải.")
+    downloads = info.get("requested_downloads") or []
+    path = Path(downloads[0]["filepath"]) if downloads and downloads[0].get("filepath") else None
+    if path is None or not path.is_file():
+        guess = Path(ydl.prepare_filename(info)).with_suffix(".mp4")
+        path = guess if guess.is_file() else None
+    if path is None or path.stat().st_size == 0:
+        raise TranscribeError("Video vượt giới hạn dung lượng (200 MB) hoặc tải về bị rỗng.")
+    LOGGER.info(
+        "Đã tải video %s: format=%s, %.1f MB → %s",
+        url, info.get("format_id"), path.stat().st_size / 1024 / 1024, path.name,
+    )
+    return path, info
+
+
 # --------------------------------------------------------------------------- pipeline
 
 _model_cache: dict[str, Any] = {}

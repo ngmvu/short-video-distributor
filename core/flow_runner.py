@@ -413,6 +413,7 @@ async def _ensure_agent_tab_open(page: Any, selectors: dict[str, str]) -> None:
         'button[aria-label="Agent instructions"]:visible'
     )
     agent_toggle = page.locator(
+        f'{flow_ui.AGENT_CHIP}, '  # new UI: the "Tác nhân Flow" switch (spark icon, aria-pressed)
         f'{selectors["agent_toggle"]}, '
         'button[aria-pressed]:has-text("Agent"):visible, '
         '[role="tab"]:has-text("Agent"):visible, '

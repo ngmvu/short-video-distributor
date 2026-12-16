@@ -309,6 +309,72 @@ class ImportBotTests(unittest.TestCase):
         self.assertEqual([len(_buttons(m)) for m in markups], [2, 2, 4])  # full: + 🎙 Antigravity / ✨ Gemini
         self.assertTrue(all(_buttons(m)[0].startswith("imp:logo:") for m in markups))
 
+    def _fake_download(self, name: str = "link_Facebook_123.mp4", title: str = "Khỉ đòi nợ chú"):
+        def download(url):
+            path = self.downloads / name
+            path.write_bytes(b"reel-video")
+            return path, {"title": title, "id": "123"}
+
+        return download
+
+    def test_reel_link_is_downloaded_then_captioned_like_a_sent_video(self) -> None:
+        message = self._message()
+        url = "https://www.facebook.com/reel/1234567890"
+        with patch.object(import_bot, "download_link_video", side_effect=self._fake_download()) as download, \
+                patch.object(import_bot, "_ag_captions", AsyncMock()) as captions:
+            token = _run(import_bot.import_link(message, url))
+        download.assert_called_once_with(url)
+        entry = import_bot._get(token)
+        self.assertEqual(entry["video"], "link_Facebook_123.mp4")
+        self.assertEqual(entry["title"], "Khỉ đòi nợ chú")
+        self.assertEqual((entry["source_url"], entry["source_platform"]), (url, "facebook"))
+        path, caption, _bot, chat_id, markup = self.mocks[5].await_args.args
+        self.assertEqual((Path(path).name, chat_id), ("link_Facebook_123.mp4", 7))
+        self.assertTrue(_buttons(markup)[0].startswith("imp:logo:"))
+        captions.assert_awaited_once_with(message, token)
+        self.assertIn(token, import_bot._busy)  # caption job owns it until it finishes
+
+    def test_generic_link_title_keeps_file_name(self) -> None:
+        message = self._message()
+        with patch.object(import_bot, "download_link_video",
+                          side_effect=self._fake_download(title="Video by someone")), \
+                patch.object(import_bot, "_ag_captions", AsyncMock()):
+            token = _run(import_bot.import_link(message, "https://www.tiktok.com/@a/video/123"))
+        self.assertEqual(import_bot._get(token)["title"], "link_Facebook_123")
+
+    def test_link_download_error_is_reported(self) -> None:
+        from core.link_transcriber import TranscribeError
+
+        message = self._message()
+        with patch.object(import_bot, "download_link_video",
+                          side_effect=TranscribeError("Không tải được video: riêng tư")), \
+                patch.object(import_bot, "_ag_captions", AsyncMock()) as captions:
+            self.assertIsNone(_run(import_bot.import_link(message, "https://fb.watch/abc/")))
+        self.assertIn("riêng tư", message.status.edit_text.await_args.args[0])
+        captions.assert_not_awaited()
+        self.assertEqual(list(self.downloads.iterdir()), [])
+
+    def test_link_in_import_mode_or_after_command_starts_import(self) -> None:
+        message = self._message()
+        url = "https://www.tiktok.com/@khi/video/7400000000000000000"
+
+        async def scenario():
+            with patch.object(import_bot, "import_link", AsyncMock()) as imported:
+                self.assertFalse(await import_bot.handle_text(message, url))  # not in import mode
+                await import_bot.start_mode(message)
+                self.assertTrue(await import_bot.handle_text(message, f"xem cái này {url}"))
+                await import_bot.handle_command(message, ["https://youtube.com/shorts/abcDEF12345"])
+                await asyncio.gather(*list(import_bot._background_tasks))
+                return [call.args[1] for call in imported.await_args_list]
+
+        self.assertEqual(_run(scenario()), [url, "https://youtube.com/shorts/abcDEF12345"])
+
+    def test_text_without_link_in_import_mode_is_still_a_path(self) -> None:
+        message = self._message()
+        _run(import_bot.start_mode(message))
+        self.assertTrue(_run(import_bot.handle_text(message, "E:/khong/co.mp4")))
+        self.assertIn("Không thấy file video", message.reply_text.await_args.args[0])
+
     def test_missing_video_or_unknown_token_alerts(self) -> None:
         query = self._query("imp:cap:deadbeef00")
         _run(import_bot.handle_callback(query))

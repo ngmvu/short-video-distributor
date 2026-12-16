@@ -18,7 +18,8 @@ class FlowUiTests(unittest.TestCase):
         self.assertEqual(flow_ui.pick_duration_seconds(self._settings("10"), 3), 10)
 
     def test_auto_duration_picks_shortest_fit(self) -> None:
-        self.assertEqual(flow_ui.pick_duration_seconds(self._settings("auto"), 5), 6)
+        self.assertEqual(flow_ui.pick_duration_seconds(self._settings("auto"), 5), 5)
+        self.assertEqual(flow_ui.pick_duration_seconds(self._settings("auto"), 2), 3)
         self.assertEqual(flow_ui.pick_duration_seconds(self._settings("auto"), 30), 10)
 
     def test_prompt_duration_wins_over_setting(self) -> None:
@@ -28,7 +29,8 @@ class FlowUiTests(unittest.TestCase):
         self.assertEqual(flow_ui.pick_duration_seconds(self._settings("10"), 3, requested), 8)
 
     def test_prompt_duration_snaps_up_to_flow_options(self) -> None:
-        for text, expected in (("a 7-second clip", 8), ("duration 15 seconds", 10), ("thời lượng 4 giây", 4)):
+        # new UI: "Độ dài" slider 3..10 s in 1 s steps
+        for text, expected in (("a 7-second clip", 7), ("duration 15 seconds", 10), ("thời lượng 4 giây", 4)):
             requested = flow_ui.requested_duration_seconds({"prompt": text})
             self.assertEqual(flow_ui.pick_duration_seconds(self._settings("auto"), 6, requested), expected)
 
@@ -40,6 +42,31 @@ class FlowUiTests(unittest.TestCase):
         self.assertTrue(flow_ui.quality_menu_regex("1080").search("1080p Đã tăng độ phân giải"))
         self.assertTrue(flow_ui.quality_menu_regex("720").search("720p Kích thước gốc"))
         self.assertFalse(flow_ui.quality_menu_regex("1080").search("720p Kích thước gốc"))
+
+    def test_old_radio_ui_snaps_to_even_lengths(self) -> None:
+        self.assertEqual([flow_ui._snap_to_even(n) for n in (3, 5, 7, 9, 12)], [4, 6, 8, 10, 10])
+
+    def test_parse_seconds_from_slider_label(self) -> None:
+        self.assertEqual(flow_ui.parse_seconds("Độ dài\n10 giây"), 10)
+        self.assertEqual(flow_ui.parse_seconds("Duration 6s"), 6)
+        self.assertEqual(flow_ui.parse_seconds("Duration 8 seconds"), 8)
+        self.assertIsNone(flow_ui.parse_seconds("360p info 720p x1 9:16"))
+
+    def test_pick_model_falls_back_when_flow_drops_one(self) -> None:
+        menu = ["Omni 1.2 Flash", "Veo 3.1 - Lite"]
+        self.assertEqual(flow_ui.pick_model("Omni 1.2 Flash", menu), "Omni 1.2 Flash")
+        self.assertEqual(flow_ui.pick_model("omni 1.2 flash", menu), "Omni 1.2 Flash")
+        self.assertEqual(flow_ui.pick_model("Omni 1.1 Flash", menu), "Omni 1.2 Flash")  # same family
+        self.assertEqual(flow_ui.pick_model("Veo 3.1 - Fast", menu), "Veo 3.1 - Lite")
+        self.assertEqual(flow_ui.pick_model("Kling 2", menu), "Omni 1.2 Flash")  # unknown -> first
+        self.assertIsNone(flow_ui.pick_model("Omni 1.2 Flash", []))
+        self.assertEqual(flow_ui._model_text("Omni 1.2 Flash arrow_drop_down"), "Omni 1.2 Flash")
+        self.assertEqual(flow_ui._model_text("Veo 3.1 - Lite\ncheck"), "Veo 3.1 - Lite")
+
+    def test_default_model_is_offered_by_flow(self) -> None:
+        self.assertEqual(flow_ui.FLOW_SETTING_DEFAULTS["FLOW_VIDEO_MODEL"], "Omni 1.2 Flash")
+        self.assertNotIn("Omni 1.1 Flash", flow_ui.FLOW_SETTING_CHOICES["FLOW_VIDEO_MODEL"])
+        self.assertEqual(flow_ui.DURATION_OPTIONS, tuple(range(3, 11)))
 
     def test_duration_regex_matches_both_languages(self) -> None:
         pattern = re.compile(flow_ui._duration_regex(10), re.IGNORECASE)
