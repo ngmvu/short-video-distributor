@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import asyncio
 import hmac
@@ -2052,6 +2052,12 @@ def main() -> None:
         level=os.getenv("LOG_LEVEL", "INFO").upper(),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    try:
+        from core.antigravity_bridge import sync_bridge_from_env
+
+        sync_bridge_from_env()
+    except Exception:  # noqa: BLE001
+        LOGGER.debug("Bỏ qua đồng bộ Antigravity Bridge khi khởi động dashboard.", exc_info=True)
     port = int(os.getenv("DASHBOARD_PORT", "5000"))
     _start_telegram_listener()
     try:

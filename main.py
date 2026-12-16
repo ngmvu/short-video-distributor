@@ -1111,6 +1111,12 @@ def main() -> None:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    try:
+        from core.antigravity_bridge import sync_bridge_from_env
+
+        sync_bridge_from_env()
+    except Exception:  # noqa: BLE001
+        LOGGER.debug("Bỏ qua đồng bộ Antigravity Bridge khi khởi động.", exc_info=True)
     args = _parse_args()
     try:
         asyncio.run(_run(args))

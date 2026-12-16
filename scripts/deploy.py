@@ -172,6 +172,15 @@ def main() -> int:
     git("merge", "--ff-only", new)
     log(f"✅ Đã cập nhật code lên {new[:7]}.")
     note = f"🚀 Deploy <code>{new[:7]}</code>: {_escape(subject)}"
+    try:
+        from core.antigravity_bridge import sync_bridge_from_env
+
+        bridge_res = sync_bridge_from_env()
+        log(bridge_res["message"])
+        if bridge_res.get("saved"):
+            note += f"\n🤖 Antigravity Bridge: đã cập nhật (<code>{_escape(bridge_res['ls_address'])}</code>)"
+    except Exception as exc:  # noqa: BLE001
+        log(f"(bỏ qua đồng bộ Antigravity Bridge khi deploy: {exc})")
     if args.no_restart:
         notify(f"{note}\n(chưa restart — chạy lại bot để dùng code mới)")
         return 0

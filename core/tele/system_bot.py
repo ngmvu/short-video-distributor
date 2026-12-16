@@ -270,6 +270,9 @@ def server_keyboard(has_workers: bool, can_run: bool) -> InlineKeyboardMarkup:
         InlineKeyboardButton("🧹 Dọn video downloads", callback_data=f"{CALLBACK_PREFIX}cln"),
         InlineKeyboardButton("🔄 Restart server", callback_data=f"{CALLBACK_PREFIX}rst"),
     ])
+    rows.append([
+        InlineKeyboardButton("🤖 Đồng bộ Antigravity", callback_data=f"{CALLBACK_PREFIX}ag_sync"),
+    ])
     rows.append(
         [
             InlineKeyboardButton("🔄 Làm mới", callback_data=f"{CALLBACK_PREFIX}srv"),
@@ -387,6 +390,16 @@ async def handle_callback(query: Any, update_id: int | None = None) -> None:
     if action == "srv":
         await query.answer()
         await _show_server(query)
+        return
+
+    if action == "ag_sync":
+        from core import antigravity_bridge as ag
+
+        await query.answer("Đang đồng bộ & kiểm tra Antigravity…")
+        res = await asyncio.to_thread(ag.check_bridge_health)
+        icon = "✅" if res.get("ok") else "⚠️"
+        note = f"{icon} <b>Antigravity Bridge:</b> {html.escape(str(res.get('detail') or ''))}"
+        await _show_server(query, note=note)
         return
 
     if action == "run":

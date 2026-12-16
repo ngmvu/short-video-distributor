@@ -30,6 +30,35 @@ WRITER_LABELS = {
     WRITER_GEMINI: "✨ Gemini API",
 }
 
+REMAKE_MODE_DIALOGUE = "dialogue_3scene"
+REMAKE_MODE_SILENT_MONKEY = "silent_monkey"
+REMAKE_MODE_LABELS = {
+    REMAKE_MODE_DIALOGUE: "🗣️ 3 cảnh có thoại (@khi + @nguoi)",
+    REMAKE_MODE_SILENT_MONKEY: "🐒 Chỉ @khi · Kịch không lời",
+}
+
+
+def remake_video_mode() -> str:
+    """Return 'dialogue_3scene' or 'silent_monkey' (persisted in runtime_prefs.json)."""
+    raw = (get_runtime_pref("REMAKE_VIDEO_MODE", REMAKE_MODE_DIALOGUE) or REMAKE_MODE_DIALOGUE).strip().lower()
+    return REMAKE_MODE_SILENT_MONKEY if raw == REMAKE_MODE_SILENT_MONKEY else REMAKE_MODE_DIALOGUE
+
+
+def set_remake_video_mode(mode: str) -> str:
+    normalized = (
+        REMAKE_MODE_SILENT_MONKEY
+        if str(mode or "").strip().lower() == REMAKE_MODE_SILENT_MONKEY
+        else REMAKE_MODE_DIALOGUE
+    )
+    set_runtime_pref("REMAKE_VIDEO_MODE", normalized)
+    return normalized
+
+
+def toggle_remake_video_mode() -> str:
+    return set_remake_video_mode(
+        REMAKE_MODE_DIALOGUE if remake_video_mode() == REMAKE_MODE_SILENT_MONKEY else REMAKE_MODE_SILENT_MONKEY
+    )
+
 
 class AntigravityBridgeError(RuntimeError):
     """Raised when the local Antigravity ConversationService cannot be reached or is not configured."""
@@ -91,6 +120,94 @@ def is_bridge_configured() -> bool:
     return bool(cfg["ls_address"] and cfg["csrf_token"])
 
 
+def sync_bridge_from_env() -> dict[str, Any]:
+    """Refresh storage/antigravity_bridge.json from ANTIGRAVITY_* env vars when present.
+
+    Safe to call on bot startup or deploy: never raises and never wipes an existing
+    bridge file when the process was launched outside an Antigravity agent session.
+    """
+    addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
+    token = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "").strip()
+    project_id = os.environ.get("ANTIGRAVITY_PROJECT_ID", "").strip()
+    if addr and token:
+        save_bridge_config(addr, token, project_id)
+        msg = f"✅ Đã lưu kết nối Antigravity ({addr}) vào {BRIDGE_FILE}"
+        LOGGER.info("%s", msg)
+        return {
+            "saved": True,
+            "configured": True,
+            "ls_address": addr,
+            "bridge_file": str(BRIDGE_FILE),
+            "message": msg,
+        }
+    cfg = load_bridge_config()
+    configured = bool(cfg["ls_address"] and cfg["csrf_token"])
+    if configured:
+        msg = f"ℹ️ Giữ kết nối Antigravity đã lưu ({cfg['ls_address']}) trong {BRIDGE_FILE}"
+    else:
+        msg = (
+            "⚠️ Không thấy biến môi trường ANTIGRAVITY_LS_ADDRESS / ANTIGRAVITY_CSRF_TOKEN "
+            "và chưa có file storage/antigravity_bridge.json."
+        )
+    return {
+        "saved": False,
+        "configured": configured,
+        "ls_address": cfg["ls_address"],
+        "bridge_file": str(BRIDGE_FILE),
+        "message": msg,
+    }
+
+
+def check_bridge_health(timeout: int = 5) -> dict[str, Any]:
+    """Sync from env if available, then verify live connectivity to Antigravity ConversationService."""
+    sync_res = sync_bridge_from_env()
+    cfg = load_bridge_config()
+    addr = cfg["ls_address"]
+    token = cfg["csrf_token"]
+    if not addr or not token:
+        return {
+            "ok": False,
+            "saved": sync_res["saved"],
+            "ls_address": addr,
+            "detail": (
+                "Chưa có cấu hình Antigravity Bridge. "
+                "Mở Antigravity IDE trên máy chủ & mở 1 phiên chat (hook .agents/hooks.json sẽ tự động lưu)."
+            ),
+        }
+    url = f"http://{addr}/product.v1.ConversationService/ListConversations"
+    headers = {
+        "Content-Type": "application/json",
+        "Connect-Protocol-Version": "1",
+        "x-antigravity-csrf-token": token,
+    }
+    try:
+        resp = requests.post(url, json={"pageSize": 1}, headers=headers, timeout=timeout)
+    except requests.RequestException as exc:
+        return {
+            "ok": False,
+            "saved": sync_res["saved"],
+            "ls_address": addr,
+            "detail": (
+                f"Không kết nối được tới Antigravity ({addr}): {exc}. "
+                "Nếu bạn mới mở lại Antigravity IDE, hãy mở 1 phiên chat trong IDE để hook tự lưu port mới."
+            ),
+        }
+    if resp.status_code != 200:
+        return {
+            "ok": False,
+            "saved": sync_res["saved"],
+            "ls_address": addr,
+            "detail": f"Antigravity ({addr}) trả HTTP {resp.status_code} — mở lại phiên chat trong IDE để tự làm mới token.",
+        }
+    prefix = "Đã lưu mới & kết nối OK" if sync_res["saved"] else "Kết nối hoạt động tốt"
+    return {
+        "ok": True,
+        "saved": sync_res["saved"],
+        "ls_address": addr,
+        "detail": f"{prefix} ({addr}).",
+    }
+
+
 def is_antigravity_idea(idea: dict[str, Any] | None) -> bool:
     """Return True when the script/idea was created via Antigravity."""
     if not isinstance(idea, dict):
@@ -132,13 +249,18 @@ def normalize_antigravity_ideas(raw: Any) -> list[dict[str, Any]]:
             continue
         idea = dict(item)
         idea["title"] = str(idea.get("title") or "Kịch bản hài Antigravity").strip()
+        is_silent_monkey = str(idea.get("remake_mode") or "").strip().lower() == REMAKE_MODE_SILENT_MONKEY
+        monkey_outfit = str(idea.get("monkey_outfit") or "").strip()
+        if monkey_outfit:
+            idea["monkey_outfit"] = monkey_outfit
         idea["character_1"] = {"ingredient": char1_tag}
-        idea["character_2"] = {"ingredient": char2_tag}
+        if not is_silent_monkey:
+            idea["character_2"] = {"ingredient": char2_tag}
         for scene in idea["scenes"]:
             if not isinstance(scene, dict):
                 continue
             lines = scene.get("lines") if isinstance(scene.get("lines"), list) else []
-            if lines:
+            if lines and not is_silent_monkey:
                 speakers = [str(line.get("speaker") or char2_tag).strip() for line in lines if isinstance(line, dict)]
                 first_speaker = speakers[0] if speakers else char2_tag
                 other = char1_tag if first_speaker == char2_tag else char2_tag
@@ -156,10 +278,18 @@ def normalize_antigravity_ideas(raw: Any) -> list[dict[str, Any]]:
                         build_dialogue_block(lines, char1_tag, char2_tag),
                     )
             else:
-                scene.setdefault("first_frame", f"{char2_tag} + {char1_tag}")
-                scene.setdefault("voice", "")
+                if is_silent_monkey:
+                    scene["first_frame"] = char1_tag
+                    scene["voice"] = ""
+                    scene["dialogue"] = ""
+                    scene["lines"] = []
+                else:
+                    scene.setdefault("first_frame", f"{char2_tag} + {char1_tag}")
+                    scene.setdefault("voice", "")
                 if isinstance(scene.get("prompt"), str):
                     scene["prompt"] = _clean_scene_prompt(scene["prompt"])
+            if monkey_outfit and isinstance(scene.get("prompt"), str) and "outfit lock" not in scene["prompt"].lower():
+                scene["prompt"] = f"OUTFIT LOCK ({char1_tag}): {monkey_outfit}\n{scene['prompt']}"
             apply_scene_location(scene, idea.get("setting", ""))
             scene["duration"] = str(scene.get("duration") or f"{SKILL_SCENE_SECONDS}s")
             scene.setdefault("type", "dialogue")
@@ -516,18 +646,113 @@ def dispatch_vibe_code_to_antigravity(
 # ---------------------------------------------------------------- Remake imported video via Antigravity
 
 
+def format_copyable_flow_prompts(idea: dict[str, Any]) -> list[str]:
+    """Return copy-ready HTML messages (<pre> blocks) for each Scene so the user can 1-tap copy & paste into Flow."""
+    import html as _html
+
+    title = str(idea.get("title") or "Prompt Google Flow").strip()
+    mode = str(idea.get("remake_mode") or "").strip().lower()
+    mode_tag = "🐒 Chỉ @khi · Kịch không lời" if mode == REMAKE_MODE_SILENT_MONKEY else "🗣️ 3 cảnh có thoại (@khi + @nguoi)"
+    monkey_outfit = str(idea.get("monkey_outfit") or "").strip()
+    messages: list[str] = []
+    scenes = [s for s in (idea.get("scenes") or []) if isinstance(s, dict)]
+    for idx, scene in enumerate(scenes, start=1):
+        sc_title = str(scene.get("scene_title") or f"Scene {idx}").strip()
+        duration = str(scene.get("duration") or "10s").strip()
+        first_frame = str(scene.get("first_frame") or "").strip()
+        prompt_text = str(scene.get("prompt") or "").strip()
+        if not prompt_text:
+            continue
+        header = (
+            f"📋 <b>Prompt dán vào Flow — { _html.escape(title) }</b>\n"
+            f"{mode_tag} · <b>Scene {idx}/{len(scenes)}</b> ({_html.escape(sc_title)}, {_html.escape(duration)})"
+            + (f"\nAsset: <code>{_html.escape(first_frame)}</code>" if first_frame else "")
+            + (f"\n👕 Trang phục @khi: <i>{_html.escape(monkey_outfit[:180])}</i>" if monkey_outfit else "")
+        )
+        messages.append(f"{header}\n\n<pre>{_html.escape(prompt_text[:3400])}</pre>")
+    return messages
+
+
 def build_video_remake_prompt(
     video_path: Path,
     entry_id: str,
     transcript_text: str = "",
+    remake_mode: str | None = None,
 ) -> str:
-    """Build a prompt for Antigravity to WATCH an imported reference video, upgrade its comedy
-    to be even funnier for @khi & @nguoi (keeping the setting faithful to the reference video),
-    and output Flow-ready 3-scene JSON via write_file (zero terminal commands)."""
+    """Build a prompt for Antigravity to WATCH an imported reference video and output Flow-ready
+    prompts via write_file (zero terminal commands). Supports two modes:
+      - dialogue_3scene: 3 scenes x 10s with @khi + @nguoi Vietnamese dialogue (active SKILL.md)
+      - silent_monkey: solo @khi silent physical slapstick comedy (NO @nguoi, NO spoken dialogue)
+    """
     from core import skill_store
 
+    mode = (remake_mode or remake_video_mode()).strip().lower()
     out_file = output_file_for(entry_id)
     skill_path = skill_store.active_path()
+
+    if mode == REMAKE_MODE_SILENT_MONKEY:
+        return (
+            f"Bạn là đạo diễn hài câm (silent physical slapstick comedy) cho dự án tại `{ROOT_DIR}`.\n\n"
+            f"NHIỆM VỤ: XEM TRỰC TIẾP video gốc tại đường dẫn:\n"
+            f"  `{video_path}`\n"
+            "(Hãy dùng công cụ `read_file` mở thẳng file video đó để quan sát chi tiết từng nhịp hành động, "
+            "bối cảnh, đạo cụ, góc máy, biểu cảm khuôn mặt và cú bẻ lái hài hước!)\n\n"
+            "QUY TẮC TẠO KỊCH BẢN & PROMPT FLOW — CHẾ ĐỘ CHỈ KHỈ (@khi) KHÔNG LỜI:\n"
+            "1. NHÂN VẬT DUY NHẤT & KHÓA TRANG PHỤC THEO NỘI DUNG VIDEO (`OUTFIT LOCK`):\n"
+            "   - **CHỈ CÓ `@khi`** (1 con khỉ macaque trưởng thành tinh nghịch, lanh lẹ — **KHÔNG có `@nguoi`, KHÔNG có người nói chuyện**).\n"
+            "   - Chọn **1 bộ trang phục + phụ kiện cho `@khi` PHÙ HỢP NHẤT VỚI NỘI DUNG & BỐI CẢNH VIDEO GỐC** "
+            "(vd: nấu ăn/bếp → tạp dề + áo thun + mũ đầu bếp; tập gym → áo ba lỗ thể thao + quần short; "
+            "văn phòng → áo sơ mi + cà vạt + quần tây; làm vườn/nông dân → áo bà ba/sơ mi + nón lá + quần ngắn; "
+            "sửa xe/công trình → áo thợ + quần bảo hộ + mũ bảo hiểm; ở nhà/đời thường → áo thun + quần đùi đầy đủ che kín thân dưới).\n"
+            "   - Mô tả chi tiết bộ trang phục đó bằng tiếng Anh trong trường `monkey_outfit` (rõ màu sắc, kiểu áo, kiểu quần, "
+            "mũ/phụ kiện/dép nếu có) và **LẶP LẠI NGUYÊN VĂN dòng `OUTFIT LOCK (@khi): <y hệt monkey_outfit>` ở MỌI CẢNH** "
+            "để `@khi` mặc đúng 1 bộ đồ nhất quán 100% từ Cảnh 1 tới Cảnh cuối, không bị Flow tự đổi áo/quần.\n"
+            "2. **TUYỆT ĐỐI KHÔNG LỜI THOẠI (100% SILENT COMEDY):**\n"
+            "   - KHÔNG có bất kỳ câu thoại, lời nói hay voiceover nào (`NO spoken dialogue, NO speech, NO voiceover, "
+            "NO talking, NO lip-sync, NO subtitles, NO on-screen text, NO background music`).\n"
+            "   - Toàn bộ tiếng cười đến từ **hành động hình thể (physical slapstick), đạo cụ, nhịp dừng bất ngờ (comedic timing) "
+            "và biểu cảm mặt cực đại của `@khi`** (mắt mở to tò mò, nhếch mép tinh ranh, hoảng hốt hài hước, ngơ ngác, "
+            "vỗ trán, hoặc cười ngoác miệng khoe răng sảng khoái).\n"
+            "   - Âm thanh CHỈ gồm tiếng động thật ngoài đời (SFX tự nhiên: tiếng bước chân, tiếng vật dụng va chạm, "
+            "tiếng gió/sân vườn, tiếng khỉ khịt mũi/cười rúc rích tự nhiên — KHÔNG lời nói).\n"
+            "3. BÁM SÁT & NÂNG CẤP HÀI CỰC ĐẠI:\n"
+            "   - Phân tích đúng ý tưởng, diễn biến và nhịp hài của video gốc; nếu thấy đoạn nào làm cho hài hơn được thì "
+            "**nâng cấp hành động & biểu cảm để cười đau bụng, chỉ có hay hơn thôi và linh hoạt lên**.\n"
+            "   - Chia thành **3 cảnh (mỗi cảnh 8s–10s)** nối tiếp mượt mà: Cảnh 1 (Mở màn / Setup) → Cảnh 2 (Leo thang / Sự cố) "
+            "→ Cảnh 3 (Cú lật / Cao trào hài bùng nổ).\n"
+            "4. KHUNG CẢNH (SET_LOCK) & ĐẠO CỤ KHỚP TRỰC TIẾP VỚI VIDEO GỐC:\n"
+            "   - Thiết kế `SET_LOCK` tiếng Anh sáng rõ, chân thực, cùng bối cảnh và đạo cụ với video gốc (lặp lại y hệt "
+            "`SET_LOCK`, `OUTFIT LOCK (@khi)` và mô tả ngoại hình `@khi` trong cả 3 cảnh để ghép video không bị lệch mặt/đổi đồ).\n"
+            "   - An toàn 100% chính sách Google Flow (không bạo lực, không đau đớn thật, không máu me, thân thiện mọi lứa tuổi).\n"
+            f"5. CHỈ dùng công cụ `write_file` (Overwrite=true) ghi JSON hợp lệ vào đúng đường dẫn `{out_file}` theo cấu trúc:\n"
+            '   {\n'
+            '     "title": "<tên video ngắn, cực hút>",\n'
+            '     "remake_mode": "silent_monkey",\n'
+            '     "setting": "<bối cảnh SET_LOCK khớp video gốc>",\n'
+            '     "monkey_outfit": "<English: exact outfit & accessories @khi wears consistently in EVERY scene, matched to video theme>",\n'
+            '     "hook_summary": "<hành động gây chú ý ngay 2 giây đầu>",\n'
+            '     "twist_summary": "<cú lật hài không lời ở cuối>",\n'
+            '     "caption": "<caption Facebook/TikTok hài hước + emoji>",\n'
+            '     "hashtags": "#haihuoc #reelsfb #khibietnoi #monkeycomedy #funny",\n'
+            '     "engagement_prompt": "<câu mồi comment>",\n'
+            '     "viral_score": 9.0,\n'
+            '     "youtube_title": "<tiêu đề YouTube Shorts <= 90 ký tự #Shorts>",\n'
+            '     "scenes": [\n'
+            '       {\n'
+            '         "scene_title": "Cảnh 1 — SETUP",\n'
+            '         "duration": "10s",\n'
+            '         "first_frame": "@khi",\n'
+            '         "lines": [],\n'
+            '         "dialogue": "",\n'
+            '         "type": "dialogue",\n'
+            '         "prompt": "<Prompt Google Flow / Veo tiếng Anh đầy đủ: OUTFIT LOCK (@khi), Vertical 9:16, SET_LOCK, SOLO CHARACTER LOCK (@khi wearing exact same outfit), TIMING & PHYSICAL SLAPSTICK ACTION, AUDIO RULES (strictly no speech/no dialogue/no music, realistic SFX only), NEGATIVE PROMPT>"\n'
+            '       }\n'
+            '     ]\n'
+            '   }\n'
+            "6. QUAN TRỌNG: KHÔNG chạy bất kỳ lệnh terminal nào (`run_command`). Bot Telegram đang tự theo dõi file JSON đó "
+            "và sẽ gửi ngay từng prompt copy-paste + nút tạo video Flow lên Telegram."
+        )
+
     transcript_block = (
         f"\nLời thoại bóc tự động từ video gốc (tham khảo thêm khi xem):\n{transcript_text.strip()[:2500]}\n"
         if (transcript_text or "").strip()
@@ -550,15 +775,20 @@ def build_video_remake_prompt(
         "   - Nếu thấy chỗ nào còn nhạt hoặc chưa đủ bùng nổ: **TỰ DO CHỈNH SỬA, NÂNG CẤP LỜI THOẠI, CÚ BẺ LÁI VÀ BIỂU CẢM "
         "ĐỂ HÀI NHẤT CÓ THỂ — CƯỜI ĐAU BỤNG LUÔN, CHỈ CÓ HAY HƠN THÔI VÀ LINH HOẠT LÊN!**\n"
         "   - Không chép y hệt tên kênh/tên người thật trong video gốc.\n"
-        "3. KHUNG CẢNH (SET_LOCK) PHẢI LIÊN QUAN TRỰC TIẾP TỚI VIDEO GỐC:\n"
+        "3. KHUNG CẢNH (SET_LOCK) & KHÓA TRANG PHỤC (`OUTFIT LOCK`) PHÙ HỢP VIDEO GỐC:\n"
         "   - Quan sát bối cảnh thực tế trong video gốc (vd: chợ, quán ăn, tiệm sửa xe, sân nhà, phòng khách, quán cà phê, "
         "công sở, đường làng, phòng gym, đám cưới...) và đạo cụ trong video gốc.\n"
         "   - Thiết kế `SET_LOCK` tiếng Anh sáng rõ, tự nhiên, mang đúng không khí & đạo cụ liên quan mật thiết tới video gốc "
-        "(KHÔNG ép cứng về sân nhà nếu video gốc ở bối cảnh khác), đồng thời giữ nguyên trang phục khóa của `@khi` và `@nguoi`.\n"
+        "(KHÔNG ép cứng về sân nhà nếu video gốc ở bối cảnh khác).\n"
+        "   - Chọn **1 bộ trang phục cho `@khi` phù hợp nhất với nội dung/bối cảnh video** (ghi rõ tiếng Anh vào `monkey_outfit`, "
+        "luôn che kín thân trên & thân dưới) và **LẶP LẠI NGUYÊN VĂN dòng `OUTFIT LOCK (@khi): <y hệt monkey_outfit>` ở MỌI CẢNH** "
+        "để `@khi` mặc đúng 1 bộ đồ nhất quán xuyên suốt cả 3 cảnh.\n"
         f"4. CHỈ dùng công cụ `write_file` (Overwrite=true) ghi JSON hợp lệ vào đúng đường dẫn `{out_file}` theo cấu trúc:\n"
         '   {\n'
         '     "title": "<tên video ngắn, cực hút, gây tò mò>",\n'
+        '     "remake_mode": "dialogue_3scene",\n'
         '     "setting": "<bối cảnh SET_LOCK liên quan trực tiếp tới video gốc>",\n'
+        '     "monkey_outfit": "<English: exact outfit & accessories @khi wears consistently in EVERY scene, matched to video theme>",\n'
         '     "hook_summary": "<hook>",\n'
         '     "twist_summary": "<cú chốt lật cực mặn>",\n'
         '     "viral_quote": "<câu chốt đắt nhất khiến người xem cười đau bụng>",\n'
@@ -576,7 +806,7 @@ def build_video_remake_prompt(
         '           {"speaker": "@khi", "text": "<thoại <= 15 chữ>"}\n'
         '         ],\n'
         '         "type": "dialogue",\n'
-        '         "prompt": "<Prompt Veo/Flow tiếng Anh đầy đủ theo SKILL.md, khung cảnh & đạo cụ khớp video gốc>"\n'
+        '         "prompt": "<Prompt Veo/Flow tiếng Anh đầy đủ theo SKILL.md, có OUTFIT LOCK (@khi) nhất quán & khung cảnh khớp video gốc>"\n'
         '       }\n'
         '     ]\n'
         '   }\n'
@@ -591,8 +821,9 @@ def dispatch_video_remake_to_antigravity(
     transcript_text: str = "",
     model: str | None = None,
     timeout: int = 20,
+    remake_mode: str | None = None,
 ) -> dict[str, Any]:
-    """Create a local Antigravity conversation to watch `video_path` and write a funnier @khi & @nguoi Flow script."""
+    """Create a local Antigravity conversation to watch `video_path` and write Flow prompts."""
     cfg = load_bridge_config()
     if not cfg["ls_address"] or not cfg["csrf_token"]:
         raise AntigravityBridgeError(
@@ -601,17 +832,21 @@ def dispatch_video_remake_to_antigravity(
         )
 
     resolved_video = Path(video_path).resolve()
+    resolved_mode = (remake_mode or remake_video_mode()).strip().lower()
     out_file = output_file_for(entry_id)
     try:
         out_file.unlink(missing_ok=True)
     except OSError:
         pass
 
-    prompt_text = build_video_remake_prompt(resolved_video, entry_id, transcript_text=transcript_text)
+    prompt_text = build_video_remake_prompt(
+        resolved_video, entry_id, transcript_text=transcript_text, remake_mode=resolved_mode
+    )
+    prefix = "Remake khỉ không lời" if resolved_mode == REMAKE_MODE_SILENT_MONKEY else "Remake video hài"
     body: dict[str, Any] = {
-        "title": f"Remake video hài: {resolved_video.stem[:42]}",
+        "title": f"{prefix}: {resolved_video.stem[:40]}",
         "model": (model or cfg["model"] or "flash").strip(),
-        "tags": ["telegram-remake", "automation"],
+        "tags": ["telegram-remake", resolved_mode, "automation"],
         "prompt": [{"text": prompt_text}],
     }
     if cfg["project_id"]:

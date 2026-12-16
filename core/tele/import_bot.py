@@ -1,7 +1,8 @@
 """Telegram "📥 Import video" — bring a video into storage/downloads, then act on it.
 
-Send a video to the bot (as video or file, ≤20 MB — the Bot API download limit), or a path to a
-video on this machine. The bot saves it into storage/downloads (so it also shows up on the Web UI)
+Send a video to the bot (as video or file, ≤20 MB — the Bot API download limit), a Reel / TikTok /
+YouTube Shorts link (downloaded with yt-dlp, any size up to 200 MB), or a path to a video on this
+machine. The bot saves it into storage/downloads (so it also shows up on the Web UI)
 and offers buttons:
   🧽 Xóa logo ✦     — remove the Gemini sparkle (result gets the same buttons);
   🎙 Tách giọng → 🤖 Antigravity caption — Whisper takes the speech, Antigravity writes the caption of
@@ -44,6 +45,7 @@ CALLBACK_PREFIX = "imp:"
 STATE_FILE = STORAGE_DIR / "telegram_imports.json"
 MAX_ENTRIES = 60
 VIDEO_EXTENSIONS = (".mp4", ".mov", ".webm", ".mkv", ".m4v")
+MAX_LINKS = 5  # links imported from one message (one after another: Whisper is heavy)
 _waiting: set[str] = set()
 _busy: set[str] = set()  # tokens with a caption/publish job running (double-tap guard)
 _background_tasks: set[asyncio.Task[None]] = set()
@@ -51,9 +53,11 @@ _background_tasks: set[asyncio.Task[None]] = set()
 PROMPT = (
     "📥 <b>Import video</b>\n"
     "Gửi video vào đây (dạng video hoặc file, tối đa 50 MB),\n"
+    "hoặc dán <b>link Reel</b> Facebook / TikTok / YouTube Shorts (bot tự tải video về),\n"
     "hoặc dán đường dẫn file trên máy (vd: <code>E:\\Videos\\clip.mp4</code>).\n"
     "Video được lưu vào <code>storage/downloads</code> (có luôn trên Web UI), "
-    "rồi bot tự 🎙 tách giọng → 🤖 Antigravity viết caption → bạn chọn nơi đăng, bấm 🚀 Đăng ngay."
+    "rồi bot tự 🎙 tách giọng → 🤖 Antigravity viết caption → bạn chọn nơi đăng, bấm 🚀 Đăng ngay.\n"
+    "<i>⚠️ Đăng lại nguyên video của người khác dễ bị gậy bản quyền / giảm reach — nên remake hoặc dùng video của mình.</i>"
 )
 
 
@@ -192,9 +196,13 @@ def _caption_buttons(token: str) -> list[InlineKeyboardButton]:
 def _remake_buttons(token: str) -> list[InlineKeyboardButton]:
     return [
         InlineKeyboardButton(
-            "🎬 Remake hài @khi & @nguoi (🤖 Antigravity)",
+            "🎬 Remake 3 cảnh (@khi+@nguoi)",
             callback_data=f"{CALLBACK_PREFIX}rmk:{token}",
-        )
+        ),
+        InlineKeyboardButton(
+            "🐒 Chỉ @khi (không lời)",
+            callback_data=f"{CALLBACK_PREFIX}rmks:{token}",
+        ),
     ]
 
 
@@ -483,25 +491,119 @@ def cancel(chat_id: str | int) -> None:
     _waiting.discard(str(chat_id))
 
 
+def _import_mode_text() -> str:
+    from core import antigravity_bridge as ag
+
+    mode = ag.remake_video_mode()
+    return (
+        f"{PROMPT}\n\n"
+        f"⚙️ <b>Cấu hình tạo prompt Remake mặc định:</b> {html.escape(ag.REMAKE_MODE_LABELS[mode])}\n"
+        "<i>Gửi video hoặc dán link Facebook Reels / TikTok / YouTube Shorts — sau khi tải xong bạn có thể chọn "
+        "1 trong 2 chế độ để Antigravity xem video và xuất prompt dán vào Google Flow.</i>"
+    )
+
+
+def _import_mode_markup() -> InlineKeyboardMarkup:
+    from core import antigravity_bridge as ag
+
+    mode = ag.remake_video_mode()
+    other = "🐒 Đổi sang: Chỉ @khi không lời" if mode == ag.REMAKE_MODE_DIALOGUE else "🗣️ Đổi sang: 3 cảnh có thoại"
+    return InlineKeyboardMarkup([[InlineKeyboardButton(other, callback_data=f"{CALLBACK_PREFIX}mode:0")]])
+
+
 async def start_mode(message: Any) -> None:
     _waiting.add(str(message.chat_id))
-    await message.reply_text(PROMPT, parse_mode=ParseMode.HTML)
+    await message.reply_text(_import_mode_text(), parse_mode=ParseMode.HTML, reply_markup=_import_mode_markup())
 
 
 async def handle_command(message: Any, args: list[str]) -> None:
-    """/import [đường dẫn] — with a path: import now; else wait for a video."""
+    """/import [link Reel | đường dẫn] — with a link or path: import now; else wait for a video."""
     if args:
-        await _import_path(message, " ".join(args))
+        text = " ".join(args)
+        if not await _import_links(message, text):
+            await _import_path(message, text)
         return
     await start_mode(message)
 
 
 async def handle_text(message: Any, text: str) -> bool:
-    """While waiting: a pasted path. Returns True when the message was consumed."""
+    """While waiting: a pasted Reel / TikTok / Shorts link, or a path. True when consumed."""
     if not is_waiting(message.chat_id):
         return False
-    await _import_path(message, text)
+    if not await _import_links(message, text):
+        await _import_path(message, text)
     return True
+
+
+def video_links(text: str) -> list[str]:
+    """Reel / TikTok / YouTube Shorts links in a message (same rules as /thoai)."""
+    from core.link_transcriber import extract_video_links
+
+    return extract_video_links(text or "")[0]
+
+
+async def _import_links(message: Any, text: str) -> bool:
+    """Start importing the video links in text. False when the text has none."""
+    links = video_links(text)
+    if not links:
+        return False
+    if len(links) > MAX_LINKS:
+        await message.reply_text(f"⚠️ Mỗi lần tối đa {MAX_LINKS} link; bot lấy {MAX_LINKS} link đầu.")
+    _spawn(_import_links_job(message, links[:MAX_LINKS]))
+    return True
+
+
+async def _import_links_job(message: Any, links: list[str]) -> None:
+    for url in links:
+        await import_link(message, url)
+
+
+def download_link_video(url: str) -> tuple[Path, dict[str, Any]]:
+    from core.link_transcriber import download_video
+
+    return download_video(url, DOWNLOADS_DIR)
+
+
+async def import_link(message: Any, url: str) -> str | None:
+    """Download the video of one link into storage/downloads, show it with the buttons, then
+    🎙 tách giọng → 🤖 Antigravity caption (same as a video sent to the bot). Returns the token."""
+    from core.link_transcriber import PLATFORM_LABELS, TranscribeError, video_platform
+
+    label = PLATFORM_LABELS.get(video_platform(url) or "", "video")
+    status = await message.reply_text(
+        f"⏳ Đang tải video {label} từ link…\n<code>{html.escape(url[:200])}</code>",
+        parse_mode=ParseMode.HTML, disable_web_page_preview=True,
+    )
+    try:
+        video, info = await asyncio.to_thread(download_link_video, url)
+    except TranscribeError as exc:
+        await _edit(status, f"❌ {html.escape(str(exc)[:400])}")
+        return None
+    except Exception as exc:  # noqa: BLE001
+        LOGGER.exception("Tải video từ link %s thất bại.", url)
+        await _edit(status, f"❌ Không tải được video từ link: {html.escape(str(exc)[:300])}")
+        return None
+    token = register(video)
+    title = re.sub(r"\s+", " ", str(info.get("title") or "")).strip()
+    fields: dict[str, Any] = {"source_url": url, "source_platform": video_platform(url) or ""}
+    if title and not re.fullmatch(r"(Video|Reel|TikTok) by .*|\d+", title, re.IGNORECASE):
+        fields["title"] = title[:120]
+    _update(token, **fields)
+    sent = False
+    if video.stat().st_size <= watermark_bot.MAX_SEND_BYTES:
+        try:
+            await send_video_file(video, _imported_text(video), message.get_bot(), message.chat_id,
+                                  actions_markup(token))
+            sent = True
+        except Exception:  # noqa: BLE001
+            LOGGER.exception("Không gửi được video tải từ link lên Telegram.")
+    if sent:
+        await _edit(status, f"✅ Đã tải video {label}: <code>{html.escape(video.name)}</code>")
+    else:
+        await _edit(status, _imported_text(video), actions_markup(token))
+    _busy.add(token)
+    await _ag_captions(message, token)
+    return token
 
 
 async def _import_path(message: Any, text: str) -> None:
@@ -585,11 +687,18 @@ async def handle_callback(query: Any) -> None:
     except ValueError:
         await query.answer()
         return
+    if action == "mode":
+        from core import antigravity_bridge as ag
+
+        new_mode = ag.toggle_remake_video_mode()
+        await query.answer(f"Đã chuyển sang {ag.REMAKE_MODE_LABELS[new_mode]}")
+        await _edit(query.message, _import_mode_text(), _import_mode_markup())
+        return
     entry = _get(token)
     if entry is None or (action != "close" and _video_path(entry) is None):
         await query.answer("Video này không còn trong storage/downloads, hãy import lại.", show_alert=True)
         return
-    if action in {"cap", "agc", "pub", "rmk"} and token in _busy:
+    if action in {"cap", "agc", "pub", "rmk", "rmks"} and token in _busy:
         await query.answer("⏳ Đang xử lý, chờ chút…")
         return
 
@@ -623,10 +732,17 @@ async def handle_callback(query: Any) -> None:
     if action in {"sch", "pv"} or action.startswith(("at_", "ok_")):
         await _slot_callback(query, action, token, entry)
         return
-    if action == "rmk":
-        await query.answer("🎬 Đang gửi video sang 🤖 Antigravity xem & remake kịch bản…")
+    if action in {"rmk", "rmks"}:
+        from core import antigravity_bridge as ag
+
+        mode = ag.REMAKE_MODE_SILENT_MONKEY if action == "rmks" else ag.REMAKE_MODE_DIALOGUE
+        await query.answer(
+            "🐒 Đang gửi video sang 🤖 Antigravity tạo prompt khỉ không lời…"
+            if mode == ag.REMAKE_MODE_SILENT_MONKEY
+            else "🎬 Đang gửi video sang 🤖 Antigravity remake 3 cảnh có thoại…"
+        )
         _busy.add(token)
-        _spawn(_remake_with_antigravity(query.message, token))
+        _spawn(_remake_with_antigravity(query.message, token, remake_mode=mode))
         return
     if action == "agc":
         await query.answer("🎙 Đang tách giọng → 🤖 Antigravity viết caption…")
@@ -668,9 +784,11 @@ def _markup_for_cleaned(output: Path, source_token: str | None = None) -> Inline
     return actions_markup(token)
 
 
-async def _remake_with_antigravity(message: Any, token: str) -> None:
-    """Transcribe (optional) → send imported video to local Antigravity to watch & remake into a funnier
-    @khi & @nguoi Flow script with matching setting → send draft straight to Telegram."""
+async def _remake_with_antigravity(
+    message: Any, token: str, remake_mode: str | None = None
+) -> None:
+    """Send imported video to local Antigravity to watch & generate Flow prompts (dialogue_3scene or
+    silent_monkey) → send copy-ready prompts + Flow draft buttons straight to Telegram."""
     from core import antigravity_bridge as ag
     from core import upload_captions as uc
     from core.tele.approval_bot import send_draft_ideas
@@ -681,28 +799,43 @@ async def _remake_with_antigravity(message: Any, token: str) -> None:
         video = _video_path(entry)
         if video is None:
             return
-        status = await message.reply_text(
-            "🎬 <b>Đang chuẩn bị remake video cho @khi &amp; @nguoi…</b>\n"
-            "🎙 Đang bóc lời thoại (Whisper) để Antigravity nắm chính xác từng câu…",
-            parse_mode=ParseMode.HTML,
-        )
-        transcript = entry.get("transcript") if isinstance(entry.get("transcript"), dict) else None
-        if transcript is None:
-            try:
-                transcript = await asyncio.to_thread(uc.transcribe_video, video)
-                transcript["segments"] = list(transcript.get("segments") or [])[:400]
-                entry = _update(token, transcript=transcript) or entry
-            except Exception as exc:  # noqa: BLE001 — Antigravity still watches the video directly
-                LOGGER.warning("Tách giọng trước khi remake %s thất bại: %s", video.name, exc)
-                transcript = {"text": "", "segments": []}
-        transcript_text = str((transcript or {}).get("text") or "").strip()
+        mode = remake_mode or ag.remake_video_mode()
+        is_silent = mode == ag.REMAKE_MODE_SILENT_MONKEY
+        mode_label = ag.REMAKE_MODE_LABELS[mode]
+
+        transcript_text = ""
+        if is_silent:
+            status = await message.reply_text(
+                f"🐒 <b>Đang gửi video sang Antigravity ({html.escape(mode_label)})…</b>\n"
+                "Không cần tách lời thoại — Antigravity sẽ xem trực tiếp hình ảnh &amp; hành động của video gốc.",
+                parse_mode=ParseMode.HTML,
+            )
+        else:
+            status = await message.reply_text(
+                f"🎬 <b>Đang chuẩn bị remake video ({html.escape(mode_label)})…</b>\n"
+                "🎙 Đang bóc lời thoại (Whisper) để Antigravity nắm chính xác từng câu…",
+                parse_mode=ParseMode.HTML,
+            )
+            transcript = entry.get("transcript") if isinstance(entry.get("transcript"), dict) else None
+            if transcript is None:
+                try:
+                    transcript = await asyncio.to_thread(uc.transcribe_video, video)
+                    transcript["segments"] = list(transcript.get("segments") or [])[:400]
+                    entry = _update(token, transcript=transcript) or entry
+                except Exception as exc:  # noqa: BLE001 — Antigravity still watches the video directly
+                    LOGGER.warning("Tách giọng trước khi remake %s thất bại: %s", video.name, exc)
+                    transcript = {"text": "", "segments": []}
+            transcript_text = str((transcript or {}).get("text") or "").strip()
 
         try:
             res = await asyncio.to_thread(
                 ag.dispatch_video_remake_to_antigravity,
                 video,
-                f"rmk_{token}",
+                f"rmk_{token}_{'s' if is_silent else 'd'}",
                 transcript_text,
+                None,
+                20,
+                mode,
             )
         except Exception as exc:  # noqa: BLE001
             await _edit(
@@ -716,10 +849,10 @@ async def _remake_with_antigravity(message: Any, token: str) -> None:
         out_file = Path(str(res["output_file"]))
         await _edit(
             status,
-            f"🤖 <b>Antigravity đang XEM VIDEO gốc &amp; viết kịch bản remake cực hài cho @khi &amp; @nguoi</b>"
+            f"🤖 <b>Antigravity đang XEM VIDEO gốc &amp; viết prompt Flow ({html.escape(mode_label)})</b>"
             + (f" (phiên <code>{html.escape(conv_short)}</code>)" if conv_short else "")
             + f"\n🎞 <code>{html.escape(video.name)}</code>\n"
-            "⏳ Đợi ~30–60 giây, kịch bản 3 cảnh + prompt Flow (khung cảnh khớp video gốc) sẽ tự gửi lên đây…",
+            "⏳ Đợi ~30–60 giây, từng prompt để dán vào Google Flow sẽ tự gửi lên đây…",
         )
 
         deadline = asyncio.get_running_loop().time() + 240
@@ -733,10 +866,21 @@ async def _remake_with_antigravity(message: Any, token: str) -> None:
             if ideas:
                 await _edit(
                     status,
-                    f"✅ <b>Antigravity đã xem video &amp; remake xong kịch bản @khi &amp; @nguoi!</b>\n"
+                    f"✅ <b>Antigravity đã phân tích xong video ({html.escape(mode_label)})!</b>\n"
                     f"🎞 Nguồn: <code>{html.escape(video.name)}</code>\n"
-                    "👇 Xem kịch bản &amp; bấm tạo video Flow ở tin nhắn ngay dưới.",
+                    "👇 Copy từng prompt bên dưới dán vào Google Flow (hoặc bấm nút tạo tự động).",
                 )
+                for idea in ideas:
+                    for prompt_msg in ag.format_copyable_flow_prompts(idea):
+                        try:
+                            await message.reply_text(
+                                prompt_msg[:4000],
+                                parse_mode=ParseMode.HTML,
+                                disable_web_page_preview=True,
+                            )
+                        except Exception:  # noqa: BLE001
+                            LOGGER.warning("Không gửi được prompt copy-paste lên Telegram.", exc_info=True)
+                        await asyncio.sleep(0.25)
                 await send_draft_ideas(ideas, bot=message.get_bot())
                 return
 

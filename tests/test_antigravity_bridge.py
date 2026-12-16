@@ -343,6 +343,225 @@ class AntigravityBridgeTests(unittest.TestCase):
         self.assertIn("ông chú cười sặc", prompt)
         self.assertIn('"funny_scene"', prompt)
 
+    def test_remake_mode_toggle_and_silent_monkey_prompt(self) -> None:
+        self.assertEqual(ag.remake_video_mode(), ag.REMAKE_MODE_DIALOGUE)
+        self.assertEqual(ag.toggle_remake_video_mode(), ag.REMAKE_MODE_SILENT_MONKEY)
+        self.assertEqual(ag.remake_video_mode(), ag.REMAKE_MODE_SILENT_MONKEY)
+        self.assertEqual(ag.toggle_remake_video_mode(), ag.REMAKE_MODE_DIALOGUE)
+
+        video_file = Path(self.tmp.name) / "ref_monkey.mp4"
+        video_file.write_bytes(b"mp4data")
+
+        prompt = ag.build_video_remake_prompt(
+            video_file,
+            "remake_silent_1",
+            remake_mode=ag.REMAKE_MODE_SILENT_MONKEY,
+        )
+        self.assertIn("@khi", prompt)
+        self.assertIn("KHÔNG có `@nguoi`", prompt)
+        self.assertIn("KHÔNG LỜI THOẠI", prompt)
+        self.assertIn("silent_monkey", prompt)
+        self.assertIn("monkey_outfit", prompt)
+        self.assertIn("OUTFIT LOCK (@khi)", prompt)
+        self.assertIn("ref_monkey.mp4", prompt)
+
+    def test_normalize_silent_monkey_and_format_copyable_prompts(self) -> None:
+        raw = {
+            "title": "Khỉ trộm chuối bị trượt vỏ",
+            "remake_mode": "silent_monkey",
+            "monkey_outfit": "white chef apron over a light blue t-shirt, dark cargo shorts, small white chef hat",
+            "description": "Khỉ lén lấy chuối rồi ngã chổng vó",
+            "caption": "Cười xỉu với @khi 😂",
+            "hashtags": ["#haihuoc", "#khi"],
+            "scenes": [
+                {
+                    "scene_title": "Cảnh 1: Rón rén",
+                    "duration": "10s",
+                    "action": "Khỉ rón rén tiếp cận nải chuối",
+                    "prompt": "Vertical 9:16 realistic daylight. Solo @khi tiptoeing toward bananas. No speech, SFX only.",
+                },
+                {
+                    "scene_title": "Cảnh 2: Trượt vỏ",
+                    "duration": "10s",
+                    "action": "Khỉ trượt vỏ chuối ngã ngửa",
+                    "prompt": "Vertical 9:16 realistic daylight. Solo @khi slips on peel and laughs. No speech, SFX only.",
+                },
+            ],
+        }
+        ideas = normalize_antigravity_ideas(raw)
+        self.assertEqual(len(ideas), 1)
+        idea = ideas[0]
+        self.assertEqual(idea["remake_mode"], ag.REMAKE_MODE_SILENT_MONKEY)
+        self.assertEqual(idea["character_1"], {"ingredient": "@khi"})
+        self.assertNotIn("character_2", idea)
+        self.assertEqual(idea["scenes"][0]["first_frame"], "@khi")
+        self.assertEqual(idea["scenes"][0]["voice"], "")
+        self.assertEqual(idea["scenes"][0]["dialogue"], "")
+        self.assertEqual(idea["scenes"][0]["lines"], [])
+        for sc in idea["scenes"]:
+            self.assertIn("OUTFIT LOCK (@khi): white chef apron over a light blue t-shirt", sc["prompt"])
+
+        msgs = ag.format_copyable_flow_prompts(idea)
+        self.assertEqual(len(msgs), 2)  # 1 message per scene
+        self.assertIn("Chỉ @khi · Kịch không lời", msgs[0])
+        self.assertIn("👕 Trang phục @khi:", msgs[0])
+        self.assertIn("OUTFIT LOCK (@khi):", msgs[0])
+        self.assertIn("<pre>", msgs[0])
+        self.assertIn("Solo @khi tiptoeing toward bananas", msgs[0])
+        self.assertIn("Solo @khi slips on peel", msgs[1])
+
+    def test_import_bot_exposes_two_remake_modes(self) -> None:
+        from core.tele import import_bot
+
+        markup = import_bot.actions_markup("tok123")
+        all_cbs = [btn.callback_data for row in markup.inline_keyboard for btn in row]
+        self.assertIn("imp:rmk:tok123", all_cbs)
+        self.assertIn("imp:rmks:tok123", all_cbs)
+
+        mode_markup = import_bot._import_mode_markup()
+        mode_cbs = [btn.callback_data for row in mode_markup.inline_keyboard for btn in row]
+        self.assertIn("imp:mode:0", mode_cbs)
+
+    def test_sync_bridge_from_env_saves_or_preserves_existing(self) -> None:
+        with patch.dict(
+            "os.environ",
+            {
+                "ANTIGRAVITY_LS_ADDRESS": "localhost:49766",
+                "ANTIGRAVITY_CSRF_TOKEN": "tok-new",
+                "ANTIGRAVITY_PROJECT_ID": "proj-9",
+            },
+        ):
+            res = ag.sync_bridge_from_env()
+        self.assertTrue(res["saved"])
+        self.assertEqual(res["ls_address"], "localhost:49766")
+        self.assertIn("Đã lưu kết nối Antigravity (localhost:49766)", res["message"])
+
+        # Without env vars (e.g. GitHub Actions deploy or detached restart): preserves saved file
+        with patch.dict(
+            "os.environ",
+            {"ANTIGRAVITY_LS_ADDRESS": "", "ANTIGRAVITY_CSRF_TOKEN": "", "ANTIGRAVITY_PROJECT_ID": ""},
+        ):
+            res2 = ag.sync_bridge_from_env()
+        self.assertFalse(res2["saved"])
+        self.assertTrue(res2["configured"])
+        self.assertEqual(res2["ls_address"], "localhost:49766")
+
+
+        video_file = Path(self.tmp.name) / "ref_monkey.mp4"
+        video_file.write_bytes(b"mp4data")
+
+        prompt = ag.build_video_remake_prompt(
+            video_file,
+            "remake_silent_1",
+            remake_mode=ag.REMAKE_MODE_SILENT_MONKEY,
+        )
+        self.assertIn("@khi", prompt)
+        self.assertIn("KHÔNG có `@nguoi`", prompt)
+        self.assertIn("KHÔNG LỜI THOẠI", prompt)
+        self.assertIn("silent_monkey", prompt)
+        self.assertIn("monkey_outfit", prompt)
+        self.assertIn("OUTFIT LOCK (@khi)", prompt)
+        self.assertIn("ref_monkey.mp4", prompt)
+
+    def test_normalize_silent_monkey_and_format_copyable_prompts(self) -> None:
+        raw = {
+            "title": "Khỉ trộm chuối bị trượt vỏ",
+            "remake_mode": "silent_monkey",
+            "monkey_outfit": "white chef apron over a light blue t-shirt, dark cargo shorts, small white chef hat",
+            "description": "Khỉ lén lấy chuối rồi ngã chổng vó",
+            "caption": "Cười xỉu với @khi 😂",
+            "hashtags": ["#haihuoc", "#khi"],
+            "scenes": [
+                {
+                    "scene_title": "Cảnh 1: Rón rén",
+                    "duration": "10s",
+                    "action": "Khỉ rón rén tiếp cận nải chuối",
+                    "prompt": "Vertical 9:16 realistic daylight. Solo @khi tiptoeing toward bananas. No speech, SFX only.",
+                },
+                {
+                    "scene_title": "Cảnh 2: Trượt vỏ",
+                    "duration": "10s",
+                    "action": "Khỉ trượt vỏ chuối ngã ngửa",
+                    "prompt": "Vertical 9:16 realistic daylight. Solo @khi slips on peel and laughs. No speech, SFX only.",
+                },
+            ],
+        }
+        ideas = normalize_antigravity_ideas(raw)
+        self.assertEqual(len(ideas), 1)
+        idea = ideas[0]
+        self.assertEqual(idea["remake_mode"], ag.REMAKE_MODE_SILENT_MONKEY)
+        self.assertEqual(idea["character_1"], {"ingredient": "@khi"})
+        self.assertNotIn("character_2", idea)
+        self.assertEqual(idea["scenes"][0]["first_frame"], "@khi")
+        self.assertEqual(idea["scenes"][0]["voice"], "")
+        self.assertEqual(idea["scenes"][0]["dialogue"], "")
+        self.assertEqual(idea["scenes"][0]["lines"], [])
+        for sc in idea["scenes"]:
+            self.assertIn("OUTFIT LOCK (@khi): white chef apron over a light blue t-shirt", sc["prompt"])
+
+        msgs = ag.format_copyable_flow_prompts(idea)
+        self.assertEqual(len(msgs), 2)  # 1 message per scene
+        self.assertIn("Chỉ @khi · Kịch không lời", msgs[0])
+        self.assertIn("👕 Trang phục @khi:", msgs[0])
+        self.assertIn("OUTFIT LOCK (@khi):", msgs[0])
+        self.assertIn("<pre>", msgs[0])
+        self.assertIn("Solo @khi tiptoeing toward bananas", msgs[0])
+        self.assertIn("Solo @khi slips on peel", msgs[1])
+
+    def test_import_bot_exposes_two_remake_modes(self) -> None:
+        from core.tele import import_bot
+
+        markup = import_bot.actions_markup("tok123")
+        all_cbs = [btn.callback_data for row in markup.inline_keyboard for btn in row]
+        self.assertIn("imp:rmk:tok123", all_cbs)
+        self.assertIn("imp:rmks:tok123", all_cbs)
+
+        mode_markup = import_bot._import_mode_markup()
+        mode_cbs = [btn.callback_data for row in mode_markup.inline_keyboard for btn in row]
+        self.assertIn("imp:mode:0", mode_cbs)
+
+    def test_sync_bridge_from_env_saves_or_preserves_existing(self) -> None:
+        with patch.dict(
+            "os.environ",
+            {
+                "ANTIGRAVITY_LS_ADDRESS": "localhost:49766",
+                "ANTIGRAVITY_CSRF_TOKEN": "tok-new",
+                "ANTIGRAVITY_PROJECT_ID": "proj-9",
+            },
+        ):
+            res = ag.sync_bridge_from_env()
+        self.assertTrue(res["saved"])
+        self.assertEqual(res["ls_address"], "localhost:49766")
+        self.assertIn("Đã lưu kết nối Antigravity (localhost:49766)", res["message"])
+
+        # Without env vars (e.g. GitHub Actions deploy or detached restart): preserves saved file
+        with patch.dict(
+            "os.environ",
+            {"ANTIGRAVITY_LS_ADDRESS": "", "ANTIGRAVITY_CSRF_TOKEN": "", "ANTIGRAVITY_PROJECT_ID": ""},
+        ):
+            res2 = ag.sync_bridge_from_env()
+        self.assertFalse(res2["saved"])
+        self.assertTrue(res2["configured"])
+        self.assertEqual(res2["ls_address"], "localhost:49766")
+
+        fake_resp = MagicMock(status_code=200)
+        with patch.dict("os.environ", {"ANTIGRAVITY_LS_ADDRESS": "", "ANTIGRAVITY_CSRF_TOKEN": ""}), \
+                patch.object(ag.requests, "post", return_value=fake_resp):
+            health = ag.check_bridge_health()
+        self.assertTrue(health["ok"])
+        self.assertEqual(health["ls_address"], "localhost:49766")
+
+        from core.tele import system_bot
+
+        kb = system_bot.server_keyboard(False, False)
+        cbs = [btn.callback_data for row in kb.inline_keyboard for btn in row]
+        self.assertIn("sys:ag_sync", cbs)
+
+        hooks_file = Path(__file__).resolve().parents[1] / ".agents" / "hooks.json"
+        self.assertTrue(hooks_file.is_file())
+        hooks_data = json.loads(hooks_file.read_text(encoding="utf-8"))
+        self.assertIn("SessionStart", hooks_data["sync-antigravity-bridge"])
+
 
 if __name__ == "__main__":
     unittest.main()

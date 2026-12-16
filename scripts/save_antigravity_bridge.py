@@ -13,21 +13,23 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from core.antigravity_bridge import BRIDGE_FILE, save_bridge_config
+from core.antigravity_bridge import sync_bridge_from_env
 
 
 def main() -> None:
-    addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
-    token = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "").strip()
-    project_id = os.environ.get("ANTIGRAVITY_PROJECT_ID", "").strip()
-    if not addr or not token:
+    hook_mode = "--hook" in sys.argv[1:]
+    res = sync_bridge_from_env()
+    if hook_mode:
+        # Antigravity SessionStart hook contract requires valid JSON on stdout.
+        print("{}")
+        return
+    if not res["saved"]:
         print(
             "❌ Không thấy biến môi trường ANTIGRAVITY_LS_ADDRESS / ANTIGRAVITY_CSRF_TOKEN.\n"
             "Hãy chạy lệnh này TỪ BÊN TRONG phiên Antigravity đang mở trên máy đó."
         )
         raise SystemExit(1)
-    save_bridge_config(addr, token, project_id)
-    print(f"✅ Đã lưu kết nối Antigravity ({addr}) vào {BRIDGE_FILE}")
+    print(res["message"])
 
 
 if __name__ == "__main__":
