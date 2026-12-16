@@ -563,5 +563,40 @@ class AntigravityBridgeTests(unittest.TestCase):
         self.assertIn("SessionStart", hooks_data["sync-antigravity-bridge"])
 
 
+class RemakeSceneCountTests(unittest.TestCase):
+    """1 scene of 10 s per 10 s of the imported video (not always 3)."""
+
+    def test_scene_count_follows_video_length(self) -> None:
+        from core import antigravity_bridge as ag
+
+        cases = {0: 3, 5: 1, 10: 1, 12: 1, 13: 2, 20: 2, 22: 2, 25: 3, 30: 3, 41: 4, 59: 6, 120: 6}
+        self.assertEqual({sec: ag.remake_scene_count(sec) for sec in cases}, cases)
+
+    def test_both_modes_ask_for_exactly_that_many_scenes(self) -> None:
+        from core import antigravity_bridge as ag
+
+        for mode in (ag.REMAKE_MODE_SILENT_MONKEY, ag.REMAKE_MODE_DIALOGUE):
+            prompt = ag.build_video_remake_prompt(
+                Path("clip.mp4"), "rmk_x", remake_mode=mode, scene_count=1, seconds=9.6
+            )
+            self.assertIn("ĐÚNG 1 CẢNH × 10s", prompt)
+            self.assertIn("video gốc ~10s", prompt)
+            self.assertIn("1 cảnh duy nhất", prompt)
+            self.assertNotIn("3 cảnh", prompt)
+        prompt = ag.build_video_remake_prompt(
+            Path("clip.mp4"), "rmk_x", remake_mode=ag.REMAKE_MODE_SILENT_MONKEY, scene_count=4, seconds=40
+        )
+        self.assertIn("mảng `scenes` phải có ĐÚNG 4 phần tử", prompt)
+        self.assertIn("Cảnh 2 → Cảnh 3 (Leo thang dần", prompt)
+
+    def test_length_is_read_from_the_file_when_not_given(self) -> None:
+        from core import antigravity_bridge as ag
+
+        with patch.object(ag, "video_seconds", return_value=21.0):
+            prompt = ag.build_video_remake_prompt(Path("clip.mp4"), "rmk_x", remake_mode=ag.REMAKE_MODE_SILENT_MONKEY)
+        self.assertIn("ĐÚNG 2 CẢNH × 10s", prompt)
+        self.assertEqual(ag.video_seconds(Path("khong-co-file.mp4")), 0.0)
+
+
 if __name__ == "__main__":
     unittest.main()

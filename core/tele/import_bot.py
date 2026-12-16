@@ -196,7 +196,7 @@ def _caption_buttons(token: str) -> list[InlineKeyboardButton]:
 def _remake_buttons(token: str) -> list[InlineKeyboardButton]:
     return [
         InlineKeyboardButton(
-            "🎬 Remake 3 cảnh (@khi+@nguoi)",
+            "🎬 Remake có thoại (@khi+@nguoi)",
             callback_data=f"{CALLBACK_PREFIX}rmk:{token}",
         ),
         InlineKeyboardButton(
@@ -507,7 +507,7 @@ def _import_mode_markup() -> InlineKeyboardMarkup:
     from core import antigravity_bridge as ag
 
     mode = ag.remake_video_mode()
-    other = "🐒 Đổi sang: Chỉ @khi không lời" if mode == ag.REMAKE_MODE_DIALOGUE else "🗣️ Đổi sang: 3 cảnh có thoại"
+    other = "🐒 Đổi sang: Chỉ @khi không lời" if mode == ag.REMAKE_MODE_DIALOGUE else "🗣️ Đổi sang: Có thoại (@khi+@nguoi)"
     return InlineKeyboardMarkup([[InlineKeyboardButton(other, callback_data=f"{CALLBACK_PREFIX}mode:0")]])
 
 
@@ -739,7 +739,7 @@ async def handle_callback(query: Any) -> None:
         await query.answer(
             "🐒 Đang gửi video sang 🤖 Antigravity tạo prompt khỉ không lời…"
             if mode == ag.REMAKE_MODE_SILENT_MONKEY
-            else "🎬 Đang gửi video sang 🤖 Antigravity remake 3 cảnh có thoại…"
+            else "🎬 Đang gửi video sang 🤖 Antigravity remake có thoại…"
         )
         _busy.add(token)
         _spawn(_remake_with_antigravity(query.message, token, remake_mode=mode))
@@ -847,12 +847,19 @@ async def _remake_with_antigravity(
 
         conv_short = str(res.get("conversation_id") or "")[:8]
         out_file = Path(str(res["output_file"]))
+        scene_count = int(res.get("scene_count") or 0)
+        seconds = float(res.get("video_seconds") or 0)
+        scenes_line = (
+            f"🎞 Video gốc ~{round(seconds)}s → <b>{scene_count} cảnh × 10s</b>\n" if scene_count and seconds
+            else (f"🎞 <b>{scene_count} cảnh × 10s</b>\n" if scene_count else "")
+        )
         await _edit(
             status,
             f"🤖 <b>Antigravity đang XEM VIDEO gốc &amp; viết prompt Flow ({html.escape(mode_label)})</b>"
             + (f" (phiên <code>{html.escape(conv_short)}</code>)" if conv_short else "")
             + f"\n🎞 <code>{html.escape(video.name)}</code>\n"
-            "⏳ Đợi ~30–60 giây, từng prompt để dán vào Google Flow sẽ tự gửi lên đây…",
+            + scenes_line
+            + "⏳ Đợi ~30–60 giây, từng prompt để dán vào Google Flow sẽ tự gửi lên đây…",
         )
 
         deadline = asyncio.get_running_loop().time() + 240
@@ -864,11 +871,17 @@ async def _remake_with_antigravity(
                 LOGGER.warning("File JSON remake từ Antigravity (%s) chưa hợp lệ: %s", out_file.name, exc)
                 continue
             if ideas:
+                got = len(ideas[0].get("scenes") or [])
+                mismatch = (
+                    f"⚠️ Antigravity viết {got} cảnh thay vì {scene_count} cảnh như yêu cầu.\n"
+                    if scene_count and got != scene_count else ""
+                )
                 await _edit(
                     status,
                     f"✅ <b>Antigravity đã phân tích xong video ({html.escape(mode_label)})!</b>\n"
-                    f"🎞 Nguồn: <code>{html.escape(video.name)}</code>\n"
-                    "👇 Copy từng prompt bên dưới dán vào Google Flow (hoặc bấm nút tạo tự động).",
+                    f"🎞 Nguồn: <code>{html.escape(video.name)}</code> · {got} cảnh × 10s\n"
+                    + mismatch
+                    + "👇 Copy từng prompt bên dưới dán vào Google Flow (hoặc bấm nút tạo tự động).",
                 )
                 for idea in ideas:
                     for prompt_msg in ag.format_copyable_flow_prompts(idea):

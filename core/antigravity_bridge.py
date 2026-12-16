@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
+import subprocess
 import time
 from pathlib import Path
 from typing import Any
@@ -33,7 +35,7 @@ WRITER_LABELS = {
 REMAKE_MODE_DIALOGUE = "dialogue_3scene"
 REMAKE_MODE_SILENT_MONKEY = "silent_monkey"
 REMAKE_MODE_LABELS = {
-    REMAKE_MODE_DIALOGUE: "🗣️ 3 cảnh có thoại (@khi + @nguoi)",
+    REMAKE_MODE_DIALOGUE: "🗣️ Có thoại (@khi + @nguoi)",
     REMAKE_MODE_SILENT_MONKEY: "🐒 Chỉ @khi · Kịch không lời",
 }
 
@@ -652,7 +654,7 @@ def format_copyable_flow_prompts(idea: dict[str, Any]) -> list[str]:
 
     title = str(idea.get("title") or "Prompt Google Flow").strip()
     mode = str(idea.get("remake_mode") or "").strip().lower()
-    mode_tag = "🐒 Chỉ @khi · Kịch không lời" if mode == REMAKE_MODE_SILENT_MONKEY else "🗣️ 3 cảnh có thoại (@khi + @nguoi)"
+    mode_tag = REMAKE_MODE_LABELS[REMAKE_MODE_SILENT_MONKEY if mode == REMAKE_MODE_SILENT_MONKEY else REMAKE_MODE_DIALOGUE]
     monkey_outfit = str(idea.get("monkey_outfit") or "").strip()
     messages: list[str] = []
     scenes = [s for s in (idea.get("scenes") or []) if isinstance(s, dict)]
@@ -673,15 +675,69 @@ def format_copyable_flow_prompts(idea: dict[str, Any]) -> list[str]:
     return messages
 
 
+REMAKE_SCENE_SECONDS = 10
+REMAKE_MAX_SCENES = 6         # 60 s; longer videos are condensed into 6 scenes
+REMAKE_DEFAULT_SCENES = 3     # length unknown (ffprobe failed)
+REMAKE_SPILL_SECONDS = 2      # ≤ 2 s past a multiple of 10 s does not add a scene (22 s -> 2 scenes)
+
+
+def video_seconds(video_path: Path) -> float:
+    """Length of a video in seconds (ffprobe); 0 when it can't be read."""
+    try:
+        proc = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1",
+             str(video_path)],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        return max(0.0, float((proc.stdout or "").strip().splitlines()[0]))
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return 0.0
+
+
+def remake_scene_count(seconds: float) -> int:
+    """1 scene per 10 s of the original video: 8 s -> 1, 15 s -> 2, 22 s -> 2, 25 s -> 3, 90 s -> 6."""
+    if seconds <= 0:
+        return REMAKE_DEFAULT_SCENES
+    count = math.ceil(max(seconds - REMAKE_SPILL_SECONDS, 0.1) / REMAKE_SCENE_SECONDS)
+    return max(1, min(REMAKE_MAX_SCENES, count))
+
+
+def remake_scene_plan(count: int) -> str:
+    """How the beats spread over the scenes."""
+    if count <= 1:
+        return "1 cảnh duy nhất 10s: mở màn + cú lật hài gói gọn trong cùng cảnh"
+    if count == 2:
+        return "Cảnh 1 (Mở màn / Setup) → Cảnh 2 (Cú lật / Cao trào hài bùng nổ)"
+    middle = (
+        "Cảnh 2 (Leo thang / Sự cố)"
+        if count == 3
+        else f"Cảnh 2 → Cảnh {count - 1} (Leo thang dần / Sự cố chồng sự cố)"
+    )
+    return f"Cảnh 1 (Mở màn / Setup) → {middle} → Cảnh {count} (Cú lật / Cao trào hài bùng nổ)"
+
+
+def _scene_count_rule(count: int, seconds: float) -> str:
+    length = f"~{round(seconds)}s" if seconds > 0 else "không đọc được độ dài"
+    return (
+        f"   - **SỐ CẢNH: ĐÚNG {count} CẢNH × {REMAKE_SCENE_SECONDS}s** (video gốc {length}, "
+        f"cứ {REMAKE_SCENE_SECONDS}s video gốc = 1 cảnh) — mảng `scenes` phải có ĐÚNG {count} phần tử, "
+        "không thêm, không bớt, không tự tách 1 cảnh thành nhiều cảnh. Mỗi cảnh `\"duration\": \"10s\"`.\n"
+        f"   - Nhịp: {remake_scene_plan(count)}.\n"
+    )
+
+
 def build_video_remake_prompt(
     video_path: Path,
     entry_id: str,
     transcript_text: str = "",
     remake_mode: str | None = None,
+    scene_count: int | None = None,
+    seconds: float | None = None,
 ) -> str:
     """Build a prompt for Antigravity to WATCH an imported reference video and output Flow-ready
-    prompts via write_file (zero terminal commands). Supports two modes:
-      - dialogue_3scene: 3 scenes x 10s with @khi + @nguoi Vietnamese dialogue (active SKILL.md)
+    prompts via write_file (zero terminal commands). One 10 s scene per 10 s of the original video
+    (scene_count; computed from the file when not given). Supports two modes:
+      - dialogue_3scene: N scenes x 10s with @khi + @nguoi Vietnamese dialogue (active SKILL.md)
       - silent_monkey: solo @khi silent physical slapstick comedy (NO @nguoi, NO spoken dialogue)
     """
     from core import skill_store
@@ -689,6 +745,10 @@ def build_video_remake_prompt(
     mode = (remake_mode or remake_video_mode()).strip().lower()
     out_file = output_file_for(entry_id)
     skill_path = skill_store.active_path()
+    if seconds is None:
+        seconds = video_seconds(video_path)
+    count = scene_count or remake_scene_count(seconds)
+    count_rule = _scene_count_rule(count, seconds)
 
     if mode == REMAKE_MODE_SILENT_MONKEY:
         return (
@@ -718,11 +778,10 @@ def build_video_remake_prompt(
             "3. BÁM SÁT & NÂNG CẤP HÀI CỰC ĐẠI:\n"
             "   - Phân tích đúng ý tưởng, diễn biến và nhịp hài của video gốc; nếu thấy đoạn nào làm cho hài hơn được thì "
             "**nâng cấp hành động & biểu cảm để cười đau bụng, chỉ có hay hơn thôi và linh hoạt lên**.\n"
-            "   - Chia thành **3 cảnh (mỗi cảnh 8s–10s)** nối tiếp mượt mà: Cảnh 1 (Mở màn / Setup) → Cảnh 2 (Leo thang / Sự cố) "
-            "→ Cảnh 3 (Cú lật / Cao trào hài bùng nổ).\n"
+            + count_rule +
             "4. KHUNG CẢNH (SET_LOCK) & ĐẠO CỤ KHỚP TRỰC TIẾP VỚI VIDEO GỐC:\n"
             "   - Thiết kế `SET_LOCK` tiếng Anh sáng rõ, chân thực, cùng bối cảnh và đạo cụ với video gốc (lặp lại y hệt "
-            "`SET_LOCK`, `OUTFIT LOCK (@khi)` và mô tả ngoại hình `@khi` trong cả 3 cảnh để ghép video không bị lệch mặt/đổi đồ).\n"
+            f"`SET_LOCK`, `OUTFIT LOCK (@khi)` và mô tả ngoại hình `@khi` trong cả {count} cảnh để ghép video không bị lệch mặt/đổi đồ).\n"
             "   - An toàn 100% chính sách Google Flow (không bạo lực, không đau đớn thật, không máu me, thân thiện mọi lứa tuổi).\n"
             f"5. CHỈ dùng công cụ `write_file` (Overwrite=true) ghi JSON hợp lệ vào đúng đường dẫn `{out_file}` theo cấu trúc:\n"
             '   {\n'
@@ -768,7 +827,9 @@ def build_video_remake_prompt(
         "QUY TẮC REMAKE & NÂNG CẤP KỊCH BẢN:\n"
         f"1. Đọc kỹ file `{skill_path}` và tuân thủ đầy đủ khóa nhân vật (`@khi` bên TRÁI, `@nguoi` bên PHẢI), "
         "cấu trúc cảnh 10s/cảnh, mốc giây thoại, âm sắc giọng cao lanh lảnh của `@khi`, nụ cười bùng nổ ở cuối, "
-        "an toàn chính sách Google Flow (không bạo lực/nhạy cảm) và không nhạc nền.\n"
+        "an toàn chính sách Google Flow (không bạo lực/nhạy cảm) và không nhạc nền. "
+        "RIÊNG số cảnh thì theo quy tắc dưới đây (bỏ qua số cảnh mặc định trong SKILL.md):\n"
+        + count_rule +
         "2. BÁM SÁT & NÂNG CẤP HÀI CỰC ĐẠI:\n"
         "   - Nếu video gốc đã rất buồn cười: giữ nguyên cái duyên, nhịp miếng hài và tình huống cốt lõi, chuyển sang "
         "bộ đôi `@khi` và `@nguoi`.\n"
@@ -782,7 +843,7 @@ def build_video_remake_prompt(
         "(KHÔNG ép cứng về sân nhà nếu video gốc ở bối cảnh khác).\n"
         "   - Chọn **1 bộ trang phục cho `@khi` phù hợp nhất với nội dung/bối cảnh video** (ghi rõ tiếng Anh vào `monkey_outfit`, "
         "luôn che kín thân trên & thân dưới) và **LẶP LẠI NGUYÊN VĂN dòng `OUTFIT LOCK (@khi): <y hệt monkey_outfit>` ở MỌI CẢNH** "
-        "để `@khi` mặc đúng 1 bộ đồ nhất quán xuyên suốt cả 3 cảnh.\n"
+        f"để `@khi` mặc đúng 1 bộ đồ nhất quán xuyên suốt cả {count} cảnh.\n"
         f"4. CHỈ dùng công cụ `write_file` (Overwrite=true) ghi JSON hợp lệ vào đúng đường dẫn `{out_file}` theo cấu trúc:\n"
         '   {\n'
         '     "title": "<tên video ngắn, cực hút, gây tò mò>",\n'
@@ -839,8 +900,11 @@ def dispatch_video_remake_to_antigravity(
     except OSError:
         pass
 
+    seconds = video_seconds(resolved_video)
+    scene_count = remake_scene_count(seconds)
     prompt_text = build_video_remake_prompt(
-        resolved_video, entry_id, transcript_text=transcript_text, remake_mode=resolved_mode
+        resolved_video, entry_id, transcript_text=transcript_text, remake_mode=resolved_mode,
+        scene_count=scene_count, seconds=seconds,
     )
     prefix = "Remake khỉ không lời" if resolved_mode == REMAKE_MODE_SILENT_MONKEY else "Remake video hài"
     body: dict[str, Any] = {
@@ -873,7 +937,10 @@ def dispatch_video_remake_to_antigravity(
     conv = data.get("conversation") if isinstance(data, dict) else {}
     conv_id = str((conv or {}).get("id") or "")
     LOGGER.info("Đã đẩy video '%s' sang Antigravity remake conversation %s.", resolved_video.name, conv_id)
-    return {"ok": True, "conversation_id": conv_id, "output_file": str(out_file)}
+    return {
+        "ok": True, "conversation_id": conv_id, "output_file": str(out_file),
+        "scene_count": scene_count, "video_seconds": seconds,
+    }
 
 
 # ---------------------------------------------------------------- Flow policy prompt rewrite via Antigravity
