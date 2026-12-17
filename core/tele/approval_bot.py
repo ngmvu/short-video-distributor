@@ -364,7 +364,7 @@ def _find_draft_and_index(draft_id: str) -> tuple[dict[str, Any] | None, int]:
 
 async def send_draft_ideas(
     ideas: list[dict[str, Any]], bot: Bot | None = None, auto_produce: bool = False,
-    schedule: dict[str, Any] | None = None,
+    schedule: dict[str, Any] | None = None, send_prompts: bool = True,
 ) -> list[dict[str, Any]]:
     """Save the scripts as drafts and send their cards (+ the raw Flow prompts). With auto_produce
     the drafts skip the approve step: they go straight into the video queue — sent to Telegram, and
@@ -398,9 +398,9 @@ async def send_draft_ideas(
 
     if bot is None:
         async with Bot(get_setting("TELEGRAM_BOT_TOKEN")) as standalone_bot:
-            await _send_drafts(standalone_bot, chat_id, new_drafts)
+            await _send_drafts(standalone_bot, chat_id, new_drafts, send_prompts=send_prompts)
     else:
-        await _send_drafts(bot, chat_id, new_drafts)
+        await _send_drafts(bot, chat_id, new_drafts, send_prompts=send_prompts)
     if auto_produce and any(d["state"] == "approved" for d in new_drafts):
         _auto_start_video_worker_if_needed(publish=False)
     return new_drafts
@@ -508,7 +508,7 @@ def _draft_action_markup(
 
 
 async def _send_drafts(
-    bot: Bot, chat_id: str, drafts: list[dict[str, Any]]
+    bot: Bot, chat_id: str, drafts: list[dict[str, Any]], send_prompts: bool = True,
 ) -> None:
     from core.tele.notifier import send_raw_prompts
 
@@ -538,7 +538,8 @@ async def _send_drafts(
                     parse_mode=ParseMode.MARKDOWN_V2,
                     reply_markup=keyboard,
                 )
-                await send_raw_prompts(bot, chat_id, draft["idea"])
+                if send_prompts:
+                    await send_raw_prompts(bot, chat_id, draft["idea"])
                 break
             except (TimedOut, NetworkError) as exc:
                 if attempt == 3:

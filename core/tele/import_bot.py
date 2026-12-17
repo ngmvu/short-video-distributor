@@ -55,8 +55,8 @@ PROMPT = (
     "Gửi video vào đây (dạng video hoặc file, tối đa 50 MB),\n"
     "hoặc dán <b>link Reel</b> Facebook / TikTok / YouTube Shorts (bot tự tải video về),\n"
     "hoặc dán đường dẫn file trên máy (vd: <code>E:\\Videos\\clip.mp4</code>).\n"
-    "Video được lưu vào <code>storage/downloads</code> (có luôn trên Web UI), "
-    "rồi bot tự 🎙 tách giọng → 🤖 Antigravity viết caption → bạn chọn nơi đăng, bấm 🚀 Đăng ngay.\n"
+    "Video được lưu vào <code>storage/downloads</code> (có luôn trên Web UI) kèm các nút thao tác "
+    "(xóa/che logo, tách giọng viết caption, hoặc remake prompt Flow) để bạn chọn.\n"
     "<i>⚠️ Đăng lại nguyên video của người khác dễ bị gậy bản quyền / giảm reach — nên remake hoặc dùng video của mình.</i>"
 )
 
@@ -601,8 +601,6 @@ async def import_link(message: Any, url: str) -> str | None:
         await _edit(status, f"✅ Đã tải video {label}: <code>{html.escape(video.name)}</code>")
     else:
         await _edit(status, _imported_text(video), actions_markup(token))
-    _busy.add(token)
-    await _ag_captions(message, token)
     return token
 
 
@@ -646,8 +644,6 @@ async def handle_video(message: Any) -> bool:
         return True
     token = register(video)
     await _edit(status, _imported_text(video), actions_markup(token))
-    _busy.add(token)
-    _spawn(_ag_captions(message, token))
     return True
 
 
@@ -894,7 +890,7 @@ async def _remake_with_antigravity(
                         except Exception:  # noqa: BLE001
                             LOGGER.warning("Không gửi được prompt copy-paste lên Telegram.", exc_info=True)
                         await asyncio.sleep(0.25)
-                await send_draft_ideas(ideas, bot=message.get_bot())
+                await send_draft_ideas(ideas, bot=message.get_bot(), send_prompts=False)
                 return
 
         await _edit(

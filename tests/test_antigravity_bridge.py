@@ -363,6 +363,8 @@ class AntigravityBridgeTests(unittest.TestCase):
         self.assertIn("silent_monkey", prompt)
         self.assertIn("monkey_outfit", prompt)
         self.assertIn("OUTFIT LOCK (@khi)", prompt)
+        self.assertIn("GIỐNG Y CHANG", prompt)
+        self.assertIn("KHÔNG tự bịa tình tiết mới", prompt)
         self.assertIn("ref_monkey.mp4", prompt)
 
     def test_normalize_silent_monkey_and_format_copyable_prompts(self) -> None:
@@ -461,6 +463,8 @@ class AntigravityBridgeTests(unittest.TestCase):
         self.assertIn("silent_monkey", prompt)
         self.assertIn("monkey_outfit", prompt)
         self.assertIn("OUTFIT LOCK (@khi)", prompt)
+        self.assertIn("GIỐNG Y CHANG", prompt)
+        self.assertIn("KHÔNG tự bịa tình tiết mới", prompt)
         self.assertIn("ref_monkey.mp4", prompt)
 
     def test_normalize_silent_monkey_and_format_copyable_prompts(self) -> None:

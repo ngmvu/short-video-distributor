@@ -94,8 +94,9 @@ class ImportBotTests(unittest.TestCase):
         markup = message.status.edit_text.await_args.kwargs["reply_markup"]
         token = _buttons(markup)[0].split(":")[-1]
         self.assertEqual(import_bot._get(token)["video"], "My clip.mp4")
-        # a video you send goes straight to 🎙 tách giọng → 🤖 Antigravity caption
-        self.assertEqual(ag_captions.await_args.args, (message, token))
+        # Importing a video only saves it and shows action buttons; captioning is on-demand.
+        ag_captions.assert_not_awaited()
+        self.assertNotIn(token, import_bot._busy)
 
     def test_text_message_is_not_a_video(self) -> None:
         message = self._message()
@@ -317,7 +318,7 @@ class ImportBotTests(unittest.TestCase):
 
         return download
 
-    def test_reel_link_is_downloaded_then_captioned_like_a_sent_video(self) -> None:
+    def test_reel_link_is_downloaded_without_auto_captioning(self) -> None:
         message = self._message()
         url = "https://www.facebook.com/reel/1234567890"
         with patch.object(import_bot, "download_link_video", side_effect=self._fake_download()) as download, \
@@ -331,8 +332,8 @@ class ImportBotTests(unittest.TestCase):
         path, caption, _bot, chat_id, markup = self.mocks[5].await_args.args
         self.assertEqual((Path(path).name, chat_id), ("link_Facebook_123.mp4", 7))
         self.assertTrue(_buttons(markup)[0].startswith("imp:logo:"))
-        captions.assert_awaited_once_with(message, token)
-        self.assertIn(token, import_bot._busy)  # caption job owns it until it finishes
+        captions.assert_not_awaited()
+        self.assertNotIn(token, import_bot._busy)
 
     def test_generic_link_title_keeps_file_name(self) -> None:
         message = self._message()
@@ -379,6 +380,33 @@ class ImportBotTests(unittest.TestCase):
         query = self._query("imp:cap:deadbeef00")
         _run(import_bot.handle_callback(query))
         self.assertTrue(query.answer.await_args.kwargs.get("show_alert"))
+
+    def test_remake_with_antigravity_does_not_duplicate_prompts(self) -> None:
+        from core import antigravity_bridge as ag
+
+        token = self._imported()
+        message = self._message()
+        out_file = self.storage / "antigravity_out_rmk_test.json"
+        idea = {
+            "title": "Khỉ uống trộm nước ngọt",
+            "remake_mode": ag.REMAKE_MODE_SILENT_MONKEY,
+            "monkey_outfit": "white waiter shirt, black bow tie",
+            "scenes": [
+                {"scene_title": "Cảnh 1", "duration": "10s", "first_frame": "@khi", "prompt": "Solo @khi scene 1"},
+            ],
+        }
+        with patch.object(
+            ag, "dispatch_video_remake_to_antigravity",
+            return_value={"conversation_id": "conv1234", "output_file": str(out_file), "scene_count": 1, "video_seconds": 10.0},
+        ), patch.object(ag, "consume_output_file", return_value=[idea]), \
+                patch("core.tele.approval_bot.send_draft_ideas", AsyncMock()) as send_drafts, \
+                patch.object(import_bot.asyncio, "sleep", AsyncMock()):
+            _run(import_bot._remake_with_antigravity(message, token, remake_mode=ag.REMAKE_MODE_SILENT_MONKEY))
+
+        # 1 status reply + 1 copyable prompt reply (not duplicated by send_draft_ideas)
+        self.assertEqual(message.reply_text.await_count, 2)
+        self.assertIn("Solo @khi scene 1", message.reply_text.await_args_list[1].args[0])
+        send_drafts.assert_awaited_once_with([idea], bot="bot", send_prompts=False)
 
 
 if __name__ == "__main__":
