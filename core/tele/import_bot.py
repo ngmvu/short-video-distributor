@@ -9,6 +9,8 @@ and offers buttons:
                       every target (core.upload_captions) → preview, toggle ▶️ YouTube / 👤 FB cá nhân /
                       📄 FB Page / 🎵 TikTok → 🚀 Đăng ngay (same posting path as 🗓 Lịch đăng, video as is).
                       Runs by itself for a video you send; ✨ Gemini xem video is the other writer.
+  🚀 Đăng ngay / 🗓 Lên lịch — right on the imported video: with no caption yet, 🤖 Antigravity writes it
+                      first, then the bot posts at once / opens the slot picker.
 
 Videos sent outside any mode are imported too. Button state lives in storage/telegram_imports.json
 so buttons keep working after a bot restart.
@@ -56,7 +58,7 @@ PROMPT = (
     "hoặc dán <b>link Reel</b> Facebook / TikTok / YouTube Shorts (bot tự tải video về),\n"
     "hoặc dán đường dẫn file trên máy (vd: <code>E:\\Videos\\clip.mp4</code>).\n"
     "Video được lưu vào <code>storage/downloads</code> (có luôn trên Web UI) kèm các nút thao tác "
-    "(xóa/che logo, tách giọng viết caption, hoặc remake prompt Flow) để bạn chọn.\n"
+    "(xóa/che logo, tách giọng viết caption, 🚀 đăng ngay / 🗓 lên lịch đăng, hoặc remake prompt Flow) để bạn chọn.\n"
     "<i>⚠️ Đăng lại nguyên video của người khác dễ bị gậy bản quyền / giảm reach — nên remake hoặc dùng video của mình.</i>"
 )
 
@@ -206,8 +208,16 @@ def _remake_buttons(token: str) -> list[InlineKeyboardButton]:
     ]
 
 
+def _post_buttons(token: str) -> list[InlineKeyboardButton]:
+    """🚀 / 🗓 straight from the imported video: captions get written first when missing."""
+    return [
+        InlineKeyboardButton("🚀 Đăng ngay", callback_data=f"{CALLBACK_PREFIX}pub:{token}"),
+        InlineKeyboardButton("🗓 Lên lịch đăng", callback_data=f"{CALLBACK_PREFIX}sch:{token}"),
+    ]
+
+
 def actions_markup(token: str, include_remake: bool = True) -> InlineKeyboardMarkup:
-    rows = [_logo_buttons(token), _caption_buttons(token)]
+    rows = [_logo_buttons(token), _caption_buttons(token), _post_buttons(token)]
     if include_remake:
         rows.append(_remake_buttons(token))
     return InlineKeyboardMarkup(rows)
@@ -228,7 +238,8 @@ def _imported_text(video: Path) -> str:
     size_mb = video.stat().st_size / 1024 / 1024
     return (
         f"📥 Đã import <code>{html.escape(video.name)}</code> ({size_mb:.1f} MB) vào "
-        "<code>storage/downloads</code> — có trên Web UI.\nChọn việc tiếp theo:"
+        "<code>storage/downloads</code> — có trên Web UI.\nChọn việc tiếp theo "
+        "(🚀 Đăng ngay / 🗓 Lên lịch: chưa có caption thì 🤖 Antigravity viết trước):"
     )
 
 
@@ -725,6 +736,9 @@ async def handle_callback(query: Any) -> None:
         await query.answer()
         await _edit(query.message, preview_text({**entry, '_token': token}), preview_markup(token, entry))
         return
+    if action in {"pub", "sch"} and not entry.get("social_posts"):
+        await _caption_then(query, action, token, entry)
+        return
     if action in {"sch", "pv"} or action.startswith(("at_", "ok_")):
         await _slot_callback(query, action, token, entry)
         return
@@ -762,6 +776,23 @@ async def handle_callback(query: Any) -> None:
         _spawn(_publish(query.message, token))
         return
     await query.answer()
+
+
+async def _caption_then(query: Any, action: str, token: str, entry: dict[str, Any]) -> None:
+    """🚀 / 🗓 on a video with no caption yet: 🤖 Antigravity writes it, then post / pick a slot."""
+    if token in _busy:
+        await query.answer("⏳ Đang xử lý, chờ chút…")
+        return
+    if not _targets(entry):
+        await query.answer("Chọn ít nhất 1 nơi đăng.", show_alert=True)
+        return
+    if action == "sch" and not await asyncio.to_thread(ps.slot_times):
+        await query.answer("Chưa có giờ đăng — vào /lich → ➕ Thêm giờ trước.", show_alert=True)
+        return
+    then = "đăng ngay" if action == "pub" else "mở bảng chọn giờ đăng"
+    await query.answer(f"🎙 Chưa có caption → 🤖 Antigravity viết trước, xong bot tự {then}…")
+    _busy.add(token)
+    _spawn(_ag_captions(query.message, token, then=action))
 
 
 CARRY_FIELDS = ("social_posts", "title", "targets", "transcript", "hook_at", "hook_reason", "caption_by")
@@ -907,8 +938,9 @@ async def _remake_with_antigravity(
         _busy.discard(token)
 
 
-async def _ag_captions(message: Any, token: str) -> None:
-    """🎙 Tách giọng (Whisper) → 🤖 Antigravity viết caption 4 nơi đăng → preview + 🚀 Đăng ngay."""
+async def _ag_captions(message: Any, token: str, then: str | None = None) -> None:
+    """🎙 Tách giọng (Whisper) → 🤖 Antigravity viết caption 4 nơi đăng → preview + 🚀 Đăng ngay.
+    then="pub": post right after; then="sch": send the slot picker right after."""
     from core import upload_captions as uc
 
     status = None
@@ -948,6 +980,14 @@ async def _ag_captions(message: Any, token: str) -> None:
         ) or entry
         await asyncio.to_thread(save_video_social_metadata, entry["video"], entry["social_posts"], entry["title"])
         await _edit(status, preview_text({**entry, '_token': token}), preview_markup(token, entry))
+        if then == "pub":
+            await _publish(message, token)
+        elif then == "sch":
+            picker = await asyncio.to_thread(slot_picker, token)
+            if picker is None:
+                await message.reply_text("⚠️ Chưa có giờ đăng — vào /lich → ➕ Thêm giờ rồi bấm 🗓 lại.")
+            else:
+                await message.reply_text(picker[0], parse_mode=ParseMode.HTML, reply_markup=picker[1])
     except Exception as exc:  # noqa: BLE001
         LOGGER.exception("Caption Antigravity cho video import thất bại.")
         if status is not None:

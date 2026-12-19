@@ -244,13 +244,61 @@ class ImportBotTests(unittest.TestCase):
         self.assertIn("TikTok", text)
         self.assertNotIn("YouTube", text)
 
-    def test_publish_needs_captions_first(self) -> None:
+    def _caption_result(self) -> dict:
+        return {
+            "title": "Khỉ mượn xe", "summary": "", "hook_at": 0.0, "hook_reason": "",
+            "social_posts": {"youtube": {"title": "Khỉ #Shorts", "caption": "Cap YT", "hashtags": "#Shorts"}},
+        }
+
+    def test_publish_now_without_captions_writes_them_then_posts(self) -> None:
+        from core import upload_captions as uc
+
         token = self._imported()
+        import_bot._update(token, targets=["youtube"])
         query = self._query(f"imp:pub:{token}")
-        with patch.object(import_bot.ps, "publish_scheduled") as publish:
-            _run(import_bot.handle_callback(query))
+        with patch.object(uc, "transcribe_video", return_value={"text": "", "segments": []}), \
+                patch.object(uc, "captions_with_antigravity", return_value=self._caption_result()), \
+                patch.object(import_bot.ps, "publish_scheduled",
+                             return_value={"success": True, "url": "https://youtu.be/x"}) as publish:
+            async def go() -> None:
+                await import_bot.handle_callback(query)
+                await asyncio.gather(*import_bot._background_tasks)
+            _run(go())
+        self.assertIn("Antigravity viết trước", query.answer.await_args.args[0])
+        publish.assert_called_once()
+        self.assertEqual(publish.call_args.args[0]["idea"]["social_posts"]["youtube"]["caption"], "Cap YT")
+        self.assertTrue(import_bot._get(token)["published"])
+        self.assertNotIn(token, import_bot._busy)
+
+    def test_schedule_without_captions_writes_them_then_offers_slots(self) -> None:
+        from datetime import datetime
+        from core import upload_captions as uc
+
+        token = self._imported()
+        slots = [datetime(2030, 1, 1, 9, 0), datetime(2030, 1, 1, 20, 0)]
+        query = self._query(f"imp:sch:{token}")
+        with patch.object(uc, "transcribe_video", return_value={"text": "", "segments": []}), \
+                patch.object(uc, "captions_with_antigravity", return_value=self._caption_result()), \
+                patch.object(import_bot.ps, "slot_times", return_value=slots), \
+                patch.object(import_bot.ps, "slot_occupants", return_value={}), \
+                patch.object(import_bot.ps, "publish_scheduled") as publish:
+            async def go() -> None:
+                await import_bot.handle_callback(query)
+                await asyncio.gather(*import_bot._background_tasks)
+            _run(go())
         publish.assert_not_called()
+        picker = query.message.reply_text.await_args_list[-1]
+        self.assertIn("Chọn giờ đăng", picker.args[0])
+        self.assertIn(f"imp:at_203001010900:{token}", _buttons(picker.kwargs["reply_markup"]))
+        self.assertNotIn(token, import_bot._busy)
+
+    def test_schedule_without_post_times_alerts_before_captioning(self) -> None:
+        token = self._imported()
+        query = self._query(f"imp:sch:{token}")
+        with patch.object(import_bot.ps, "slot_times", return_value=[]):
+            _run(import_bot.handle_callback(query))
         self.assertTrue(query.answer.await_args.kwargs.get("show_alert"))
+        self.assertFalse(import_bot._background_tasks)
 
     def test_double_tap_while_busy_is_ignored(self) -> None:
         token = self._imported()
@@ -285,7 +333,7 @@ class ImportBotTests(unittest.TestCase):
         full = _buttons(import_bot.flow_video_markup(self.downloads / "x-full.mp4", with_publish=True))
         self.assertEqual([b.split(":")[1] for b in scene], ["logo", "stk"])
         self.assertTrue(scene[0].startswith("imp:logo:"))
-        self.assertEqual([b.split(":")[1] for b in full], ["logo", "stk", "agc", "cap"])
+        self.assertEqual([b.split(":")[1] for b in full], ["logo", "stk", "agc", "cap", "pub", "sch"])
         self.assertEqual(import_bot._get(scene[0].split(":")[-1])["video"], "x-scene1.mp4")
         self.assertIsNone(import_bot.flow_video_markup(self.outside / "missing.mp4"))
 
@@ -307,7 +355,7 @@ class ImportBotTests(unittest.TestCase):
         ):
             _run(notifier.send_video_to_telegram(str(full), "Khỉ", MagicMock(), scene_clips=clips))
         markups = [call.args[5] for call in send.await_args_list]
-        self.assertEqual([len(_buttons(m)) for m in markups], [2, 2, 4])  # full: + 🎙 Antigravity / ✨ Gemini
+        self.assertEqual([len(_buttons(m)) for m in markups], [2, 2, 6])  # full: + 🎙 Antigravity / ✨ Gemini + 🚀 / 🗓
         self.assertTrue(all(_buttons(m)[0].startswith("imp:logo:") for m in markups))
 
     def _fake_download(self, name: str = "link_Facebook_123.mp4", title: str = "Khỉ đòi nợ chú"):
