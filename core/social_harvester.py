@@ -890,7 +890,8 @@ def _harvest_candidates(
 
 # ---------------------------------------------------------------- best content (viral score)
 
-BEST_POOL = 12  # candidates whose full stats are fetched before ranking
+BEST_POOL = 16  # minimum candidates whose full stats are fetched before ranking
+BEST_POOL_MAX = 24  # cap when many channels are active so ranking stays fast
 BEST_WORKERS = 4
 
 
@@ -924,15 +925,19 @@ def _fetch_stats(video: DiscoveredVideo) -> DiscoveredVideo:
         except ValueError:
             pass
     duration = float(info.get("duration") or video.duration or 0)
+    title = str(info.get("title") or video.title)
+    uploader = str(info.get("uploader") or info.get("channel") or video.uploader)
+    relevance = _score_relevance(title, uploader, video.source) if (title or uploader) else video.relevance_score
     return replace(
         video,
-        title=str(info.get("title") or video.title),
-        uploader=str(info.get("uploader") or info.get("channel") or video.uploader),
+        title=title,
+        uploader=uploader,
         duration=duration,
         view_count=int(info.get("view_count") or video.view_count or 0),
         like_count=int(info.get("like_count") or 0),
         comment_count=int(info.get("comment_count") or 0),
         age_days=age_days,
+        relevance_score=relevance,
     )
 
 
@@ -955,25 +960,65 @@ def compute_viral_score(video: DiscoveredVideo) -> float:
         freshness = 5.0
     else:
         freshness = 0.0
-    topic = min(10.0, video.relevance_score / 6)
+    topic = min(10.0, max(0, video.relevance_score) / 6)
     return round(reach + engagement + freshness + topic, 1)
 
 
+def _select_balanced_shortlist(candidates: list[DiscoveredVideo], pool: int) -> list[DiscoveredVideo]:
+    """Pick up to `pool` candidates fairly across platforms and channels (round-robin),
+    so platforms whose flat listing lacks title/views (e.g. Facebook Reels) are not crowded out."""
+    from collections import deque
+
+    target = max(1, pool)
+    by_platform: dict[str, dict[str, list[DiscoveredVideo]]] = {}
+    for video in candidates:
+        by_platform.setdefault(video.platform, {}).setdefault(video.source or video.platform, []).append(video)
+
+    # Within each platform, interleave round-robin across its channels (best of each channel first).
+    platform_queues: list[deque[DiscoveredVideo]] = []
+    for platform in sorted(by_platform, key=lambda p: PLATFORM_PRIORITY.get(p, 9)):
+        source_queues = [
+            deque(sorted(items, key=lambda v: (-v.relevance_score, -v.view_count)))
+            for items in by_platform[platform].values()
+        ]
+        merged: deque[DiscoveredVideo] = deque()
+        while source_queues:
+            next_round: list[deque[DiscoveredVideo]] = []
+            for q in source_queues:
+                merged.append(q.popleft())
+                if q:
+                    next_round.append(q)
+            source_queues = next_round
+        if merged:
+            platform_queues.append(merged)
+
+    shortlist: list[DiscoveredVideo] = []
+    while platform_queues and len(shortlist) < target:
+        next_platforms: list[deque[DiscoveredVideo]] = []
+        for q in platform_queues:
+            if len(shortlist) >= target:
+                break
+            shortlist.append(q.popleft())
+            if q:
+                next_platforms.append(q)
+        platform_queues = next_platforms
+    return shortlist
+
+
 def rank_best(candidates: list[DiscoveredVideo], pool: int = BEST_POOL) -> list[DiscoveredVideo]:
-    """Fetch full stats for the most promising `pool` candidates and sort them by viral score."""
+    """Fetch full stats for a balanced `pool` of candidates across platforms/channels and sort by viral score."""
     from concurrent.futures import ThreadPoolExecutor
     from dataclasses import replace
 
     if not candidates:
         return []
-    # On-topic first, then whatever views the flat listing already gave, across all platforms.
-    shortlist = sorted(candidates, key=lambda v: (-v.relevance_score, -v.view_count))[:max(1, pool)]
+    shortlist = _select_balanced_shortlist(candidates, pool)
     with ThreadPoolExecutor(max_workers=BEST_WORKERS) as executor:
         enriched = list(executor.map(_fetch_stats, shortlist))
     scored = [
         replace(v, viral_score=compute_viral_score(v))
         for v in enriched
-        if v.duration <= MAX_DURATION_SECONDS
+        if v.duration <= MAX_DURATION_SECONDS and v.relevance_score >= 0
     ]
     scored.sort(key=lambda v: -v.viral_score)
     return scored
@@ -1000,7 +1045,8 @@ def find_best_content(
         seen_urls=seen_urls,
         seen_ids=seen_ids,
     )
-    ranked = rank_best(candidates, pool=max(pool, top_n * 3))
+    effective_pool = max(pool, top_n * 3, min(BEST_POOL_MAX, len(resolved_sources) * 2))
+    ranked = rank_best(candidates, pool=effective_pool)
     if not ranked:
         LOGGER.info("Không tìm thấy video hài khỉ mới nào để xếp hạng.")
         return []

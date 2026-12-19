@@ -380,6 +380,66 @@ class SocialHarvesterTests(unittest.TestCase):
         with patch.object(idea_bank, "refill_from_social", return_value=[]):
             self.assertEqual(idea_bank.choose_topic(when)["entry_id"], old["id"])  # nothing new → leftover
 
+    def test_rank_best_balances_platforms_and_channels_fairly(self) -> None:
+        from dataclasses import replace
+
+        # 6 YouTube videos with high flat relevance/views vs 4 Facebook reels from 2 pages with empty flat metadata
+        yt_candidates = [
+            social_harvester.DiscoveredVideo(
+                platform="youtube", url=f"https://www.youtube.com/shorts/yt{i}", video_id=f"yt{i}",
+                title=f"Khỉ tấu hài {i}", source="https://www.youtube.com/@kytuoikhi/shorts",
+                relevance_score=60, view_count=100_000 - i * 1_000,
+            )
+            for i in range(6)
+        ]
+        fb_candidates = [
+            social_harvester.DiscoveredVideo(
+                platform="facebook", url=f"https://www.facebook.com/reel/fb_a_{i}", video_id=f"fb_a_{i}",
+                title="", source="https://www.facebook.com/pageA/reels/", relevance_score=10, view_count=0,
+            )
+            for i in range(2)
+        ] + [
+            social_harvester.DiscoveredVideo(
+                platform="facebook", url=f"https://www.facebook.com/reel/fb_b_{i}", video_id=f"fb_b_{i}",
+                title="", source="https://www.facebook.com/pageB/reels/", relevance_score=10, view_count=0,
+            )
+            for i in range(2)
+        ]
+
+        # With pool=4, balanced shortlist must take 2 FB (1 from pageA, 1 from pageB) + 2 YT
+        shortlist = social_harvester._select_balanced_shortlist(yt_candidates + fb_candidates, pool=4)
+        self.assertEqual(len(shortlist), 4)
+        self.assertEqual(sum(1 for v in shortlist if v.platform == "facebook"), 2)
+        self.assertEqual(sum(1 for v in shortlist if v.platform == "youtube"), 2)
+        fb_sources = {v.source for v in shortlist if v.platform == "facebook"}
+        self.assertEqual(fb_sources, {"https://www.facebook.com/pageA/reels/", "https://www.facebook.com/pageB/reels/"})
+
+        # And if a Facebook reel has stronger fetched stats, it wins #1
+        def fetch(v: social_harvester.DiscoveredVideo) -> social_harvester.DiscoveredVideo:
+            if v.video_id == "fb_b_0":
+                return replace(v, title="Khỉ sợ vợ", view_count=900_000, like_count=80_000, comment_count=5_000, age_days=1.0, relevance_score=40)
+            return replace(v, view_count=50_000, like_count=500, comment_count=10, age_days=60.0)
+
+        with patch.object(social_harvester, "_fetch_stats", side_effect=fetch):
+            ranked = social_harvester.rank_best(yt_candidates + fb_candidates, pool=4)
+        self.assertEqual(ranked[0].video_id, "fb_b_0")
+
+    def test_refill_from_social_uses_viral_ranking_and_shows_score_in_label(self) -> None:
+        when = datetime(2026, 12, 19, 18, 0)
+        scored_entry, _ = idea_bank.add(
+            "Khỉ trêu chú quên khóa cửa",
+            "link",
+            {"url": "https://www.facebook.com/reel/999", "platform": "facebook", "uploader": "PageA", "viral_score": 84.5},
+        )
+        with patch.object(social_harvester, "find_best_content", return_value=[scored_entry]) as best:
+            got = idea_bank.refill_from_social(limit=1, skip_gemini_extract=True)
+        best.assert_called_once_with(top_n=1, skip_gemini_extract=True)
+        self.assertEqual(got, [scored_entry])
+
+        with patch.object(idea_bank, "refill_from_social", return_value=[scored_entry]):
+            topic = idea_bank.choose_topic(when, force_scan=True)
+        self.assertEqual(topic["label"], "🐒 Vừa quét (facebook · PageA) · 🔥 84.5/100")
+
 
 if __name__ == "__main__":
     unittest.main()

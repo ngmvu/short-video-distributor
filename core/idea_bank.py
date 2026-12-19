@@ -216,8 +216,8 @@ def refill_from_social(limit: int = 1, skip_gemini_extract: bool | None = None) 
         else bool(skip_gemini_extract)
     )
     try:
-        return social_harvester.harvest_ideas_from_social(
-            limit=limit, skip_gemini_extract=skip_gemini
+        return social_harvester.find_best_content(
+            top_n=limit, skip_gemini_extract=skip_gemini
         )
     except Exception as exc:  # noqa: BLE001
         LOGGER.warning("Không lấy được ý tưởng hài khỉ từ MXH (YT/TikTok/FB): %s", exc)
@@ -307,7 +307,9 @@ def choose_topic(
         entry = fresh[0]
         meta = entry.get("meta") if isinstance(entry.get("meta"), dict) else {}
         where = " · ".join(str(x) for x in (meta.get("platform"), meta.get("uploader")) if x)
-        return _bank_topic(entry, f"🐒 Vừa quét{f' ({where})' if where else ''}")
+        score = float(meta.get("viral_score") or 0)
+        score_tag = f" · 🔥 {score:g}/100" if score > 0 else ""
+        return _bank_topic(entry, f"🐒 Vừa quét{f' ({where})' if where else ''}{score_tag}")
     pending = unused()
     if not pending:
         refill_from_trends(1)
