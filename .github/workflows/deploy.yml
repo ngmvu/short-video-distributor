@@ -1,0 +1,40 @@
+# Auto-deploy to the bot server (Windows) after each push.
+# Runs on a self-hosted runner installed on that machine with the label "video-server".
+# Setup: docs/DEPLOY.md. The runner only pulls + restarts the existing project folder
+# (repository variable DEPLOY_DIR); .env, tokens and storage/ there are never touched.
+name: Deploy to bot server
+
+on:
+  push:
+    branches:
+      - main
+      - feat/telegram-account-server-control
+  workflow_dispatch:
+
+# One deploy at a time; a newer push waits for the running one instead of cancelling it.
+concurrency:
+  group: deploy-bot-server
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: [self-hosted, Windows, video-server]
+    timeout-minutes: 90
+    steps:
+      - name: Pull, test, restart
+        shell: powershell
+        env:
+          DEPLOY_DIR: ${{ vars.DEPLOY_DIR }}
+          BRANCH: ${{ github.ref_name }}
+          # Keep the restarted bot alive when this job ends (the runner kills processes it tracks).
+          RUNNER_TRACKING_ID: ""
+          PYTHONIOENCODING: utf-8
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not $env:DEPLOY_DIR) { throw "Chưa đặt biến DEPLOY_DIR (Settings → Secrets and variables → Actions → Variables)." }
+          $python = Join-Path $env:DEPLOY_DIR ".venv\Scripts\python.exe"
+          & $python (Join-Path $env:DEPLOY_DIR "scripts\deploy.py") --branch $env:BRANCH
+          exit $LASTEXITCODE

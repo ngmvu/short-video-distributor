@@ -28,27 +28,31 @@ FLOW_SETTING_DEFAULTS: dict[str, str] = {
     "FLOW_GENERATION_MODE": "scene",      # scene = paste each scene, Agent OFF | agent = Flow Agent
     "FLOW_INPUT_MODE": "ingredients",     # ingredients (Thành phần) | frames (Khung hình)
     "FLOW_ASPECT_RATIO": "9:16",          # 9:16 | 16:9
-    "FLOW_VIDEO_MODEL": "Omni 1.1 Flash",  # text of the model menu item
+    "FLOW_VIDEO_MODEL": "Omni 1.2 Flash",  # text of the model menu item
     "FLOW_RESOLUTION": "720p",            # 720p | 360p
-    "FLOW_DURATION": "auto",              # fallback when the prompt has no "duration N seconds": auto | 4 | 6 | 8 | 10
+    "FLOW_DURATION": "auto",              # fallback when the prompt has no "duration N seconds": auto | 3..10
     "FLOW_OUTPUT_COUNT": "1",             # 1..4
     "FLOW_DOWNLOAD_QUALITY": "1080",      # 720 | 1080 | 4k
     "FLOW_ATTACH_VOICE": "true",          # also attach @Voice_* ingredients
     "FLOW_PROFILES": "d",                 # account profile order (comma separated)
     "FLOW_MIN_CREDITS": "20",             # switch to the next profile when credits drop below this (0 = off)
+    "FLOW_FREE_MAX_CREDITS": "50",        # accounts with 0 < credits <= 50 count as free and run first (0 = off)
+    "FLOW_PROMPT_WAIT": "45",             # seconds to wait after opening the project, before typing the prompt
 }
 
 FLOW_SETTING_CHOICES: dict[str, list[str]] = {
     "FLOW_GENERATION_MODE": ["scene", "agent"],
     "FLOW_INPUT_MODE": ["ingredients", "frames"],
     "FLOW_ASPECT_RATIO": ["9:16", "16:9"],
-    "FLOW_VIDEO_MODEL": ["Omni 1.1 Flash", "Omni 1.2 Flash", "Veo 3.1 - Lite", "Veo 3.1 - Fast", "Veo 3.1 - Quality"],
+    "FLOW_VIDEO_MODEL": ["Omni 1.2 Flash", "Veo 3.1 - Lite", "Veo 3.1 - Fast", "Veo 3.1 - Quality"],
     "FLOW_RESOLUTION": ["720p", "360p"],
-    "FLOW_DURATION": ["auto", "10", "8", "6", "4"],
+    "FLOW_DURATION": ["auto", "10", "9", "8", "7", "6", "5", "4", "3"],
     "FLOW_OUTPUT_COUNT": ["1", "2", "3", "4"],
     "FLOW_DOWNLOAD_QUALITY": ["1080", "720", "4k"],
     "FLOW_ATTACH_VOICE": ["true", "false"],
     "FLOW_MIN_CREDITS": ["20", "30", "50", "100", "0"],
+    "FLOW_FREE_MAX_CREDITS": ["50", "60", "100", "200", "0"],
+    "FLOW_PROMPT_WAIT": ["45", "60", "30", "0"],
 }
 
 # (key, label, help, {value: display label}) — shared by the dashboard page and Telegram /flow.
@@ -57,10 +61,12 @@ FLOW_SETTINGS_FORM: tuple[tuple[str, str, str, dict[str, str]], ...] = (
      {"scene": "scene — tắt Agent, dán từng cảnh", "agent": "agent — Flow Agent"}),
     ("FLOW_INPUT_MODE", "Kiểu đầu vào", "", {"ingredients": "Thành phần (Ingredients)", "frames": "Khung hình (Frames)"}),
     ("FLOW_ASPECT_RATIO", "Tỉ lệ khung hình", "", {}),
-    ("FLOW_VIDEO_MODEL", "Mô hình video", "Tên đúng như menu mô hình trên Flow.", {}),
+    ("FLOW_VIDEO_MODEL", "Mô hình video",
+     "Tên đúng như menu mô hình trên Flow. Flow bỏ mô hình này thì bot tự chọn mô hình cùng họ (vd Omni 1.1 → Omni 1.2).",
+     {}),
     ("FLOW_RESOLUTION", "Độ phân giải tạo", "", {}),
     ("FLOW_DURATION", "Thời lượng mỗi cảnh (khi prompt không ghi)",
-     "Prompt ghi 'duration 8 seconds' / '8s' / 'thời lượng 8 giây' thì luôn dùng số đó (làm tròn lên 4/6/8/10s). "
+     "Prompt ghi 'duration 8 seconds' / '8s' / 'thời lượng 8 giây' thì luôn dùng số đó (thanh Độ dài 3–10 giây). "
      "Mục này chỉ dùng khi prompt không ghi; auto = ước theo độ dài thoại.",
      {"auto": "auto (theo prompt / độ dài thoại)"}),
     ("FLOW_OUTPUT_COUNT", "Số video mỗi lần tạo", "", {"1": "x1", "2": "x2", "3": "x3", "4": "x4"}),
@@ -71,6 +77,13 @@ FLOW_SETTINGS_FORM: tuple[tuple[str, str, str, dict[str, str]], ...] = (
     ("FLOW_MIN_CREDITS", "Chuyển tài khoản khi credit dưới",
      "Trước mỗi cảnh đọc số credit Flow; dưới mức này thì chuyển sang profile kế tiếp.",
      {"20": "20 credit", "30": "30 credit", "50": "50 credit", "100": "100 credit", "0": "Tắt kiểm tra"}),
+    ("FLOW_FREE_MAX_CREDITS", "Tài khoản miễn phí = ≤",
+     "Tài khoản còn credit ≤ mức này (và > 0, hoặc hồi credit hằng ngày) được coi là miễn phí và chạy TRƯỚC; "
+     "lỗi / hết credit thì chuyển sang tài khoản miễn phí khác, cuối cùng mới tới tài khoản nhiều credit (> mức này).",
+     {"50": "50 credit", "60": "60 credit", "100": "100 credit", "200": "200 credit", "0": "Tắt (chỉ theo hồi hằng ngày)"}),
+    ("FLOW_PROMPT_WAIT", "Chờ trước khi gõ prompt",
+     "Mở project Flow xong, chờ chừng này rồi mới chỉnh cài đặt và gõ prompt (áp dụng cho mỗi cảnh).",
+     {"45": "45 giây", "60": "60 giây", "30": "30 giây", "0": "Không chờ"}),
 )
 
 
@@ -84,7 +97,8 @@ def flow_setting_display(key: str, value: str) -> str:
     return value
 
 
-DURATION_OPTIONS = (4, 6, 8, 10)
+# New UI (Dec 2026): a "Độ dài" slider, 3..10 seconds in 1s steps (was 4/6/8/10s radios).
+DURATION_OPTIONS = (3, 4, 5, 6, 7, 8, 9, 10)
 
 
 @dataclass(frozen=True)
@@ -120,11 +134,19 @@ def flow_settings() -> FlowSettings:
 
 
 def _snap_to_option(seconds: int) -> int:
-    """Flow only offers 4/6/8/10s: round UP to the nearest option (cap at the longest)."""
+    """Round UP to the nearest length Flow offers (cap at the longest)."""
     for option in DURATION_OPTIONS:
         if option >= seconds:
             return option
     return DURATION_OPTIONS[-1]
+
+
+def _snap_to_even(seconds: int) -> int:
+    """Old radio UI: 4 / 6 / 8 / 10 s only."""
+    for option in (4, 6, 8, 10):
+        if option >= seconds:
+            return option
+    return 10
 
 
 # "duration 10 seconds", "duration: 8s", "8-second clip", "8 second long", "thời lượng 8 giây", "(6 giây)"
@@ -167,7 +189,8 @@ def pick_duration_seconds(
 # Selectors
 # ---------------------------------------------------------------------------
 
-AGENT_CHIP = "flow-agent-mode-toggle-chip button"
+# Old UI: a chip; new UI (Nov 2026): a switch with spark / spark_off icon. Both carry aria-pressed.
+AGENT_CHIP = "flow-agent-mode-toggle-chip button, flow-agent-mode-switch button"
 SETTINGS_TRIGGER = (
     'button.settings-trigger-button, button[aria-label="Settings trigger"], '
     'button[aria-label="Điều kiện kích hoạt cài đặt"]'
@@ -303,25 +326,126 @@ async def _select_model(page: Any, model_name: str) -> None:
             'button[aria-haspopup="menu"]:has-text("arrow_drop_down"):visible'
         ).last
     await trigger.wait_for(state="visible", timeout=8_000)
-    current = re.sub(r"\s*arrow_drop_down\s*$", "", (await trigger.inner_text()).strip())
+    current = _model_text(await trigger.inner_text())
     if current.lower() == model_name.lower():
         return
     await trigger.click(timeout=5_000)
     await asyncio.sleep(0.8)
-    item = page.locator('[role="menuitem"]:visible').filter(
-        has_text=re.compile(rf"^\s*{re.escape(model_name)}", re.IGNORECASE)
-    ).first
+    items = page.locator('[role="menuitem"]:visible')
     try:
-        await item.wait_for(state="visible", timeout=6_000)
-    except Exception as exc:
+        await items.first.wait_for(state="visible", timeout=6_000)
+        names = [_model_text(text) for text in await items.all_inner_texts()]
+    except Exception:
+        names = []
+    choice = pick_model(model_name, names)
+    if choice is None:
         await page.keyboard.press("Escape")
-        raise RuntimeError(
-            f"Flow không còn mô hình '{model_name}' (hiện tại: {current}). "
-            "Đổi FLOW_VIDEO_MODEL trên trang cài đặt Flow."
-        ) from exc
-    await item.click(timeout=5_000)
+        await asyncio.sleep(0.5)
+        if current:
+            # The menu didn't open / is empty: keep what Flow has selected rather than failing.
+            LOGGER.warning("Không mở được menu mô hình Flow; giữ mô hình hiện tại: %s", current)
+            return
+        raise RuntimeError(f"Không chọn được mô hình video '{model_name}' trên Flow.")
+    if choice.lower() != model_name.lower():
+        LOGGER.warning(
+            "Flow không còn mô hình '%s' (menu có: %s); dùng '%s'. Đổi FLOW_VIDEO_MODEL trong /flow nếu muốn.",
+            model_name, ", ".join(names), choice,
+        )
+    if choice.lower() == current.lower():
+        await page.keyboard.press("Escape")
+        await asyncio.sleep(0.5)
+        return
+    await items.nth(names.index(choice)).click(timeout=5_000)
     await asyncio.sleep(1.0)
-    LOGGER.info("Đã chọn mô hình video Flow: %s", model_name)
+    LOGGER.info("Đã chọn mô hình video Flow: %s", choice)
+
+
+def _model_text(text: str) -> str:
+    """'Omni 1.2 Flash arrow_drop_down' / 'Omni 1.2 Flash\\ncheck' -> 'Omni 1.2 Flash'."""
+    first = (text or "").strip().splitlines()[0] if (text or "").strip() else ""
+    return re.sub(r"\s*\b(arrow_drop_down|check|done|info|lock)\b\s*$", "", first).strip()
+
+
+def pick_model(wanted: str, available: list[str]) -> str | None:
+    """The menu entry for the configured model; when Flow dropped it (e.g. Omni 1.1 Flash
+    became Omni 1.2 Flash), the entry of the same family (first word), else the first entry."""
+    names = [name for name in available if name]
+    if not names:
+        return None
+    wanted_low = wanted.strip().lower()
+    for name in names:
+        if name.lower() == wanted_low or name.lower().startswith(wanted_low):
+            return name
+    family = wanted_low.split(" ", 1)[0]
+    for name in names:
+        if family and name.lower().split(" ", 1)[0] == family:
+            return name
+    return names[0]
+
+
+# "Độ dài" (Duration) slider in the new settings panel; its row shows "Độ dài  10 giây".
+DURATION_SLIDER = (
+    'input[type="range"][aria-label="Độ dài"], input[type="range"][aria-label="Duration"], '
+    'input[type="range"][aria-label*="length" i], input[type="range"][aria-label*="thời lượng" i]'
+)
+_SECONDS_RE = re.compile(r"(\d{1,2})\s*(?:giây|seconds?|secs?|s)\b", re.IGNORECASE)
+
+
+def parse_seconds(text: str) -> int | None:
+    match = _SECONDS_RE.search(text or "")
+    return int(match.group(1)) if match else None
+
+
+async def _slider_seconds(slider: Any) -> int | None:
+    """Seconds shown next to the slider (walks up to the row holding the 'N giây' label)."""
+    try:
+        text = await slider.evaluate(
+            """el => { let p = el;
+                for (let i = 0; i < 5 && p; i++) {
+                    p = p.parentElement;
+                    const t = (p && p.innerText) || '';
+                    if (/\\d{1,2}\\s*(giây|seconds?|secs?|s)\\b/i.test(t)) return t;
+                }
+                return ''; }"""
+        )
+    except Exception:
+        return None
+    return parse_seconds(str(text or ""))
+
+
+async def _set_duration_slider(page: Any, seconds: int) -> int | None:
+    """Move the duration slider to the shortest length >= seconds (or its maximum).
+    Returns the length now selected, None when the panel has no duration slider."""
+    slider = page.locator(DURATION_SLIDER).locator("visible=true").first
+    try:
+        if not await slider.count():
+            return None
+    except Exception:
+        return None
+    await slider.focus(timeout=5_000)
+    await page.keyboard.press("Home")
+    await asyncio.sleep(0.4)
+    chosen: int | None = None
+    for _ in range(20):
+        current = await _slider_seconds(slider)
+        if current is None:
+            break
+        chosen = current
+        if current >= seconds:
+            break
+        before = await slider.evaluate("el => el.value")
+        await page.keyboard.press("ArrowRight")
+        await asyncio.sleep(0.3)
+        if await slider.evaluate("el => el.value") == before:
+            break  # already at the longest length
+    if chosen is None:
+        LOGGER.warning("Không đọc được số giây trên thanh Độ dài của Flow; giữ nguyên.")
+        await page.keyboard.press("End")
+        await asyncio.sleep(0.3)
+        return None
+    if chosen != seconds:
+        LOGGER.info("Flow không có đúng %ds; dùng %ds.", seconds, chosen)
+    return chosen
 
 
 async def configure_composer(page: Any, settings: FlowSettings, duration_seconds: int) -> str:
@@ -376,9 +500,11 @@ async def _apply_settings(page: Any, settings: FlowSettings, duration_seconds: i
     )
     await _select_model(page, settings.video_model)
     await _click_radio(page, rf"^\s*{settings.resolution}", settings.resolution, required=False)
-    has_duration = await _click_radio(
-        page, _duration_regex(duration_seconds), f"{duration_seconds}s", required=False
-    )
+    has_duration = await _set_duration_slider(page, duration_seconds) is not None
+    if not has_duration:  # older UI: 4s / 6s / 8s / 10s radios
+        has_duration = await _click_radio(
+            page, _duration_regex(_snap_to_even(duration_seconds)), f"{duration_seconds}s", required=False
+        )
     if not has_duration:
         LOGGER.warning(
             "Mô hình '%s' không có lựa chọn thời lượng; Flow tự quyết định độ dài clip.",
@@ -443,6 +569,8 @@ async def fill_prompt_and_submit(page: Any, prompt_text: str, ingredient_tags: l
 
 
 ACCOUNT_MENU_BUTTON = (
+    # new UI: the avatar opens an "account settings" panel holding the credits row
+    'flow-header-user-icon [role="button"]:visible, '
     'button:has-text("PRO"):visible, button:has-text("ULTRA"):visible, '
     '[role="button"]:has-text("PRO"):visible'
 )
@@ -458,6 +586,16 @@ def min_credits() -> int:
     return int(raw) if raw.isdigit() else 20
 
 
+def prompt_wait_seconds() -> int:
+    raw = flow_setting("FLOW_PROMPT_WAIT")
+    return min(int(raw), 300) if raw.isdigit() else 45
+
+
+def free_max_credits() -> int:
+    raw = flow_setting("FLOW_FREE_MAX_CREDITS")
+    return int(raw) if raw.isdigit() else 60
+
+
 def parse_credits(text: str) -> int | None:
     """'491 tín dụng Google Flow' / '1,250 Google Flow credits' -> 491 / 1250."""
     for line in (text or "").splitlines():
@@ -470,7 +608,11 @@ def parse_credits(text: str) -> int | None:
 
 
 # vi: "Đặt lại lúc 01:27 vào 7 thg 12" · en (best effort): "Resets at 1:27 AM on Dec 7"
-_RESET_LINE_RE = re.compile(r"^\s*(?:đặt lại|resets?|renews?)\b.*$", re.IGNORECASE | re.MULTILINE)
+# daily plans (new UI): "Số tín dụng được làm mới hằng ngày vào lúc 17:54" · "Credits refresh daily at 5:54 PM"
+_RESET_LINE_RE = re.compile(
+    r"^.*\b(?:đặt lại|làm mới|resets?|renews?|refresh(?:es|ed)?)\b.*$", re.IGNORECASE | re.MULTILINE
+)
+_DAILY_RE = re.compile(r"hằng ngày|hàng ngày|mỗi ngày|daily|every day", re.IGNORECASE)
 _RESET_VI_RE = re.compile(
     r"(\d{1,2}):(\d{2}).*?(\d{1,2})\s*(?:thg|tháng)\s*(\d{1,2})(?:\D+(\d{4}))?", re.IGNORECASE
 )
@@ -519,9 +661,25 @@ def parse_reset(text: str, now: float | None = None) -> tuple[int | None, str]:
                 hour = 0
             month, day = _MONTHS_EN[en_date.group(1).lower()[:3]], int(en_date.group(2))
             year = int(en_date.group(3)) if en_date.group(3) else None
+    current = datetime.fromtimestamp(time.time() if now is None else now)
+    if hour is None and _DAILY_RE.search(line):
+        daily = _RESET_EN_TIME_RE.search(line)
+        if daily:
+            hour, minute = int(daily.group(1)), int(daily.group(2))
+            meridiem = (daily.group(3) or "").upper()
+            if meridiem == "PM" and hour < 12:
+                hour += 12
+            elif meridiem == "AM" and hour == 12:
+                hour = 0
+            try:
+                when = current.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            except ValueError:
+                return None, line
+            if when <= current:
+                when += timedelta(days=1)  # next daily refresh
+            return int(when.timestamp()), line
     if hour is None:
         return None, line
-    current = datetime.fromtimestamp(time.time() if now is None else now)
     try:
         when = datetime(year or current.year, month, day, hour, minute)
         if year is None and when < current - timedelta(days=1):
@@ -628,6 +786,69 @@ def load_profile_credits() -> dict[str, dict[str, int]]:
         return {}
 
 
+# Account priority: spend free accounts first — daily-refresh ones, or any account holding fewer
+# than FLOW_FREE_MAX_CREDITS (60) — and keep the accounts with many credits for when they run dry.
+TIER_DAILY, TIER_UNKNOWN, TIER_PAID, TIER_EXHAUSTED = 0, 1, 2, 3
+TIER_LABELS = {
+    TIER_DAILY: "miễn phí",
+    TIER_UNKNOWN: "chưa rõ credit",
+    TIER_PAID: "nhiều credit",
+    TIER_EXHAUSTED: "hết credit, chờ hồi",
+}
+
+
+def is_daily_plan(info: dict[str, Any] | None) -> bool:
+    """Free accounts show 'làm mới hằng ngày' / 'refresh daily'; paid ones reset monthly."""
+    return bool(info and _DAILY_RE.search(str(info.get("reset_text") or "")))
+
+
+def profile_tier(
+    info: dict[str, Any] | None, now: float | None = None, threshold: int | None = None,
+    free_max: int | None = None,
+) -> int:
+    """Priority group of a profile from its last flow_credits.json entry (lower runs first):
+    free (daily refresh, or 0 < credits <= FLOW_FREE_MAX_CREDITS [default 50]) → unknown →
+    many credits (> 50) → exhausted (<= 0 or < FLOW_MIN_CREDITS)."""
+    import time
+
+    if not info or info.get("credits") is None:
+        return TIER_UNKNOWN
+    now = time.time() if now is None else now
+    credits = int(info["credits"])
+    threshold = min_credits() if threshold is None else threshold
+    reset_at = info.get("reset_at")
+    refreshed_since = bool(reset_at and int(reset_at) <= now)
+    if (credits <= 0 or (threshold > 0 and credits < threshold)) and not refreshed_since:
+        return TIER_EXHAUSTED
+    free_max = free_max_credits() if free_max is None else free_max
+    if is_daily_plan(info) or (free_max > 0 and 0 < credits <= free_max):
+        return TIER_DAILY
+    return TIER_PAID
+
+
+def profile_sort_key(info: dict[str, Any] | None) -> tuple[int, float, int]:
+    """Priority order:
+    1. Free / low-credit accounts (< FLOW_FREE_MAX_CREDITS or daily refresh): soonest refresh first,
+       then fewest credits first.
+    2. Unknown credits.
+    3. High-credit accounts (>= FLOW_FREE_MAX_CREDITS): fewest credits first so smaller balances
+       are spent before large balances.
+    4. Exhausted accounts (< FLOW_MIN_CREDITS and not yet refreshed): last.
+    """
+    tier = profile_tier(info)
+    credits = int(info["credits"]) if info and info.get("credits") is not None else 10**9
+    reset_at = (info or {}).get("reset_at")
+    if tier == TIER_DAILY:
+        soonest = float(reset_at) if reset_at else float("inf")
+        return tier, soonest, credits
+    if tier == TIER_PAID:
+        return tier, float(credits), credits
+    if tier == TIER_EXHAUSTED:
+        soonest = float(reset_at) if reset_at else float("inf")
+        return tier, soonest, credits
+    return tier, float("inf"), credits
+
+
 def estimate_scene_seconds(scene: dict[str, Any]) -> int:
     dialogue = str(scene.get("dialogue") or "").strip()
     if not dialogue:
@@ -635,6 +856,18 @@ def estimate_scene_seconds(scene: dict[str, Any]) -> int:
         dialogue = match.group(1) if match else ""
     words = len(dialogue.split())
     return max(4, math.ceil(words / 3 + 2))
+
+
+async def is_menu_item_disabled(item: Any) -> bool:
+    """Flow greys out upscaled downloads (1080p / 4K) on plans that don't include them."""
+    try:
+        return bool(
+            await item.get_attribute("disabled") is not None
+            or await item.get_attribute("aria-disabled") == "true"
+            or "mat-mdc-menu-item-disabled" in (await item.get_attribute("class") or "")
+        )
+    except Exception:
+        return False
 
 
 def quality_menu_regex(quality: str) -> re.Pattern[str]:

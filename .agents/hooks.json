@@ -1,0 +1,11 @@
+{
+  "sync-antigravity-bridge": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "..\\.venv\\Scripts\\python.exe ..\\scripts\\save_antigravity_bridge.py --hook",
+        "timeout": 10
+      }
+    ]
+  }
+}

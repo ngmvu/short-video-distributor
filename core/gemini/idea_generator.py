@@ -18,7 +18,12 @@ SKILL_FILE_PATH = ROOT_DIR / "video-hai-two-shot-creator" / "SKILL.md"
 
 
 def _load_skill_instructions() -> str:
-    """Load SKILL.md (video-hai-two-shot-creator) instructions from project."""
+    """The active SKILL.md: one imported from Telegram (/skill), else the repo copy."""
+    from core import skill_store
+
+    imported = skill_store.load_skill()
+    if imported:
+        return imported
     for candidate in (
         SKILL_FILE_PATH,
         ROOT_DIR / "SKILL.md",
@@ -103,15 +108,23 @@ _POLICY_SAFE_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     (r"\bhôi nách\b", "mùi dầu nhớt"),
     (r"\bhôi lách\b", "mùi dầu nhớt"),
     (r"\blàm tình\b", "chung tình"),
-    (r"\bđuổi đánh\b", "trách mắng"),
+    (r"\bđuổi đánh\b", "trêu đùa"),
+    (r"\bcãi nhau\b", "tranh luận vui"),
+    (r"\barguing\b", "chatting playfully"),
+    (r"\bargument\b", "playful debate"),
+    (r"\bscolding\b", "teasing lightly"),
+    (r"\bfurious(?:ly)?\b", "comically surprised"),
+    (r"\bangry\b", "puzzled"),
+    (r"\bangrily\b", "animatedly"),
+    (r"\byelling\b", "speaking enthusiastically"),
+    (r"\bshouting\b", "speaking animatedly"),
     (r"\buncontrollable\b", "hearty"),
     (r"\bhysterical(?:ly)?\b", "joyful"),
     (r"\bviolently\b", "playfully"),
     (r"\bviolent\b", "lively"),
-    (r"\bfuriously\b", "sternly"),
-    (r"\baggressively\b", "firmly"),
-    (r"\bsheer rage\b", "great frustration"),
-    (r"\brage\b", "frustration"),
+    (r"\baggressively\b", "animatedly"),
+    (r"\bsheer rage\b", "comic disbelief"),
+    (r"\brage\b", "comic disbelief"),
     (r"\bscreaming\b", "exclaiming"),
     (r"\bslapping\b", "patting"),
     (r"\bgloating,? triumphant\b", "cheerful, playful"),
@@ -130,6 +143,49 @@ def sanitize_flow_prompt(prompt: str) -> str:
             flags=re.IGNORECASE,
         )
     return cleaned
+
+
+def rewrite_policy_safe_prompt(prompt: str, attempt: int = 1) -> str:
+    """Rewrite a Flow video prompt that was flagged by Flow's policy filter so it can be retried
+    on the same account. Prefers local Antigravity Bridge (0 Gemini API key), falling back to
+    Gemini API and keyword sanitization only if Antigravity is unavailable.
+    """
+    sanitized = sanitize_flow_prompt(prompt)
+    try:
+        from core import antigravity_bridge as ag
+
+        if ag.is_bridge_configured():
+            rewritten = ag.rewrite_policy_safe_prompt_with_antigravity(sanitized, attempt=attempt)
+            rewritten = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", rewritten).strip()
+            if rewritten and len(rewritten) >= 20:
+                LOGGER.info("Đã dùng Antigravity sửa lại prompt vi phạm chính sách (lần %d).", attempt)
+                return sanitize_flow_prompt(rewritten)
+    except Exception as exc:  # noqa: BLE001
+        LOGGER.warning("Antigravity chưa sửa được prompt vi phạm chính sách (%s); thử Gemini API dự phòng.", exc)
+
+    instruction = (
+        "Google Flow just rejected the video prompt below with: "
+        "'This generation might violate our policies. Please try a different prompt.'\n"
+        f"This is safety rewrite attempt #{attempt}. Rewrite the prompt so it passes Google Flow's "
+        "safety filter 100% cleanly:\n"
+        "- KEEP all character tags (@khi, @nguoi, @Voice_Khi, @Voice_Nguoi), LEFT/RIGHT positions, "
+        "outfits, Vietnamese dialogue format, and lighthearted comedy tone.\n"
+        "- REMOVE or SOFTEN anything that might trigger safety filters: arguing/fighting/anger/scolding, "
+        "pointing aggressively, money/cash/scamming/debt words, weapons/tools raised, insults, distress, "
+        "or harsh Vietnamese slang. Turn conflict into friendly, playful, family-friendly banter.\n"
+        "- If the Vietnamese dialogue itself contains harsh/sensitive words (money scam, hitting, insulting), "
+        "soften those Vietnamese words slightly while keeping the joke funny.\n"
+        "- Return ONLY the rewritten prompt text (no markdown fences, no explanations).\n\n"
+        f"ORIGINAL PROMPT:\n{sanitized}"
+    )
+    try:
+        rewritten = _call_gemini_api(instruction, temperature=0.5, json_mode=False).strip()
+        rewritten = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", rewritten).strip()
+        if rewritten and len(rewritten) >= 20:
+            return sanitize_flow_prompt(rewritten)
+    except Exception as exc:  # noqa: BLE001
+        LOGGER.warning("Gemini không sửa được prompt vi phạm chính sách (%s); dùng bản lọc từ khóa.", exc)
+    return sanitized
 
 
 def _clean_scene_prompt(prompt: str) -> str:
@@ -316,6 +372,14 @@ def format_flow_agent_prompt(idea: dict[str, Any]) -> str:
             )
             first_frame = f"{speaker_tag} + {listener_tag} + {speaker_voice}"
         prompt_str = sanitize_flow_prompt(str(scene.get("prompt") or "").strip())
+        speakers = [s for s in (scene.get("speakers") or []) if isinstance(s, str)]
+        if len(set(speakers)) >= 2:  # SKILL turn-taking: the DIALOGUE block names each speaker
+            lines.append(
+                f"Scene {idx} — Input / First Frame: {first_frame}: {prompt_str}\n"
+                f"PERFORMANCE: {speakers[0]} speaks first, then {speakers[1]} answers; while one "
+                "speaks the other keeps a closed mouth but keeps reacting; never freeze."
+            )
+            continue
         lines.append(
             f"Scene {idx} — Input / First Frame: {first_frame}: {prompt_str}\n"
             f"PERFORMANCE: {speaker_tag} is the only speaker, faces camera with a clearly "
@@ -328,6 +392,26 @@ def format_flow_agent_prompt(idea: dict[str, Any]) -> str:
 
 
 def _normalize_social_posts(
+    raw_posts: Any,
+    fallback_title: str,
+    scenes: list[dict[str, Any]] | None = None,
+    fallback_caption: str = "",
+    fallback_hashtags: str = "",
+) -> dict[str, dict[str, str]]:
+    """tiktok / facebook (👤 personal) / youtube posts, always filled in; plus "facebook_page" (📄 Page)
+    when the script wrote one — otherwise core.fb_captions builds a distinct Page post at posting time."""
+    posts = _normalize_platform_posts(raw_posts, fallback_title, scenes, fallback_caption, fallback_hashtags)
+    page = raw_posts.get("facebook_page") if isinstance(raw_posts, dict) else None
+    if isinstance(page, dict) and str(page.get("caption") or "").strip():
+        posts["facebook_page"] = {
+            "title": str(page.get("title") or posts["facebook"]["title"]).strip()[:150],
+            "caption": str(page["caption"]).strip(),
+            "hashtags": _format_hashtag_str(page.get("hashtags"), ""),
+        }
+    return posts
+
+
+def _normalize_platform_posts(
     raw_posts: Any,
     fallback_title: str,
     scenes: list[dict[str, Any]] | None = None,
@@ -867,7 +951,8 @@ dialogue. Keep the specified character personas consistent. Return only JSON mat
     "scenes": {scene_examples},
     "social_posts": {
       "tiktok": {"title": "<title>", "caption": "<caption>", "hashtags": "<hashtags>"},
-      "facebook": {"title": "<title>", "caption": "<caption>", "hashtags": "<hashtags>"},
+      "facebook": {"title": "<title>", "caption": "<caption for the PERSONAL Facebook profile>", "hashtags": "<hashtags>"},
+      "facebook_page": {"title": "<title>", "caption": "<caption for the Facebook FANPAGE: different opening line and angle from the personal one, ends with a comment bait>", "hashtags": "#reelsfb"},
       "youtube": {"title": "<title>", "caption": "<caption>", "hashtags": "<hashtags>"}
     }
   }
@@ -1223,3 +1308,374 @@ Trả về duy nhất JSON theo cấu trúc:
     except Exception as exc:
         LOGGER.warning("Could not rewrite idea twist via Gemini: %s", exc)
     return idea
+
+
+# ---------------------------------------------------------------------------
+# Skill-driven ideas (scheduled auto-publish): SKILL.md is the primary rulebook
+# ---------------------------------------------------------------------------
+
+SKILL_MIN_SCENES, SKILL_MAX_SCENES = 3, 3  # SKILL v16.6: 3 scenes × 10s
+SKILL_SCENE_SECONDS = 10
+
+
+def _validate_scene_lines(lines: Any, tags: tuple[str, str], where: str, last_scene: bool) -> list[dict[str, str]]:
+    """SKILL 2b: 1–2 lines per scene, one per character, @nguoi before @khi, scene 3 ends on @khi."""
+    khi_tag, nguoi_tag = tags
+    if not isinstance(lines, list) or not 1 <= len(lines) <= 2:
+        raise ValueError(f"{where}: 'lines' must hold 1–2 dialogue lines.")
+    cleaned = []
+    for line in lines:
+        speaker = str((line or {}).get("speaker") or "").strip() if isinstance(line, dict) else ""
+        text = str((line or {}).get("text") or "").strip().strip('"“”').strip() if isinstance(line, dict) else ""
+        if speaker.casefold() not in {khi_tag.casefold(), nguoi_tag.casefold()} or not text:
+            raise ValueError(f"{where}: every line needs speaker {khi_tag}/{nguoi_tag} and text.")
+        speaker = khi_tag if speaker.casefold() == khi_tag.casefold() else nguoi_tag
+        cleaned.append({"speaker": speaker, "text": text})
+    speakers = [line["speaker"] for line in cleaned]
+    if len(speakers) == 2 and speakers != [nguoi_tag, khi_tag]:
+        raise ValueError(f"{where}: two lines must be {nguoi_tag} first, then {khi_tag} (one each).")
+    if last_scene and speakers[-1] != khi_tag:
+        raise ValueError(f"{where}: the final punchline must be spoken by {khi_tag}.")
+    return cleaned
+
+
+def _validate_skill_ideas(
+    ideas: Any, ideas_count: int, tags: tuple[str, str] = ("@khi", "@nguoi")
+) -> list[dict[str, Any]]:
+    """Exactly 3 scenes (SKILL v16.6), each with a Veo prompt + speaker-labelled lines."""
+    if isinstance(ideas, dict):
+        ideas = [ideas]
+    if not isinstance(ideas, list) or not ideas:
+        raise ValueError("Gemini must return a JSON list of ideas.")
+    ideas = ideas[:ideas_count]
+    for index, idea in enumerate(ideas, start=1):
+        if not isinstance(idea, dict) or not str(idea.get("title") or "").strip():
+            raise ValueError(f"Idea {index} is missing a title.")
+        scenes = idea.get("scenes")
+        if not isinstance(scenes, list) or not SKILL_MIN_SCENES <= len(scenes) <= SKILL_MAX_SCENES:
+            raise ValueError(
+                f"Idea {index} must contain exactly {SKILL_MAX_SCENES} scenes."
+            )
+        for scene_index, scene in enumerate(scenes, start=1):
+            if not isinstance(scene, dict) or not str(scene.get("prompt") or "").strip():
+                raise ValueError(f"Idea {index}, scene {scene_index} needs a prompt.")
+            scene["lines"] = _validate_scene_lines(
+                scene.get("lines"), tags, f"Idea {index}, scene {scene_index}",
+                last_scene=scene_index == len(scenes),
+            )
+    return ideas
+
+
+def _speaker_label(tag: str, khi_tag: str) -> tuple[str, str, str]:
+    """(who, side + tag, script label) as SKILL v16.6 mục 6 writes them."""
+    if tag == khi_tag:
+        return "monkey", f"Left monkey ({tag})", "Monkey"
+    return "man", f"Right man ({tag})", "Man"
+
+
+def build_dialogue_block(
+    lines: list[dict[str, str]], khi_tag: str = "@khi", nguoi_tag: str = "@nguoi",
+    khi_voice: str = "high-pitched lively voice",
+) -> str:
+    """The DIALOGUE section (SKILL v16.6 mục 6 format), written by code from `lines` so Veo
+    cannot swap who says what:
+        [0s-4s]: Right man (@nguoi) speaks: Man: "..." while left monkey (@khi) listens.
+        [5s-9s]: Left monkey (@khi) speaks with a high-pitched lively voice: Monkey: "..." while right man (@nguoi) listens.
+    """
+    windows = ["0s-4s", "5s-9s"] if len(lines) == 2 else ["0s-6s"]
+    out = ["DIALOGUE — STRICT SPEAKER ORDER:"]
+    for line, window in zip(lines, windows):
+        _, speaker, label = _speaker_label(line["speaker"], khi_tag)
+        listener_tag = nguoi_tag if line["speaker"] == khi_tag else khi_tag
+        listener = _speaker_label(listener_tag, khi_tag)[1]
+        voice = f" with a {khi_voice}" if line["speaker"] == khi_tag else ""
+        out.append(
+            f'[{window}]: {speaker} speaks{voice}: {label}: "{line["text"]}" '
+            f"while {listener[0].lower()}{listener[1:]} listens."
+        )
+    out.append(
+        "Each line is spoken ONLY by its labeled character, in this order; never swap the lines. "
+        "Only the character currently speaking may move their mouth."
+    )
+    return "\n".join(out)
+
+
+# Section headers of SKILL v16.6 mục 6 (and the older v16.1 ones), at the start of a line.
+_NEXT_SECTION = (
+    r"(?:ACTING(?: AND TIMING)?|CAMERA|AUDIO(?: RULES)?|STRICT (?:VIDEO RULES|CONSISTENCY)|"
+    r"NEGATIVE PROMPT|STYLE)\b[^\n]*:"
+)
+_DIALOGUE_SECTION_RE = re.compile(
+    rf"^[ \t]*DIALOGUE\b[^\n]*\n.*?(?=\n[ \t]*{_NEXT_SECTION}|\Z)",
+    re.IGNORECASE | re.DOTALL | re.MULTILINE,
+)
+_NEXT_SECTION_RE = re.compile(rf"\n[ \t]*{_NEXT_SECTION}", re.IGNORECASE)
+
+
+def apply_dialogue_block(prompt: str, block: str) -> str:
+    """Replace Gemini's DIALOGUE section with ours (or add it before ACTING/CAMERA/AUDIO…, or at the end)."""
+    if _DIALOGUE_SECTION_RE.search(prompt):
+        return _DIALOGUE_SECTION_RE.sub(lambda _m: block, prompt, count=1)
+    following = _NEXT_SECTION_RE.search(prompt)
+    if following:
+        return f"{prompt[:following.start()].rstrip()}\n\n{block}\n{prompt[following.start():]}"
+    return f"{prompt.rstrip()}\n\n{block}"
+
+
+SCENE_LOCATION_RULE = (
+    "LUẬT BỐI CẢNH TỪNG CẢNH: Flow tạo MỖI cảnh riêng lẻ và nếu prompt không nói rõ đang ở đâu thì nó lấy lại nền "
+    "của ảnh nhân vật / cảnh gần nhất, nên video cứ đứng mãi một chỗ. Vì vậy MỖI cảnh phải có \"location\" "
+    "(tiếng Anh, cụ thể: nơi chốn + 3–4 chi tiết nền đặc trưng + ánh sáng) SUY RA TỪ NỘI DUNG/THOẠI của chính cảnh đó, "
+    "VD: \"busy Vietnamese wet market stall with baskets of fish and hanging scales, morning light\". "
+    "Câu chuyện di chuyển thì đổi location theo (VD: cổng nhà → quán cà phê → bãi gửi xe); câu chuyện ở yên một chỗ "
+    "thì cảnh sau vẫn ghi lại ĐẦY ĐỦ location đó (không viết \"same as before\"), có thể đổi góc/khu vực khác của "
+    "cùng địa điểm cho đỡ đơn điệu. Chỉ dùng sân nhà mặc định khi nội dung không gợi ý nơi nào. Trong \"prompt\" "
+    "ghi dòng \"LOCATION:\" ngay trước \"FORMAT:\" và KHÔNG chép cứng câu \"outdoor Vietnamese house yard\" vào "
+    "FORMAT nếu cảnh không ở sân nhà."
+)
+
+# Old SKILL FORMAT line hard-coded this yard into every scene, so Flow kept one backdrop.
+_DEFAULT_YARD_RE = re.compile(
+    r"(?:an?\s+)?outdoor Vietnamese house yard with green plants and light stone pavement",
+    re.IGNORECASE,
+)
+_LOCATION_LINE_RE = re.compile(r"^[ \t]*LOCATION\b[^:\n]*:[ \t]*(.*)$", re.IGNORECASE | re.MULTILINE)
+_FORMAT_LINE_RE = re.compile(r"^[ \t]*FORMAT\b", re.IGNORECASE | re.MULTILINE)
+_SCENE_HEADER_RE = re.compile(r"\A[ \t]*Scene\b[^\n]*\n", re.IGNORECASE)
+
+
+def _one_line(value: Any) -> str:
+    return " ".join(str(value or "").split())
+
+
+def location_line(location: str) -> str:
+    return (
+        f"LOCATION (this scene): {_one_line(location).rstrip('.')}. Show this exact place clearly in the "
+        "background with its typical props and details; do not reuse the background of the character "
+        "reference images or of any previous scene."
+    )
+
+
+def apply_scene_location(scene: dict[str, Any], fallback: str = "") -> None:
+    """Give every scene prompt its own LOCATION line.
+
+    Flow renders each scene on its own from the character ingredients, so a prompt that does not
+    say where the scene happens gets the backdrop of the reference images / last clip and every
+    video looks shot in one spot. Source: scene["location"], else a LOCATION line the writer put
+    in the prompt, else the idea's setting.
+    """
+    prompt = str(scene.get("prompt") or "")
+    written = _LOCATION_LINE_RE.search(prompt)
+    location = _one_line(scene.get("location")) or (_one_line(written.group(1)) if written else "")
+    location = location or _one_line(fallback)
+    if not location or not prompt.strip():
+        if location:
+            scene["location"] = location
+        return
+    location = re.sub(r"\.\s*Show this exact place clearly.*$", "", location, flags=re.IGNORECASE)
+    scene["location"] = location
+    body = _LOCATION_LINE_RE.sub("", prompt)
+    body = re.sub(r"\n{3,}", "\n\n", body).strip()
+    if "yard" not in location.lower():
+        body = _DEFAULT_YARD_RE.sub("the LOCATION given in this prompt", body)
+    line = location_line(location)
+    fmt = _FORMAT_LINE_RE.search(body)
+    if fmt:
+        body = f"{body[:fmt.start()]}{line}\n{body[fmt.start():]}"
+    else:
+        header = _SCENE_HEADER_RE.match(body)
+        cut = header.end() if header else 0
+        body = f"{body[:cut]}{line}\n{body[cut:]}"
+    scene["prompt"] = body
+
+
+def generate_skill_ideas(topic: str = "", ideas_count: int = 1) -> list[dict[str, Any]]:
+    """Ideas written by Gemini with SKILL.md (video-hai-two-shot-creator) as the rulebook.
+
+    Always 3 scenes × 10s (SKILL v16.6). Output uses the same idea shape as
+    generate_ideas(), so drafts, Telegram approval and the Flow runner work unchanged.
+    """
+    ideas_count = max(1, min(int(ideas_count), 5))
+    skill = _load_skill_instructions()
+    if not skill:
+        raise ValueError("Không tìm thấy video-hai-two-shot-creator/SKILL.md.")
+    char1_tag = _opt_setting("CHARACTER_1_TAG", "@khi")
+    char1_voice = _opt_setting("CHARACTER_1_VOICE", "@Voice_Khi")
+    char2_tag = _opt_setting("CHARACTER_2_TAG", "@nguoi")
+    char2_voice = _opt_setting("CHARACTER_2_VOICE", "@Voice_Nguoi")
+    recent = _load_recent_draft_titles(limit=12)
+    topic = (topic or "").strip()
+    brief = (
+        f"TOPIC / INPUT: {topic}"
+        if topic
+        else "TOPIC / INPUT: (người dùng không nhập) — tự chọn một trend mạng xã hội Việt Nam đang hot "
+        "(TikTok / Facebook Reels / YouTube Shorts: hashtag trong tuần, sự kiện hôm nay, chủ đề đang tranh luận) "
+        "có tình huống để bẻ lái; hết trend phù hợp thì lấy mục 8 của SKILL."
+    )
+    # Kept in code (not only in SKILL.md) so every server keeps it: scripts ride on social trends,
+    # always fictional, never real people / brands, never sad or sensitive news.
+    brief += (
+        "\nNếu bắt trend: chỉ mượn chủ đề, nội dung hư cấu, không nhắc tên/hình ảnh người thật hay thương hiệu, "
+        "bỏ trend tin buồn, tai nạn, thiên tai, bạo lực, chính trị, tôn giáo."
+    )
+    if recent:
+        brief += "\nKhông lặp lại các chủ đề gần đây: " + "; ".join(recent)
+
+    prompt = f"""Bạn làm việc ĐÚNG theo SKILL dưới đây (đây là luật cao nhất, mọi phần khác chỉ là định dạng).
+
+===== SKILL =====
+{skill}
+===== HẾT SKILL =====
+
+{brief}
+
+Viết {ideas_count} kịch bản KHÁC NHAU (khác chủ đề/cú chốt). Mỗi kịch bản ĐÚNG 3 cảnh (HOOK → PHẢN ĐÒN → CHỐT LẬT),
+mỗi cảnh 10 giây — không hơn, không kém. Mỗi cảnh được dán vào Google Flow RIÊNG LẺ nên "prompt" mỗi cảnh phải theo
+ĐÚNG format mục 6 của SKILL (Scene header, FORMAT, CHARACTER LOCK, DIALOGUE — STRICT SPEAKER ORDER, ACTING AND TIMING,
+AUDIO RULES, STRICT CONSISTENCY, NEGATIVE PROMPT). Trong prompt tiếng Anh, gọi nhân vật đúng tag {char1_tag}
+(khỉ, bên trái) và {char2_tag} (ông chú, bên phải).
+LUẬT CHỐNG LỘN VAI: "lines" của mỗi cảnh có 1–2 câu, mỗi nhân vật tối đa 1 câu; nếu 2 câu thì
+{char2_tag} trước, {char1_tag} sau; câu cuối của cảnh 3 là câu chốt của {char1_tag}. Ghi đúng người nói từng câu —
+hệ thống sẽ tự viết mục "DIALOGUE — STRICT SPEAKER ORDER" (có mốc giây) từ "lines", nên trong "prompt" chỉ cần
+để dòng "DIALOGUE — STRICT SPEAKER ORDER:" trống.
+{SCENE_LOCATION_RULE}
+
+Chỉ trả về JSON (không markdown) dạng list:
+[
+  {{
+    "title": "<tên video ngắn, cụ thể>",
+    "setting": "<bối cảnh chính suy ra từ nội dung (tiếng Việt)>",
+    "hook_summary": "<hook>",
+    "twist_summary": "<cú chốt lật>",
+    "viral_quote": "<câu chốt vô lý-mà-đúng của {char1_tag}>",
+    "caption": "<phần C: caption châm biếm + emoji 🔧😂>",
+    "hashtags": "<phần D: #haihuoc #reelsfb #khibietnoi #tamhonthoxe #khikhonnan #tucdienmau + 1–2 hashtag chủ đề>",
+    "engagement_prompt": "<phần E: câu mồi comment>",
+    "viral_score": <số 0–10: tự chấm theo bước tự kiểm mục 9 — câu chốt có "cái lý", hook mạnh, dễ gây tranh luận, bối cảnh sáng, mỗi scene có hành động>,
+    "scenes": [
+      {{
+        "scene_title": "<HOOK / LEO THANG / BẪY / CHỐT ...>",
+        "duration": "10s",
+        "location": "<English: nơi cảnh này diễn ra + 3–4 chi tiết nền, theo nội dung cảnh>",
+        "lines": [
+          {{"speaker": "{char2_tag}", "text": "<câu của ông chú, ≤ 15 chữ>"}},
+          {{"speaker": "{char1_tag}", "text": "<câu của khỉ, ≤ 15 chữ>"}}
+        ],
+        "type": "<dialogue | punchline cho cảnh cuối>",
+        "prompt": "<phần B: prompt Veo tiếng Anh đầy đủ theo format mục 6>"
+      }}
+    ],
+    "youtube_title": "<tiêu đề YouTube Shorts ≤ 90 ký tự, có #Shorts>"
+  }}
+]"""
+    ideas = _call_gemini_parsed(
+        prompt, temperature=0.9,
+        validate=lambda data: _validate_skill_ideas(data, ideas_count, (char1_tag, char2_tag)),
+    )
+    from core import skill_store
+
+    voices = {char1_tag: char1_voice, char2_tag: char2_voice}
+    khi_voice = skill_store.khi_voice_phrase(skill)  # e.g. v16.9.4: "medium-to-low pitch, ..."
+    outro = skill_store.youtube_outro(skill)  # line every YouTube description must end with
+    version = skill_store.skill_version(skill)
+    for idea in ideas:
+        # Solo modes (độc thoại / làm thơ): @nguoi never speaks nor appears in a prompt, so
+        # only @khi is attached in Flow — otherwise Flow would add the man to every scene.
+        with_nguoi = any(
+            char2_tag in [line["speaker"] for line in scene["lines"]]
+            or char2_tag.lower() in str(scene.get("prompt") or "").lower()
+            for scene in idea["scenes"]
+        )
+        idea["character_1"] = {"ingredient": char1_tag}
+        if with_nguoi:
+            idea["character_2"] = {"ingredient": char2_tag}
+        else:
+            idea.pop("character_2", None)
+        for scene in idea["scenes"]:
+            lines = scene["lines"]
+            speakers = [line["speaker"] for line in lines]
+            other = char1_tag if speakers[0] == char2_tag else char2_tag
+            scene["speakers"] = speakers
+            scene["dialogue"] = " | ".join(f'{line["speaker"]}: "{line["text"]}"' for line in lines)
+            scene["first_frame"] = f"{speakers[0]} + {other}" if with_nguoi else speakers[0]
+            # One voice ingredient would make both lines sound alike, so two-speaker scenes carry
+            # no voice asset; the voices are described in the CHARACTER LOCK instead.
+            scene["voice"] = voices[speakers[0]] if len(speakers) == 1 else ""
+            scene["prompt"] = apply_dialogue_block(
+                _clean_scene_prompt(scene["prompt"]),
+                build_dialogue_block(lines, char1_tag, char2_tag, khi_voice),
+            )
+            apply_scene_location(scene, idea.get("setting", ""))
+            scene["duration"] = f"{SKILL_SCENE_SECONDS}s"
+            scene.setdefault("type", "dialogue")
+        idea["scenes"][-1]["type"] = "punchline"
+        idea["duration_seconds"] = SKILL_SCENE_SECONDS * len(idea["scenes"])
+        idea["total_duration_label"] = f"~{idea['duration_seconds']} giây ({len(idea['scenes'])} cảnh × 10s)"
+        idea["skill"] = f"video-hai-two-shot-creator {version}".strip()
+        try:
+            idea["viral_score"] = max(0.0, min(10.0, float(idea.get("viral_score"))))
+        except (TypeError, ValueError):
+            idea["viral_score"] = 0.0
+        if topic:
+            idea["user_prompt"] = topic
+        caption = str(idea.get("caption") or "").strip()
+        bait = str(idea.get("engagement_prompt") or "").strip()
+        hashtags = str(idea.get("hashtags") or "").strip()
+        youtube_title = str(idea.get("youtube_title") or idea["title"]).strip()
+        posts = {
+            platform: {"title": idea["title"], "caption": caption, "hashtags": hashtags}
+            for platform in ("tiktok", "facebook")
+        }
+        youtube_caption = caption.replace(outro, "").strip() if outro else caption
+        posts["youtube"] = {
+            "title": youtube_title,
+            # the skill's required closing line (v16.9.2+) stays last, after the comment bait
+            "caption": "\n\n".join(part for part in (youtube_caption, bait, outro) if part),
+            "hashtags": hashtags if "#shorts" in hashtags.lower() else f"{hashtags} #Shorts".strip(),
+        }
+        idea["social_posts"] = _normalize_social_posts(
+            posts, fallback_title=idea["title"], scenes=idea["scenes"],
+            fallback_caption=caption, fallback_hashtags=hashtags,
+        )
+    return ideas
+
+
+def extract_situation_from_video(title: str, transcript: str) -> str:
+    """Kho ý tưởng: turn a hot video's speech into a short *situation* for our own script.
+
+    Only the comic situation / conflict is kept — never the original lines — so the
+    khỉ & chú script Gemini writes later is ours, not a copy.
+    """
+    transcript = (transcript or "").strip()[:6000]
+    title = (title or "").strip()[:300]
+    if not transcript and not title:
+        raise ValueError("Video không có lời thoại hay tiêu đề để rút ý tưởng.")
+    prompt = f"""Đây là một video ngắn đang hot. Hãy rút ra TÌNH HUỐNG gây cười của nó để kênh hài
+"khỉ @khi và ông chú @nguoi" (xưng Chú–Cháu, khỉ thắng bằng một câu chốt nghe vô lý mà ngẫm lại đúng)
+dựng thành kịch bản 3 cảnh của riêng mình.
+
+Tiêu đề: {title or "(không có)"}
+Lời thoại (bóc tự động, có thể sai chính tả):
+{transcript or "(không có lời thoại)"}
+
+Luật:
+- Chỉ giữ tình huống / mâu thuẫn / mấu chốt gây cười. KHÔNG chép lại câu thoại gốc, không nhắc tên kênh hay người thật.
+- Viết lại như đề bài cho bộ đôi khỉ – chú, 1–2 câu tiếng Việt, tối đa 220 ký tự.
+- Gợi ý thêm một hướng câu chốt cho @khi khác với video gốc.
+- Nếu video không có tình huống hài nào dùng được, để "situation" là chuỗi rỗng.
+
+Chỉ trả JSON: {{"situation": "...", "punchline_angle": "..."}}"""
+
+    def _validate(data: Any) -> dict[str, str]:
+        if not isinstance(data, dict):
+            raise ValueError("Gemini must return a JSON object.")
+        return {
+            "situation": str(data.get("situation") or "").strip(),
+            "punchline_angle": str(data.get("punchline_angle") or "").strip(),
+        }
+
+    parsed = _call_gemini_parsed(prompt, temperature=0.6, validate=_validate)
+    if not parsed["situation"]:
+        return ""
+    angle = parsed["punchline_angle"]
+    return f"{parsed['situation']} (Hướng chốt gợi ý: {angle})" if angle else parsed["situation"]

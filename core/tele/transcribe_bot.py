@@ -22,9 +22,11 @@ from core.link_transcriber import (
     MAX_LINKS_PER_REQUEST,
     build_telegram_messages,
     extract_video_links,
+    format_result_messages,
     is_only_links,
     transcribe_links,
 )
+from core.tele import agent_bot
 
 LOGGER = logging.getLogger("short_video_distributor.thoai_hot")
 COMMANDS = ["thoai", "boc_thoai", "thoai_hot"]
@@ -36,7 +38,7 @@ _background_tasks: set[asyncio.Task[None]] = set()
 PROMPT = (
     "🎵 <b>Bóc thoại video TikTok</b>\n"
     "📎 Dán link video TikTok vào đây (một hoặc nhiều link, tối đa "
-    f"{MAX_LINKS_PER_REQUEST} link/tin nhắn). Link YouTube Shorts cũng được.\n"
+    f"{MAX_LINKS_PER_REQUEST} link/tin nhắn). Link YouTube Shorts và Facebook (Reels / video) cũng được.\n"
     "<i>Ví dụ: https://vt.tiktok.com/ZSp4Stubm/</i>\n"
     "Dán xong cứ gửi tiếp link khác; bấm ✅ Xong khi không cần nữa."
 )
@@ -85,7 +87,8 @@ async def handle_text(message: Any, text: str) -> bool:
         await message.reply_text(
             "⚠️ Không thấy link video TikTok hợp lệ. Link đúng dạng "
             "<code>https://vt.tiktok.com/...</code> hoặc "
-            "<code>https://www.tiktok.com/@user/video/123</code>.",
+            "<code>https://www.tiktok.com/@user/video/123</code>, "
+            "<code>https://www.facebook.com/reel/123</code> hoặc <code>https://fb.watch/...</code>.",
             parse_mode=ParseMode.HTML,
             reply_markup=_done_markup(),
         )
@@ -113,21 +116,31 @@ async def _start_job(message: Any, links: list[str], ignored: list[str], total: 
 async def _run_and_reply(message: Any, links: list[str]) -> None:
     async with _job_lock:
         language = os.getenv("TRANSCRIBE_LANGUAGE", "vi") or "vi"
+        # (text, buttons): the last message of each video gets "🤖 Agent: tạo 3 đoạn…".
+        outgoing: list[tuple[str, Any]] = []
         try:
             results = await asyncio.to_thread(
                 transcribe_links, links, None, None if language == "auto" else language
             )
-            messages = build_telegram_messages(results)
+            for index, result in enumerate(results, 1):
+                parts = format_result_messages(result, index)
+                markup = (
+                    agent_bot.transcript_markup(result.transcript_path)
+                    if not result.error and result.segments else None
+                )
+                outgoing += [(part, markup if n == len(parts) else None) for n, part in enumerate(parts, 1)]
+            summary = build_telegram_messages(results)[-1]
+            outgoing.append((summary, None))
         except Exception as exc:  # noqa: BLE001
             LOGGER.exception("Bóc thoại thất bại.")
-            messages = [f"❌ Bóc thoại thất bại: {html.escape(str(exc)[:500])}"]
-        for number, text in enumerate(messages, 1):
+            outgoing = [(f"❌ Bóc thoại thất bại: {html.escape(str(exc)[:500])}", None)]
+        for number, (text, markup) in enumerate(outgoing, 1):
             try:
                 await message.reply_text(
                     text,
                     parse_mode=ParseMode.HTML,
                     disable_web_page_preview=True,
-                    reply_markup=_result_markup() if number == len(messages) else None,
+                    reply_markup=_result_markup() if number == len(outgoing) else markup,
                 )
             except Exception:  # noqa: BLE001
                 LOGGER.exception("Không gửi được kết quả bóc thoại lên Telegram.")
