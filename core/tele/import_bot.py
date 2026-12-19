@@ -283,7 +283,7 @@ def preview_text(entry: dict[str, Any]) -> str:
     if entry.get("published"):
         lines.append("ℹ️ Video này đã được đăng từ Telegram rồi.")
     lines.append("Bấm nơi đăng để bật/tắt, rồi 🚀 Đăng ngay hoặc 🗓 Thêm vào lịch đăng "
-                 "(video giữ nguyên, không ghép meme/outro).")
+                 "(video giữ nguyên, không ghép meme; outro mời đăng ký theo cài đặt 🗓 Lịch đăng — mặc định chỉ YouTube).")
     return "\n".join(lines)
 
 

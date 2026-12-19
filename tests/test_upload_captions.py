@@ -122,7 +122,9 @@ class UploadCaptionTests(unittest.TestCase):
         schedule = item["schedule"]
         self.assertTrue(schedule["keep_video"] and schedule["now"])
         self.assertEqual(schedule["meme"], "off")
-        self.assertFalse(any(schedule["outro"].values()))
+        # subscribe outro follows 🗓 Lịch đăng like a 🔍 Quét video: YouTube on, FB off by default
+        self.assertEqual(schedule["outro"], {"youtube": True, "facebook": False})
+        self.assertTrue(schedule["append_outro"])
         self.assertEqual(schedule["hook_at"], 4.9)
         self.assertEqual(ps.schedule_targets(schedule), ["youtube", "facebook_page"])
         self.assertEqual(item["idea"]["social_posts"]["facebook_page"]["caption"], "Cap Page")
@@ -132,13 +134,17 @@ class UploadCaptionTests(unittest.TestCase):
 
         entry = {"video": "clip.mp4", "title": "Khỉ", "social_posts": AG_JSON["social_posts"]}
         item = uc.publish_item("imp_x", entry, ["youtube", "tiktok"])
+        outro = self.root / "clip-outro.mp4"
         with patch.object(ps, "prepare_video", side_effect=AssertionError("no logo step")), \
+                patch("core.outro.append_outro", return_value=outro) as add_outro, \
                 patch.object(ps, "add_meme", side_effect=AssertionError("no meme")), \
                 patch("core.social_uploader.publish_to_social",
                       return_value={"youtube": {"success": True, "url": "u"}}) as upload, \
                 patch.object(scheduled_posts, "run_job", return_value={"success": True}) as run_job:
             status = ps.publish_scheduled(item, self.video)
-        self.assertEqual(upload.call_args.args[0], str(self.video))
+        add_outro.assert_called_once_with(self.video)
+        self.assertEqual(upload.call_args.args[0], str(outro))  # YouTube gets the subscribe outro
+        self.assertTrue(status["outro"])
         self.assertIsNone(upload.call_args.kwargs["platform_configs"]["youtube"]["publish_at"])  # public now
         self.assertEqual(run_job.call_args.args[0]["video_path"], str(self.video))
         self.assertEqual(run_job.call_args.args[0]["caption"], "Cap TT")

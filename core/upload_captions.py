@@ -6,8 +6,8 @@
      JSON caption cho ▶️ YouTube / 🎵 TikTok / 👤 FB cá nhân / 📄 FB Page + giây "hook_at" (ngay sau câu
      hay nhất — Page đăng bản hook-first cắt từ đó).
   4. publish_item: khối dữ liệu cho core.publish_schedule.publish_scheduled (cùng đường đăng với 🗓 Lịch
-     đăng / 🚀 Đăng ngay), với keep_video=True: video của bạn giữ nguyên — không xóa logo, không meme,
-     không outro.
+     đăng / 🚀 Đăng ngay), với keep_video=True: video của bạn giữ nguyên — không xóa logo, không meme;
+     outro mời đăng ký theo cài đặt 🗓 Lịch đăng như video 🔍 Quét (mặc định: chỉ YouTube).
 """
 from __future__ import annotations
 
@@ -222,15 +222,14 @@ def captions_with_antigravity(
 def publish_item(item_id: str, entry: dict[str, Any], targets: list[str],
                  publish_at: Any = None) -> dict[str, Any]:
     """Queue-item shape core.publish_schedule.publish_scheduled expects, posting the video as is —
-    right away, or at a 🗓 slot `publish_at` (each target keeps its ⏰ offset)."""
+    right away, or at a 🗓 slot `publish_at` (each target keeps its ⏰ offset). The subscribe outro
+    follows 🗓 Lịch đăng per platform (youtube_outro…), same as a 🔍 Quét video."""
     from core import publish_schedule as ps
 
     schedule = ps.targets_schedule(targets, publish_at) if publish_at is not None else ps.now_schedule(targets)
     schedule.update(
         keep_video=True,  # your own video: no ✦ logo search, no meme
         meme="off",
-        outro={p: False for p in schedule.get("platforms", [])},
-        append_outro=False,
     )
     if entry.get("hook_at"):
         schedule["hook_at"] = float(entry["hook_at"])
