@@ -15,6 +15,7 @@ from telegram.constants import ParseMode
 from telegram.error import BadRequest
 
 from core.config import STORAGE_DIR, set_runtime_pref
+from core.gemini import omni_video
 from core.flow_ui import (
     FLOW_SETTING_CHOICES,
     FLOW_SETTINGS_FORM,
@@ -42,14 +43,38 @@ def _available_profiles() -> list[str]:
 def _choices(key: str) -> list[str]:
     if key == "FLOW_PROFILES":
         return _available_profiles()
-    return FLOW_SETTING_CHOICES.get(key, [])
+    if key == "OMNI_PRIMARY_KEY":
+        return [entry.env_name for entry in omni_video.api_key_entries()]
+    choices = list(FLOW_SETTING_CHOICES.get(key, []))
+    if key == "OMNI_VIDEO_MODEL":
+        current = flow_setting(key)
+        if current and current not in choices:
+            choices.append(current)
+    return choices
 
 
 def menu_text() -> str:
-    lines = ["🎬 <b>Cấu hình Google Flow</b>", "<i>Áp dụng cho video tiếp theo, không cần khởi động lại.</i>", ""]
+    lines = ["🎬 <b>Cấu hình tạo video (Gemini API &amp; Google Flow)</b>",
+             "<i>Áp dụng cho video tiếp theo, không cần khởi động lại.</i>", ""]
     for key, label, _help, _labels in FLOW_SETTINGS_FORM:
         value = flow_setting(key)
         lines.append(f"• {html.escape(label)}: <b>{html.escape(flow_setting_display(key, value))}</b>")
+    api_rows = omni_video.key_statuses()
+    if api_rows:
+        primary = flow_setting("OMNI_PRIMARY_KEY").upper()
+        lines += ["", f"🔑 <b>Tài khoản Gemini API</b> ({len(api_rows)} key):"]
+        for idx, row in enumerate(api_rows, start=1):
+            badge = "⭐ " if (primary and row["env_name"].upper() == primary) else ""
+            st = row["status"]
+            if st == "dead":
+                state = "❌ Key lỗi / hết hạn"
+            elif st == "cooldown":
+                state = f"⏳ Chờ hồi quota (~{row['cooldown_min']}p)"
+            else:
+                state = "✅ Sẵn sàng"
+            lines.append(f"• {badge}#{idx} <b>{html.escape(row['label'])}</b> — {state}")
+    else:
+        lines += ["", "🔑 <b>Tài khoản Gemini API:</b> <i>chưa cấu hình GEMINI_API_KEY trong .env</i>"]
     credits = load_profile_credits()
     if credits:
         lines += ["", "💳 <b>Credit đọc lần gần nhất</b> (cập nhật mỗi lần tạo cảnh):"]
@@ -71,6 +96,8 @@ def menu_keyboard() -> InlineKeyboardMarkup:
         value = flow_setting_display(key, flow_setting(key))
         short_value = value if len(value) <= 22 else value[:21] + "…"
         rows.append([InlineKeyboardButton(f"✏️ {label}: {short_value}", callback_data=f"{CALLBACK_PREFIX}edit:{key}")])
+    if any(r["status"] != "ok" for r in omni_video.key_statuses()):
+        rows.append([InlineKeyboardButton("🔄 Làm mới trạng thái Gemini API key", callback_data=f"{CALLBACK_PREFIX}apireset")])
     rows.append([InlineKeyboardButton("✖️ Đóng", callback_data=f"{CALLBACK_PREFIX}close")])
     return InlineKeyboardMarkup(rows)
 
@@ -86,6 +113,8 @@ def edit_text(key: str) -> str:
         lines.append(f"<i>{html.escape(help_text)}</i>")
     if key == "FLOW_PROFILES":
         lines.append("Chọn profile dùng TRƯỚC; các profile còn lại xếp sau làm dự phòng khi hết credit.")
+    elif key == "OMNI_PRIMARY_KEY":
+        lines.append("Chọn tài khoản/key Gemini API dùng TRƯỚC; các key còn lại tự động xoay vòng dự phòng.")
     return "\n".join(lines)
 
 
@@ -97,6 +126,16 @@ def edit_keyboard(key: str) -> InlineKeyboardMarkup:
         for name in _available_profiles():
             mark = "✅ " if name == first else ""
             rows.append([InlineKeyboardButton(f"{mark}Dùng profile {name} trước", callback_data=f"{CALLBACK_PREFIX}prof:{name}")])
+    elif key == "OMNI_PRIMARY_KEY":
+        cur_upper = current.strip().upper()
+        mark_default = "✅ " if not cur_upper else ""
+        rows.append([InlineKeyboardButton(f"{mark_default}Mặc định (theo thứ tự .env)", callback_data=f"{CALLBACK_PREFIX}apikey:")])
+        for entry in omni_video.api_key_entries():
+            mark = "✅ " if entry.env_name.upper() == cur_upper else ""
+            rows.append([InlineKeyboardButton(
+                f"{mark}Dùng {entry.label} trước",
+                callback_data=f"{CALLBACK_PREFIX}apikey:{entry.env_name}",
+            )])
     else:
         buttons = [
             InlineKeyboardButton(
@@ -158,6 +197,25 @@ async def handle_callback(query: Any) -> None:
         order = [rest] + [name for name in profiles if name != rest]
         set_runtime_pref("FLOW_PROFILES", ",".join(order))
         await query.answer(f"Đã lưu thứ tự profile: {','.join(order)}")
+        await _show(query, menu_text(), menu_keyboard())
+        return
+    if action == "apikey":
+        if rest:
+            valid = {e.env_name.upper(): e for e in omni_video.api_key_entries()}
+            entry = valid.get(rest.upper())
+            if not entry:
+                await query.answer("Không tìm thấy Gemini API key này.", show_alert=True)
+                return
+            set_runtime_pref("OMNI_PRIMARY_KEY", entry.env_name)
+            await query.answer(f"Đã ưu tiên {entry.label}")
+        else:
+            set_runtime_pref("OMNI_PRIMARY_KEY", "")
+            await query.answer("Đã đặt lại thứ tự Gemini API key theo .env")
+        await _show(query, menu_text(), menu_keyboard())
+        return
+    if action == "apireset":
+        omni_video.reset_key_states()
+        await query.answer("Đã làm mới trạng thái toàn bộ Gemini API key.")
         await _show(query, menu_text(), menu_keyboard())
         return
     await query.answer()

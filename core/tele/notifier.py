@@ -136,13 +136,24 @@ def account_display(run: dict[str, Any]) -> str:
 
 
 def made_by_text(runs: list[dict[str, Any]]) -> str:
-    """HTML: which Google account made which scenes of the video ("" when no account made any)."""
+    """HTML: which Google account / Gemini API key made which scenes of the video ("" when none)."""
     lines = []
     for run in runs:
         done = sorted(int(n) for n in (run.get("done") or []))
         if done:
             scenes = ", ".join(str(n) for n in done)
             if run.get("profile") == "Gemini API":  # core.gemini.omni_video, before Google Flow
+                key_scenes = run.get("key_scenes") or {}
+                if isinstance(key_scenes, dict) and key_scenes:
+                    for key_label, key_done in key_scenes.items():
+                        nums = sorted(int(n) for n in (key_done or []))
+                        if nums:
+                            s = ", ".join(str(n) for n in nums)
+                            lines.append(
+                                f"🎬 Tạo bằng <b>{html.escape(account_display(run))}</b> · "
+                                f"tài khoản <b>{html.escape(str(key_label))}</b> (cảnh {s})"
+                            )
+                    continue
                 lines.append(f"🎬 Tạo bằng <b>{html.escape(account_display(run))}</b> (cảnh {scenes})")
                 continue
             lines.append(f"👤 Tạo bằng tài khoản Flow: <b>{html.escape(account_display(run))}</b> (cảnh {scenes})")
@@ -150,7 +161,7 @@ def made_by_text(runs: list[dict[str, Any]]) -> str:
 
 
 def format_account_report(title: str, runs: list[dict[str, Any]]) -> str:
-    """HTML report of one Flow run: which accounts failed (and why), which ones made the video."""
+    """HTML report of one Flow/API run: which accounts failed (and why), which ones made the video."""
     failed = [run for run in runs if run.get("kind")]
     head = f"❗ {len(failed)}/{len(runs)} tài khoản lỗi" if failed else "không có tài khoản lỗi"
     lines = [f"👤 <b>Tài khoản Flow: {head}</b>", f"🎬 {html.escape(title[:150])}"]
@@ -161,11 +172,18 @@ def format_account_report(title: str, runs: list[dict[str, Any]]) -> str:
         kind = run.get("kind")
         if not kind:
             lines.append(f"✅ <b>{name}</b>: {made}")
-            continue
-        label = _ACCOUNT_FAILURE_LABELS.get(str(kind), _ACCOUNT_FAILURE_LABELS["other"])
-        lines.append(f"• <b>{name}</b>: {label} · {made}")
-        if run.get("error") and kind not in {"generation", "policy"}:  # those labels say it all
-            lines.append(f"   <i>{html.escape(str(run['error']))}</i>")
+        else:
+            label = _ACCOUNT_FAILURE_LABELS.get(str(kind), _ACCOUNT_FAILURE_LABELS["other"])
+            lines.append(f"• <b>{name}</b>: {label} · {made}")
+            if run.get("error") and kind not in {"generation", "policy"}:  # those labels say it all
+                lines.append(f"   <i>{html.escape(str(run['error']))}</i>")
+        key_scenes = run.get("key_scenes") or {}
+        if isinstance(key_scenes, dict) and key_scenes:
+            for key_label, key_done in key_scenes.items():
+                nums = sorted(int(n) for n in (key_done or []))
+                if nums:
+                    s = ", ".join(str(n) for n in nums)
+                    lines.append(f"   ↳ 🔑 <b>{html.escape(str(key_label))}</b>: cảnh {s}")
     return "\n".join(lines)[:3900]
 
 

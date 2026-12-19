@@ -174,6 +174,80 @@ class OmniVideoTests(unittest.TestCase):
         with patch.object(ov, "get_runtime_pref", side_effect=lambda n, d="": "flow" if n == "VIDEO_ENGINE" else d):
             self.assertFalse(ov.is_enabled())
 
+    def test_scene_clips_record_account_label_and_notifier_displays_it(self) -> None:
+        from core.tele.notifier import format_account_report, made_by_text
+
+        os.environ["GEMINI_API_KEY1"] = "AIzaSyAAAA1111"
+        os.environ["GEMINI_API_KEY1_EMAIL"] = "studio1@gmail.com"
+        os.environ["GEMINI_API_KEY2"] = "AIzaSyBBBB2222"
+        factory, _ = self._factory({
+            "AIzaSyAAAA1111": [_reply(), FakeAPIError("429 quota", 429)],
+            "AIzaSyBBBB2222": _reply(),
+        })
+        jobs = [(1, "cảnh 1 @khi", ["@khi"]), (2, "cảnh 2 @khi", ["@khi"])]
+        done, run = ov.generate_scene_clips(jobs, "vid", self.tmp, factory)
+        self.assertEqual(sorted(done), [1, 2])
+        self.assertEqual(
+            run["key_scenes"],
+            {"studio1@gmail.com (GEMINI_API_KEY1)": [1], "GEMINI_API_KEY2 (…2222)": [2]},
+        )
+        made = made_by_text([run])
+        self.assertIn("studio1@gmail.com (GEMINI_API_KEY1)", made)
+        self.assertIn("(cảnh 1)", made)
+        self.assertIn("GEMINI_API_KEY2 (…2222)", made)
+        self.assertIn("(cảnh 2)", made)
+        report = format_account_report("Khỉ tập gym", [run])
+        self.assertIn("studio1@gmail.com (GEMINI_API_KEY1)", report)
+        self.assertIn("GEMINI_API_KEY2 (…2222)", report)
+
+    def test_primary_key_preference_reorders_keys_and_telegram_flow_menu_controls_api(self) -> None:
+        import asyncio
+        from unittest.mock import AsyncMock, MagicMock
+
+        from core import config as app_config
+        from core.tele import flow_settings_bot as fsb
+
+        os.environ["GEMINI_API_KEY1"] = "AIzaSyAAAA1111"
+        os.environ["GEMINI_API_KEY2"] = "AIzaSyBBBB2222"
+        prefs_file = self.tmp / "runtime_prefs.json"
+
+        with patch.object(app_config, "RUNTIME_PREFS_FILE", prefs_file), \
+                patch.object(ov, "get_runtime_pref", side_effect=app_config.get_runtime_pref):
+            # Menu displays Gemini API settings and configured keys
+            text = fsb.menu_text()
+            self.assertIn("Nguồn tạo video", text)
+            self.assertIn("GEMINI_API_KEY1 (…1111)", text)
+            self.assertIn("GEMINI_API_KEY2 (…2222)", text)
+
+            # Selecting GEMINI_API_KEY2 as primary key via Telegram callback
+            query = MagicMock(
+                data="flowcfg:apikey:GEMINI_API_KEY2",
+                answer=AsyncMock(),
+                edit_message_text=AsyncMock(),
+            )
+            asyncio.run(fsb.handle_callback(query))
+            self.assertEqual(ov.api_key_entries()[0].env_name, "GEMINI_API_KEY2")
+
+            # Switching VIDEO_ENGINE to "flow" via Telegram callback
+            query2 = MagicMock(
+                data="flowcfg:set:VIDEO_ENGINE:1",
+                answer=AsyncMock(),
+                edit_message_text=AsyncMock(),
+            )
+            asyncio.run(fsb.handle_callback(query2))
+            self.assertEqual(ov.engine(), ov.ENGINE_FLOW)
+            self.assertFalse(ov.is_enabled())
+
+            # Resetting exhausted/dead key states via Telegram callback
+            ov._dead_keys.add("AIzaSyAAAA1111")
+            query3 = MagicMock(
+                data="flowcfg:apireset",
+                answer=AsyncMock(),
+                edit_message_text=AsyncMock(),
+            )
+            asyncio.run(fsb.handle_callback(query3))
+            self.assertEqual(ov._dead_keys, set())
+
 
 class ApiSceneJobsTests(unittest.TestCase):
     def test_scene_prompts_and_tags_match_what_flow_gets(self) -> None:

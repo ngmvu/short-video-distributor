@@ -99,21 +99,88 @@ def _speech_config_enabled() -> bool:
     return _pref("OMNI_SPEECH_CONFIG", "true").lower() not in {"0", "false", "no", "off"}
 
 
-def api_keys() -> list[str]:
-    """GEMINI_API_KEY, then GEMINI_API_KEY1, GEMINI_API_KEY2, … (also GEMINI_API_KEY_1 and comma lists)."""
-    numbered: list[tuple[int, str]] = []
+@dataclass(frozen=True)
+class ApiKeyEntry:
+    env_name: str
+    key: str
+    label: str
+
+
+def _key_label(env_name: str, key: str) -> str:
+    """Human-readable account label for an API key without exposing the full secret."""
+    base_env = env_name.split("#", 1)[0]
+    custom = (os.getenv(f"{base_env}_EMAIL") or os.getenv(f"{base_env}_LABEL") or "").strip()
+    tail = f"…{key[-4:]}" if len(key) >= 8 else ""
+    if custom:
+        return f"{custom} ({env_name})"
+    return f"{env_name} ({tail})" if tail else env_name
+
+
+def api_key_entries() -> list[ApiKeyEntry]:
+    """GEMINI_API_KEY, then GEMINI_API_KEY1, GEMINI_API_KEY2, … with env_name & safe account label.
+    Respects runtime pref OMNI_PRIMARY_KEY to move a chosen key to the front."""
+    numbered: list[tuple[int, str, str]] = []
     for name, value in os.environ.items():
         match = re.fullmatch(r"GEMINI_API_KEY_?(\d+)", name)
         if match:
-            numbered.append((int(match.group(1)), value))
-    raw_values = [os.getenv("GEMINI_API_KEY", "")] + [v for _, v in sorted(numbered)]
-    keys: list[str] = []
-    for raw in raw_values:
-        for part in str(raw or "").replace(";", ",").split(","):
-            key = part.strip()
-            if key and key not in keys:
-                keys.append(key)
-    return keys
+            numbered.append((int(match.group(1)), name, value))
+    raw_items: list[tuple[str, str]] = [("GEMINI_API_KEY", os.getenv("GEMINI_API_KEY", ""))] + [
+        (name, value) for _, name, value in sorted(numbered)
+    ]
+    entries: list[ApiKeyEntry] = []
+    seen_keys: set[str] = set()
+    for env_name, raw in raw_items:
+        parts = [p.strip() for p in str(raw or "").replace(";", ",").split(",") if p.strip()]
+        for idx, key in enumerate(parts, start=1):
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            name = f"{env_name}#{idx}" if len(parts) > 1 else env_name
+            entries.append(ApiKeyEntry(env_name=name, key=key, label=_key_label(name, key)))
+    primary = _pref("OMNI_PRIMARY_KEY", "")
+    if primary:
+        primary_upper = primary.upper()
+        for idx, entry in enumerate(entries):
+            if entry.env_name.upper() == primary_upper:
+                if idx > 0:
+                    entries.insert(0, entries.pop(idx))
+                break
+    return entries
+
+
+def api_keys() -> list[str]:
+    """GEMINI_API_KEY, then GEMINI_API_KEY1, GEMINI_API_KEY2, … (also GEMINI_API_KEY_1 and comma lists)."""
+    return [entry.key for entry in api_key_entries()]
+
+
+def key_statuses() -> list[dict[str, Any]]:
+    """Current status of every configured Gemini API key (for Telegram /flow display)."""
+    now = time.monotonic()
+    for key, until in list(_exhausted_keys.items()):
+        if until <= now:
+            _exhausted_keys.pop(key, None)
+    rows: list[dict[str, Any]] = []
+    for entry in api_key_entries():
+        if entry.key in _dead_keys:
+            status, cooldown_min = "dead", 0
+        elif entry.key in _exhausted_keys:
+            status = "cooldown"
+            cooldown_min = max(1, int((_exhausted_keys[entry.key] - now + 59) // 60))
+        else:
+            status, cooldown_min = "ok", 0
+        rows.append({
+            "env_name": entry.env_name,
+            "label": entry.label,
+            "status": status,
+            "cooldown_min": cooldown_min,
+        })
+    return rows
+
+
+def reset_key_states() -> None:
+    """Clear in-memory dead/cooldown flags so all configured API keys can be retried."""
+    _dead_keys.clear()
+    _exhausted_keys.clear()
 
 
 def _usable_keys() -> list[str]:
@@ -367,7 +434,9 @@ def generate_clip(scene_prompt: str, tags: list[str], destination: Path,
     Returns (path, key number). Raises OmniVideoError when every key failed."""
     global _speech_config_rejected
 
-    all_keys = api_keys()
+    entries = api_key_entries()
+    all_keys = [e.key for e in entries]
+    entry_by_key = {e.key: e for e in entries}
     keys = _usable_keys()
     if not keys:
         kind = "credit" if all_keys and len(_dead_keys) < len(all_keys) else "auth"
@@ -381,6 +450,8 @@ def generate_clip(scene_prompt: str, tags: list[str], destination: Path,
     kinds: list[str] = []
     for key in keys:
         number = all_keys.index(key) + 1
+        entry = entry_by_key.get(key)
+        key_tag = entry.label if entry else f"key #{number}"
         voices = speech_config(characters) if _speech_config_enabled() and not _speech_config_rejected else []
         try:
             client = factory(key, timeout_s)
@@ -397,7 +468,7 @@ def generate_clip(scene_prompt: str, tags: list[str], destination: Path,
                 note = " ".join(text_parts(interaction))[:200]
                 raise RuntimeError(f"API không trả video (status={_status(interaction) or '?'}) {note}".strip())
             _save_video(parts[0], destination, key)
-            LOGGER.info("🎬 Gemini API key #%d tạo xong %s.", number, destination.name)
+            LOGGER.info("🎬 Gemini API %s (key #%d) tạo xong %s.", key_tag, number, destination.name)
             return destination, number
         except Exception as exc:  # noqa: BLE001 — try the next key
             kind = _classify(exc)
@@ -407,8 +478,8 @@ def generate_clip(scene_prompt: str, tags: list[str], destination: Path,
             elif kind == "exhausted":
                 _exhausted_keys[key] = time.monotonic() + max(cooldown_s, _retry_after(exc))
             first_line = (str(exc).strip().splitlines() or [type(exc).__name__])[0][:160]
-            errors.append(f"key #{number}: {first_line}")
-            LOGGER.warning("Gemini API key #%d tạo video lỗi (%s): %s", number, kind, first_line)
+            errors.append(f"key #{number} ({key_tag}): {first_line}")
+            LOGGER.warning("Gemini API %s (key #%d) tạo video lỗi (%s): %s", key_tag, number, kind, first_line)
             if kind == "request":
                 break
     kind = "credit" if kinds and all(k in {"exhausted", "dead"} for k in kinds) and "exhausted" in kinds else (
@@ -427,15 +498,24 @@ def generate_scene_clips(
     """Blocking: jobs = [(scene number, prompt, @tags)] in order. Stops at the first scene the API
     can't make (Google Flow does the rest). Returns ({scene: clip}, account-run report)."""
     done: dict[int, Path] = {}
-    run: dict[str, Any] = {"profile": API_RUN_PROFILE, "email": f"{API_RUN_PROFILE} ({model_name()})",
-                           "requested": [n for n, _, _ in jobs], "done": [], "kind": "", "error": ""}
+    entries = api_key_entries()
+    key_scenes: dict[str, list[int]] = {}
+    run: dict[str, Any] = {
+        "profile": API_RUN_PROFILE,
+        "email": f"{API_RUN_PROFILE} ({model_name()})",
+        "requested": [n for n, _, _ in jobs],
+        "done": [],
+        "key_scenes": key_scenes,
+        "kind": "",
+        "error": "",
+    }
     for number, prompt, tags in jobs:
         if not prompt.strip():
             run.update(kind="other", error=f"Cảnh {number} không có prompt — để Google Flow làm.")
             break
         destination = downloads_dir / f"{base_name}-scene{number}.mp4"
         try:
-            generate_clip(prompt, tags, destination, client_factory)
+            _, key_number = generate_clip(prompt, tags, destination, client_factory)
         except OmniVideoError as exc:
             run.update(kind=exc.kind, error=f"Cảnh {number}: {exc}"[:300])
             break
@@ -445,4 +525,6 @@ def generate_scene_clips(
             break
         done[number] = destination
         run["done"].append(number)
+        key_label = entries[key_number - 1].label if 1 <= key_number <= len(entries) else f"key #{key_number}"
+        key_scenes.setdefault(key_label, []).append(number)
     return done, run

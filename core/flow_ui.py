@@ -25,6 +25,12 @@ LOGGER = logging.getLogger("short_video_distributor")
 # ---------------------------------------------------------------------------
 
 FLOW_SETTING_DEFAULTS: dict[str, str] = {
+    "VIDEO_ENGINE": "api_first",          # api_first (Gemini API -> Flow fallback) | flow (Flow only)
+    "OMNI_PRIMARY_KEY": "",               # env name of preferred GEMINI_API_KEY* (empty = .env order)
+    "OMNI_VIDEO_MODEL": "models/gemini-omni-1.2-flash",
+    "OMNI_VIDEO_RESOLUTION": "720p",      # 360p | 720p | 1080p | 4k
+    "OMNI_VIDEO_DURATION": "10s",         # 4s | 5s | 6s | 8s | 10s
+    "OMNI_SPEECH_CONFIG": "true",         # true | false
     "FLOW_GENERATION_MODE": "scene",      # scene = paste each scene, Agent OFF | agent = Flow Agent
     "FLOW_INPUT_MODE": "ingredients",     # ingredients (Thành phần) | frames (Khung hình)
     "FLOW_ASPECT_RATIO": "9:16",          # 9:16 | 16:9
@@ -41,6 +47,11 @@ FLOW_SETTING_DEFAULTS: dict[str, str] = {
 }
 
 FLOW_SETTING_CHOICES: dict[str, list[str]] = {
+    "VIDEO_ENGINE": ["api_first", "flow"],
+    "OMNI_VIDEO_MODEL": ["models/gemini-omni-1.2-flash"],
+    "OMNI_VIDEO_RESOLUTION": ["360p", "720p", "1080p", "4k"],
+    "OMNI_VIDEO_DURATION": ["10s", "8s", "6s", "5s", "4s"],
+    "OMNI_SPEECH_CONFIG": ["true", "false"],
     "FLOW_GENERATION_MODE": ["scene", "agent"],
     "FLOW_INPUT_MODE": ["ingredients", "frames"],
     "FLOW_ASPECT_RATIO": ["9:16", "16:9"],
@@ -57,6 +68,24 @@ FLOW_SETTING_CHOICES: dict[str, list[str]] = {
 
 # (key, label, help, {value: display label}) — shared by the dashboard page and Telegram /flow.
 FLOW_SETTINGS_FORM: tuple[tuple[str, str, str, dict[str, str]], ...] = (
+    ("VIDEO_ENGINE", "Nguồn tạo video",
+     "api_first = tạo bằng Gemini API (google-genai) trước, lỗi/hết quota mới chuyển Google Flow; flow = chỉ dùng Google Flow.",
+     {"api_first": "Gemini API trước → Flow", "flow": "Chỉ Google Flow"}),
+    ("OMNI_PRIMARY_KEY", "API: Tài khoản/Key ưu tiên",
+     "Chọn GEMINI_API_KEY dùng TRƯỚC khi tạo video bằng API; hết quota tự chuyển key kế tiếp. Để trống = theo thứ tự .env.",
+     {"": "Mặc định (.env)"}),
+    ("OMNI_VIDEO_MODEL", "API: Model tạo video",
+     "Model Gemini Interactions dùng để tạo video.",
+     {}),
+    ("OMNI_VIDEO_RESOLUTION", "API: Độ phân giải",
+     "Độ phân giải video khi tạo bằng Gemini API.",
+     {}),
+    ("OMNI_VIDEO_DURATION", "API: Thời lượng cảnh",
+     "Thời lượng mỗi cảnh khi tạo bằng Gemini API.",
+     {}),
+    ("OMNI_SPEECH_CONFIG", "API: Gửi giọng nhân vật",
+     "Gửi cấu hình giọng nhân vật qua generation_config.speech_config.",
+     {"true": "Bật", "false": "Tắt"}),
     ("FLOW_GENERATION_MODE", "Chế độ tạo", "scene = tắt Agent, dán từng cảnh; agent = để Flow Agent tự làm cả kịch bản.",
      {"scene": "scene — tắt Agent, dán từng cảnh", "agent": "agent — Flow Agent"}),
     ("FLOW_INPUT_MODE", "Kiểu đầu vào", "", {"ingredients": "Thành phần (Ingredients)", "frames": "Khung hình (Frames)"}),
