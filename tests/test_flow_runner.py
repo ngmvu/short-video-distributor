@@ -595,6 +595,7 @@ class FlowPolicyRewriteRetryTests(unittest.TestCase):
                 return clip_ok
 
             with patch.object(fr, "list_flow_profiles", return_value=profiles), \
+                    patch.object(fr.omni_video, "is_enabled", return_value=False), \
                     patch.object(fr, "async_playwright", return_value=fake_pw_cm), \
                     patch.object(fr, "_generate_one_clip", side_effect=fake_generate_one_clip), \
                     patch.object(flow_ui, "flow_settings", return_value=flow_ui.FlowSettings(

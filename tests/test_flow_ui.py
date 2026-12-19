@@ -283,8 +283,9 @@ class FlowCreditsTests(unittest.TestCase):
 class ProfileFailoverTests(unittest.TestCase):
     """Any error on one account (unusual activity, timeouts...) -> next account renders the rest."""
 
-    def _run(self, failures: dict):
+    def _run(self, failures: dict, api_scenes: tuple[int, ...] = ()):
         import asyncio
+        from unittest.mock import AsyncMock
         import tempfile
         from pathlib import Path
 
@@ -343,7 +344,13 @@ class ProfileFailoverTests(unittest.TestCase):
                 for i in (1, 2, 3)
             ],
         }
+        api_clips = {}
+        for scene in api_scenes:  # made by 🎬 Gemini API before Flow
+            api_clips[scene] = tmp / f"api-scene{scene}.mp4"
+            api_clips[scene].write_bytes(f"api-{scene}".encode())
+        api_result = (api_clips, 3) if api_scenes else ({}, 0)
         with patch.object(fr, "list_flow_profiles", return_value=profiles), \
+                patch.object(fr, "_api_first_clips", AsyncMock(return_value=api_result)), \
                 patch.object(fr, "async_playwright", lambda: FakePlaywright()), \
                 patch.object(fr, "_generate_one_clip", fake_clip), \
                 patch.object(fr, "ensure_storage"), \
@@ -358,6 +365,16 @@ class ProfileFailoverTests(unittest.TestCase):
         calls, clips = self._run({("d", 2): FlowGenerationFailedError("unusual activity")})
         self.assertEqual(calls, [("d", 1), ("d", 2), ("a", 2), ("a", 3)])
         self.assertEqual([c.read_bytes().decode() for c in clips], ["d-1", "a-2", "a-3"])
+
+    def test_scenes_made_by_gemini_api_are_kept_and_flow_does_the_rest(self) -> None:
+        calls, clips = self._run({}, api_scenes=(1,))
+        self.assertEqual(calls, [("d", 2), ("d", 3)])
+        self.assertEqual([c.read_bytes().decode() for c in clips], ["api-1", "d-2", "d-3"])
+
+    def test_every_scene_from_gemini_api_skips_flow(self) -> None:
+        calls, clips = self._run({}, api_scenes=(1, 2, 3))
+        self.assertEqual(calls, [])
+        self.assertEqual([c.read_bytes().decode() for c in clips], ["api-1", "api-2", "api-3"])
 
     def test_each_account_result_is_recorded_for_the_report(self) -> None:
         from core import flow_runner as fr

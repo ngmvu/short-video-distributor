@@ -20,6 +20,7 @@ from playwright.async_api import async_playwright
 
 from core import flow_ui
 from core.config import DOWNLOADS_DIR, STORAGE_DIR, get_runtime_pref, get_setting, setting_path
+from core.gemini import omni_video
 from core.gemini.idea_generator import format_five_part_script, format_flow_agent_prompt
 from core.storage import (
     APPROVED_QUEUE_FILE,
@@ -2057,13 +2058,61 @@ def _extract_scene_number_from_clip_path(clip_path: Path, fallback: int) -> int:
     return fallback
 
 
+def api_scene_jobs(idea: dict[str, Any]) -> list[tuple[int, str, list[str]]]:
+    """[(scene number, prompt, @tags)] for core.gemini.omni_video — the same scene prompts Flow gets."""
+    scenes = [scene for scene in idea.get("scenes", []) if isinstance(scene, dict)]
+    all_tags = _idea_character_tags(idea)
+    agent_text = str(idea.get("agent_prompt") or "").strip()
+    if agent_text:  # /agent: one free-text story split into N parts
+        total = len(scenes) or 1
+
+        def part_prompt(n: int) -> str:
+            if total == 1:
+                return agent_text
+            follow = f", continuing naturally from part {n - 1}" if n > 1 else ""
+            return (f"This clip is part {n} of {total} of one continuous story; render ONLY part {n}"
+                    f"{follow}.\n{agent_text}")
+
+        return [(n, part_prompt(n), all_tags) for n in range(1, total + 1)]
+    if not scenes:
+        return [(1, _combined_video_prompt(idea), all_tags)]
+    return [
+        (n, _scene_video_prompt(idea, scene), _scene_character_tags(scene) or all_tags)
+        for n, scene in enumerate(scenes, start=1)
+    ]
+
+
+async def _api_first_clips(
+    item_id: str, idea: dict[str, Any], account_runs: list[dict[str, Any]]
+) -> tuple[dict[int, Path], int]:
+    """🎬 Gemini API before Google Flow: ({scene: clip} it made, number of scenes asked)."""
+    if not omni_video.is_enabled():
+        return {}, 0
+    jobs = api_scene_jobs(idea)
+    LOGGER.info("🎬 Thử tạo %d cảnh bằng Gemini API (%s) trước Google Flow cho '%s'...",
+                len(jobs), omni_video.model_name(), idea.get("title", item_id))
+    done, run = await asyncio.to_thread(
+        omni_video.generate_scene_clips, jobs, _safe_filename(idea["title"], item_id), DOWNLOADS_DIR
+    )
+    account_runs.append(run)
+    if len(done) < len(jobs):
+        LOGGER.warning("Gemini API làm được %d/%d cảnh (%s) — chuyển sang Google Flow.",
+                       len(done), len(jobs), run.get("error") or "?")
+    return done, len(jobs)
+
+
 async def generate_video_clips(item_id: str, idea: dict[str, Any]) -> list[Path]:
-    """Generate video on Google Flow across one or multiple account profiles with scene-level handover."""
+    """Generate the video: 🎬 Gemini API first (core.gemini.omni_video, every GEMINI_API_KEY*), then
+    Google Flow across one or multiple account profiles with scene-level handover for what is left."""
     global _active_profile_name
     ensure_storage()
     _last_scene_failures[item_id] = []
     account_runs: list[dict[str, Any]] = []
     _last_account_runs[item_id] = account_runs
+
+    api_clips, api_asked = await _api_first_clips(item_id, idea, account_runs)
+    if api_asked and len(api_clips) == api_asked:
+        return _dedupe_clip_files([api_clips[n] for n in sorted(api_clips)])
 
     profiles = list_flow_profiles()
     if not profiles or not profiles[0].auth_file.is_file():
@@ -2087,7 +2136,9 @@ async def generate_video_clips(item_id: str, idea: dict[str, Any]) -> list[Path]
     base_name = _safe_filename(idea["title"], item_id)
 
     total_scenes = len(scenes) if (mode != "combined" and scenes) else 1
-    completed_scene_clips: dict[int, Path] = {}
+    # Scenes the Gemini API already made stay; Flow only renders the missing ones. (A combined
+    # Flow video is one clip for the whole story, so partial API scenes can't be reused there.)
+    completed_scene_clips: dict[int, Path] = dict(api_clips) if api_asked == total_scenes else {}
     last_error: Exception | None = None
 
     async with async_playwright() as playwright:

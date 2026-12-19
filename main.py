@@ -143,7 +143,8 @@ async def _process_one(
             await bot.send_message(
                 chat_id=get_setting("TELEGRAM_CHAT_ID"),
                 text=(
-                    f"🎬 Đang mở Google Flow tạo video cho: *{idea.get('title', item_id)}*...\n"
+                    f"🎬 Đang tạo video cho: *{idea.get('title', item_id)}* "
+                    f"(Gemini API trước, hết key / lỗi thì mở Google Flow)...\n"
                     f"(Hệ thống sẽ ghép các Scene và gửi lại video sau khi render)"
                 ),
                 parse_mode=ParseMode.MARKDOWN,

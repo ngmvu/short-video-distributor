@@ -142,6 +142,9 @@ def made_by_text(runs: list[dict[str, Any]]) -> str:
         done = sorted(int(n) for n in (run.get("done") or []))
         if done:
             scenes = ", ".join(str(n) for n in done)
+            if run.get("profile") == "Gemini API":  # core.gemini.omni_video, before Google Flow
+                lines.append(f"🎬 Tạo bằng <b>{html.escape(account_display(run))}</b> (cảnh {scenes})")
+                continue
             lines.append(f"👤 Tạo bằng tài khoản Flow: <b>{html.escape(account_display(run))}</b> (cảnh {scenes})")
     return "\n".join(lines)
 
