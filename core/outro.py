@@ -24,6 +24,7 @@ LOGGER = logging.getLogger("short_video_distributor.outro")
 OUTRO_SEARCH_DIR = ROOT_DIR / "video-hai-two-shot-creator"
 CACHE_DIR = STORAGE_DIR / "outro"
 OUTRO_SUFFIX = "-outro"
+MIN_YOUTUBE_OUTRO_SECONDS = 15.0
 
 
 class OutroError(RuntimeError):
@@ -91,6 +92,17 @@ def _probe(path: Path) -> dict:
         "has_audio": any(s.get("codec_type") == "audio" for s in data.get("streams", [])),
         "duration": float(data.get("format", {}).get("duration") or 0),
     }
+
+
+def video_duration(path: Path) -> float | None:
+    """Duration of a video file in seconds, or None if missing/unreadable."""
+    path = Path(path)
+    if not path.is_file():
+        return None
+    try:
+        return float(_probe(path)["duration"])
+    except OutroError:
+        return None
 
 
 def append_outro(video: Path, outro: Path | None = None, dst: Path | None = None) -> Path:

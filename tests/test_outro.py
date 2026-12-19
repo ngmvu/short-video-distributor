@@ -87,6 +87,22 @@ class ScheduledOutroTests(unittest.TestCase):
         with patch("core.outro.append_outro", side_effect=outro.OutroError("no outro")):
             self.assertEqual(ps.add_outro(video, {}), (video, False))
 
+    def test_youtube_skips_outro_when_video_under_15_seconds(self) -> None:
+        video = Path("short_clip.mp4")
+        with patch("core.outro.video_duration", return_value=14.9), \
+                patch("core.outro.append_outro", return_value=Path("short_clip-outro.mp4")) as append:
+            self.assertEqual(ps.add_outro(video, {"append_outro": True}, platform="youtube"), (video, False))
+        append.assert_not_called()
+
+        # 15s or longer still appends the subscribe outro for YouTube
+        with patch("core.outro.video_duration", return_value=15.0), \
+                patch("core.outro.append_outro", return_value=Path("short_clip-outro.mp4")) as append:
+            self.assertEqual(
+                ps.add_outro(video, {"append_outro": True}, platform="youtube"),
+                (Path("short_clip-outro.mp4"), True),
+            )
+        append.assert_called_once_with(video)
+
 
 if __name__ == "__main__":
     unittest.main()
