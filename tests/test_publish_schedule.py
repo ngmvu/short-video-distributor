@@ -809,31 +809,77 @@ class KidsScheduleTests(StorageIsolation):
         query.answer = AsyncMock()
         query.edit_message_text = AsyncMock()
         query.message.chat_id = 42
+        query.message.reply_text = AsyncMock()
         query.get_bot.return_value = bot
         return query
 
-    def test_toggle_kids_slot_and_language(self) -> None:
-        ps.update_config(slots=["07:00", "19:00"])
-        _run(schedule_bot.handle_callback(self._query("lich:kslot:0700")))
-        config = ps.load_config()
-        self.assertEqual(ps.kids_slots(config), ["07:00"])
-        self.assertTrue(ps.is_kids_slot(config, _at(7, 0)))
-        self.assertFalse(ps.is_kids_slot(config, _at(19, 0)))
-        _run(schedule_bot.handle_callback(self._query("lich:klang")))
-        self.assertEqual(ps.kids_language(ps.load_config()), "vi")
-        text = schedule_bot.config_text(ps.load_config())
-        self.assertIn("Khung video thiếu nhi", text)
-        self.assertIn("07:00", text)
-        labels = [b.text for row in schedule_bot.config_markup(ps.load_config()).inline_keyboard for b in row]
-        self.assertIn("🧒 07:00 ✅", labels)
-        self.assertIn("🧒 19:00 ⬜", labels)
-        _run(schedule_bot.handle_callback(self._query("lich:kslot:0700")))
-        self.assertEqual(ps.kids_slots(ps.load_config()), [])
+    def test_kids_schedule_is_separate_from_the_comedy_one(self) -> None:
+        ps.update_config(enabled=True, slots=["19:00"])
+        with ps.lane(ps.LANE_KIDS):
+            self.assertEqual(ps.load_config()["slots"], [])  # its own file
+            ps.update_config(enabled=True, slots=["07:00"])
+            self.assertTrue(ps.config_file().name.endswith("_kids.json"))
+        self.assertEqual(ps.load_config()["slots"], ["19:00"])
+        with ps.lane(ps.LANE_KIDS):
+            self.assertEqual(ps.load_config()["slots"], ["07:00"])
+            self.assertEqual(ps.load_config()["meme"], "off")
 
-    def test_kids_slot_schedule_has_no_outro_no_meme(self) -> None:
-        ps.update_config(slots=["07:00", "19:00"], kids_slots=["07:00"], meme="auto", youtube_outro=True)
-        kids_block = ps.schedule_for(_at(7, 0))
+    def test_kids_menu_buttons_use_the_kids_prefix(self) -> None:
+        with ps.lane(ps.LANE_KIDS):
+            ps.update_config(slots=["07:00"])
+        query = self._query("lichk:klang")
+        _run(schedule_bot.handle_callback(query))
+        with ps.lane(ps.LANE_KIDS):
+            config = ps.load_config()
+            self.assertEqual(ps.kids_language(config), "vi")
+            text = schedule_bot.config_text(config)
+            data = [b.callback_data for row in schedule_bot.config_markup(config).inline_keyboard for b in row]
+        self.assertIn("Lịch thiếu nhi", text)
+        self.assertIn("Made for kids", text)
+        self.assertIn("lichk:know", data)
+        self.assertIn("lichk:toggle", data)
+        self.assertFalse(any(d.startswith("lich:") for d in data))
+        self.assertFalse(any("outro" in d or d.startswith("meme:") for d in data))
+        self.assertEqual(ps.kids_language(ps.load_config()), "mix")  # comedy file untouched
+
+    def test_comedy_slot_mode_toggles_monkey_only(self) -> None:
+        ps.update_config(slots=["11:30", "19:00"])
+        _run(schedule_bot.handle_callback(self._query("lich:mode:1130")))
+        config = ps.load_config()
+        self.assertEqual(ps.monkey_only_slots(config), ["11:30"])
+        self.assertTrue(ps.is_monkey_only_slot(config, _at(11, 30)))
+        self.assertFalse(ps.is_monkey_only_slot(config, _at(19, 0)))
+        labels = [b.text for row in schedule_bot.config_markup(config).inline_keyboard for b in row]
+        self.assertIn("🐒 11:30", labels)
+        self.assertIn("🗣️ 19:00", labels)
+        self.assertIn("chỉ khỉ", schedule_bot.config_text(config))
+
+    def test_monkey_only_slot_is_written_silent_by_antigravity(self) -> None:
+        from core import antigravity_bridge as ag
+
+        ps.update_config(enabled=True, slots=["11:30"], monkey_only_slots=["11:30"], ideas_per_slot=1, topic="đi chợ")
+        bot = MagicMock()
+        bot.send_message = AsyncMock()
+        silent = ag.normalize_antigravity_ideas({
+            "title": "Khỉ đi chợ", "remake_mode": "silent_monkey",
+            "scenes": [{"prompt": "OUTFIT LOCK (@khi): apron. @khi picks fruit.", "lines": []}],
+        })
+        with patch.object(ag, "is_bridge_configured", return_value=True), \
+                patch.object(ag, "generate_ideas_with_antigravity", return_value=silent) as writer, \
+                patch("core.gemini.idea_generator.generate_skill_ideas") as gemini, \
+                patch("core.tele.notifier.send_raw_prompts", new=AsyncMock()):
+            self.assertEqual(_run(schedule_bot.generate_for_slot(bot, _at(11, 30))), 1)
+        gemini.assert_not_called()
+        self.assertEqual(writer.call_args.args[-1], ag.REMAKE_MODE_SILENT_MONKEY)
+
+    def test_kids_lane_schedule_has_no_outro_no_meme(self) -> None:
+        ps.update_config(slots=["19:00"], meme="auto", youtube_outro=True)
+        with ps.lane(ps.LANE_KIDS):
+            ps.update_config(slots=["07:00"], youtube_outro=True)
+            kids_block = ps.schedule_for(_at(7, 0))
         self.assertTrue(kids_block["kids"])
+        self.assertEqual(kids_block["lane"], "kids")
+        self.assertEqual(ps.item_lane(kids_block), "kids")
         self.assertEqual(kids_block["meme"], "off")
         self.assertFalse(any(kids_block["outro"].values()))
         comedy_block = ps.schedule_for(_at(19, 0))
@@ -841,11 +887,11 @@ class KidsScheduleTests(StorageIsolation):
         self.assertEqual(comedy_block["meme"], "auto")
         self.assertTrue(comedy_block["outro"]["youtube"])
 
-    def test_kids_slot_is_written_by_antigravity_kids_skill(self) -> None:
+    def test_kids_lane_is_written_by_antigravity_kids_skill(self) -> None:
         from core import antigravity_bridge as ag
 
-        ps.update_config(enabled=True, slots=["07:00"], kids_slots=["07:00"], ideas_per_slot=2,
-                         kids_language="en")
+        with ps.lane(ps.LANE_KIDS):
+            ps.update_config(enabled=True, slots=["07:00"], ideas_per_slot=2, kids_language="en")
         bot = MagicMock()
         bot.send_message = AsyncMock()
         with patch.object(ag, "is_bridge_configured", return_value=True), \
@@ -854,36 +900,51 @@ class KidsScheduleTests(StorageIsolation):
                 patch.object(ag, "generate_ideas_with_antigravity") as comedy_writer, \
                 patch("core.gemini.idea_generator.generate_skill_ideas") as gemini, \
                 patch("core.tele.notifier.send_raw_prompts", new=AsyncMock()):
-            sent = _run(schedule_bot.generate_for_slot(bot, _at(7, 0)))
-        self.assertEqual(sent, 2)
+            async def scenario() -> None:
+                await schedule_bot.tick(bot, _at(5, 30))  # 07:00 − 15' − 60' − 15'
+                await asyncio.gather(*schedule_bot._background_tasks)
+
+            _run(scenario())
         comedy_writer.assert_not_called()
         gemini.assert_not_called()
         self.assertEqual(kids_writer.call_args.args[0], 2)
         self.assertEqual(kids_writer.call_args.args[-1], "en")
         drafts = json.loads(self.drafts.read_text(encoding="utf-8"))
-        self.assertTrue(all(d["schedule"]["kids"] for d in drafts))
-        self.assertTrue(all(d["schedule"]["meme"] == "off" for d in drafts))
+        self.assertTrue(all(d["schedule"]["lane"] == "kids" for d in drafts))
         markup = bot.send_message.await_args_list[0].kwargs["reply_markup"]
-        labels = [b.text for row in markup.inline_keyboard for b in row]
-        self.assertFalse(any("Meme" in label for label in labels))
+        data = [b.callback_data for row in markup.inline_keyboard for b in row]
+        self.assertTrue(data[0].startswith("lichk:ok:"))
+        self.assertFalse(any(d.startswith("meme:") for d in data))
+        with ps.lane(ps.LANE_KIDS):
+            self.assertEqual(len(next(iter(ps.load_config()["batches"].values()))["draft_ids"]), 2)
+        self.assertEqual(ps.load_config()["batches"], {})  # comedy lane untouched
+        # each schedule's plan only lists its own videos
+        with ps.lane(ps.LANE_KIDS):
+            self.assertTrue(any(row["candidates"] for row in ps.slot_plan(now=_at(6, 0))))
+        self.assertFalse(any(row["candidates"] for row in ps.slot_plan(now=_at(6, 0))))
 
-    def test_kids_slot_without_antigravity_reports_error(self) -> None:
+    def test_kids_lane_without_antigravity_reports_error(self) -> None:
         from core import antigravity_bridge as ag
 
-        ps.update_config(enabled=True, slots=["07:00"], kids_slots=["07:00"])
         bot = MagicMock()
         bot.send_message = AsyncMock()
-        with patch.object(ag, "is_bridge_configured", return_value=False), \
-                patch("core.gemini.idea_generator.generate_skill_ideas") as gemini:
-            self.assertEqual(_run(schedule_bot.generate_for_slot(bot, _at(7, 0))), 0)
+        with ps.lane(ps.LANE_KIDS):
+            ps.update_config(enabled=True, slots=["07:00"])
+            with patch.object(ag, "is_bridge_configured", return_value=False), \
+                    patch("core.gemini.idea_generator.generate_skill_ideas") as gemini:
+                self.assertEqual(_run(schedule_bot.generate_for_slot(bot, _at(7, 0))), 0)
         gemini.assert_not_called()
         self.assertIn("thiếu nhi", bot.send_message.await_args.kwargs["text"])
+        self.assertIn("lichk:retry", str(bot.send_message.await_args.kwargs["reply_markup"]))
 
-    def test_comedy_write_now_skips_kids_slot(self) -> None:
-        ps.update_config(enabled=True, slots=["07:00"], kids_slots=["07:00"])
-        query = self._query("lich:now", MagicMock())
-        _run(schedule_bot.handle_callback(query))
-        self.assertTrue(query.answer.await_args.kwargs.get("show_alert"))
+    def test_kids_slot_text_input_goes_to_kids_lane(self) -> None:
+        _run(schedule_bot.handle_callback(self._query("lichk:add")))
+        message = MagicMock(chat_id=42)
+        message.reply_text = AsyncMock()
+        self.assertTrue(_run(schedule_bot.handle_text(message, "07:00")))
+        with ps.lane(ps.LANE_KIDS):
+            self.assertEqual(ps.load_config()["slots"], ["07:00"])
+        self.assertEqual(ps.load_config()["slots"], [])
 
     def test_kids_video_logo_is_erased_never_stickered(self) -> None:
         from core import watermark

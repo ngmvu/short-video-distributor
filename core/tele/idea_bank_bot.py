@@ -467,16 +467,17 @@ def kids_menu_text() -> str:
         )
     except Exception:  # noqa: BLE001
         project_line = "🎬 Project Flow thiếu nhi: chưa đọc được cấu hình tài khoản Flow"
-    config = ps.load_config()
-    slots = ps.kids_slots(config)
+    with ps.lane(ps.LANE_KIDS):  # 🧒 Lịch thiếu nhi has its own config
+        config = ps.load_config()
+    slots = config.get("slots", [])
     return "\n".join([
         f"🧒 <b>Video thiếu nhi</b> — nhân vật <b>{html.escape(kids.baby_tag())}</b>, "
         "🤖 Antigravity tự nghĩ nội dung (bé học thói quen tốt / bé kể cổ tích), chỉ tạo bằng Google Flow.",
         project_line,
-        "🗓 Khung đăng thiếu nhi: "
+        "🧒 Lịch thiếu nhi: "
         + (f"<b>{', '.join(slots)}</b> · {ps.KIDS_LANGUAGE_LABELS[ps.kids_language(config)]}"
-           + (" (lịch đang BẬT)" if config.get("enabled") else " (⚪ lịch đang TẮT)")
-           if slots else "<b>chưa có</b> — vào 🗓 Lịch đăng, bấm 🧒 trên giờ muốn đăng video thiếu nhi"),
+           + (" (🟢 đang BẬT)" if config.get("enabled") else " (⚪ đang TẮT)")
+           if slots else "<b>chưa có giờ đăng</b> — bấm 🗓 Lịch thiếu nhi → ➕ Thêm giờ"),
         f"📚 Đã làm <b>{len(kids.load_history())}</b> video (không lặp lại chủ đề cũ).",
         "",
         "Chọn ngôn ngữ để Antigravity nghĩ ngay 2 kịch bản, hoặc gõ <code>/kids en brush teeth</code> "
@@ -491,7 +492,7 @@ def kids_menu_markup() -> InlineKeyboardMarkup:
             InlineKeyboardButton("🇻🇳 Tự nghĩ — Tiếng Việt", callback_data=f"{p}kidsidea:vi"),
             InlineKeyboardButton("🇬🇧 Tự nghĩ — English", callback_data=f"{p}kidsidea:en"),
         ],
-        [InlineKeyboardButton("🗓 Lịch đăng thiếu nhi", callback_data="lich:show")],
+        [InlineKeyboardButton("🗓 Lịch thiếu nhi", callback_data="lichk:show")],
     ])
 
 

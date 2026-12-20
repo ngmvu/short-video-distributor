@@ -1,4 +1,7 @@
-"""Telegram "🗓 Lịch đăng" (/lich) — daily auto-publish slots for YouTube.
+"""Telegram "🗓 Lịch khỉ & người" (/lich) and "🧒 Lịch thiếu nhi" (/lich_kids) — daily auto-publish slots.
+
+Two separate schedules (core.publish_schedule lanes): callbacks "lich:…" act on the comedy lane
+(each slot 🗣️ khỉ + người or 🐒 chỉ khỉ), "lichk:…" on the kids lane (@baby, Antigravity, Flow only).
 
 Config view: on/off, post times (➕ add by typing "11:30 19:00", tap a time to remove), how long
 before the slot Gemini writes ideas, ideas per slot, optional topic, remove logo ✦.
@@ -30,11 +33,18 @@ from core.storage import append_pending_draft, enqueue_draft_with_options
 LOGGER = logging.getLogger("short_video_distributor.schedule_bot")
 COMMANDS = ["lich", "lich_dang", "schedule"]
 CALLBACK_PREFIX = "lich:"
+KIDS_PREFIX = "lichk:"
+KIDS_COMMANDS = ["lich_kids", "lichkids", "lich_thieunhi"]
 _waiting: dict[str, str] = {}  # chat_id -> "slots" | "topic"
 _running: set[str] = set()  # publish keys being generated (double-tap / double-tick guard)
 _background_tasks: set[asyncio.Task[None]] = set()
 GENERATE_ATTEMPTS = 3  # Gemini 503/504 overloads usually clear within minutes
 RETRY_DELAY_SECONDS = 600
+
+
+def _p() -> str:
+    """Callback prefix of the active lane."""
+    return KIDS_PREFIX if ps.is_kids_lane() else CALLBACK_PREFIX
 
 
 def _auto_label(minutes: Any) -> str:
@@ -119,7 +129,7 @@ def writer_label() -> str:
     return "🤖 Antigravity" if ag.is_bridge_configured() else "✨ Gemini (🤖 Antigravity chưa kết nối)"
 
 
-def _timing_line(config: dict[str, Any], writer: str, now: datetime | None = None) -> str:
+def _timing_line(config: dict[str, Any], writer: str, now: datetime | None = None, verb: str = "quét + viết") -> str:
     """'⏱ Khung 11:00: 10:00 viết → ~10:15 gửi Tele → 10:45 chốt → 🎬 15' tạo video → 11:00 đăng'."""
     upcoming = ps.upcoming_posts(config, now)
     if upcoming:
@@ -135,28 +145,65 @@ def _timing_line(config: dict[str, Any], writer: str, now: datetime | None = Non
             f"bạn duyệt trước <b>{chot:%H:%M}</b> ({ps.make_minutes(config)}' tạo video) để đăng đúng giờ"
         )
     return (
-        f"⏱ Khung <b>{publish_at:%H:%M}</b>: {start:%H:%M} {writer} quét + viết → ~<b>{ready:%H:%M}</b> gửi Tele → "
+        f"⏱ Khung <b>{publish_at:%H:%M}</b>: {start:%H:%M} {writer} {verb} → ~<b>{ready:%H:%M}</b> gửi Tele → "
         f"<b>{chot:%H:%M}</b> chốt (tự duyệt nếu chưa bấm) → 🎬 {ps.make_minutes(config)}' tạo video → "
         f"<b>{publish_at:%H:%M}</b> đăng"
     )
 
 
-def _kids_line(config: dict[str, Any]) -> str:
-    slots = ps.kids_slots(config)
+def _mode_line(config: dict[str, Any]) -> str:
+    """🎭 Comedy lane: which slots are 🗣️ khỉ + người and which 🐒 chỉ khỉ (silent)."""
+    monkey = ps.monkey_only_slots(config)
+    dialogue = [slot for slot in config.get("slots", []) if slot not in monkey]
     return (
-        "🧒 Khung video thiếu nhi (@baby, 🤖 Antigravity tự nghĩ, chỉ Google Flow): "
-        + (f"<b>{', '.join(slots)}</b> · {ps.KIDS_LANGUAGE_LABELS[ps.kids_language(config)]} — "
-           "YouTube Made for kids, không outro khỉ, không meme, chỉ xóa logo"
-           if slots else "<b>chưa có</b> — bấm 🧒 trên giờ muốn làm video thiếu nhi")
+        f"🎭 Nội dung: 🗣️ khỉ + người <b>{', '.join(dialogue) or '—'}</b> · "
+        f"🐒 chỉ khỉ (kịch không lời, 🤖 Antigravity viết) <b>{', '.join(monkey) or '—'}</b> — bấm 🗣️/🐒 trên giờ để đổi"
     )
 
 
+def _kids_config_text(config: dict[str, Any], now: datetime | None = None) -> str:
+    from core import kids
+
+    on = config.get("enabled")
+    slots = ", ".join(config.get("slots", [])) or "chưa có — bấm ➕ Thêm giờ"
+    lines = [
+        f"🧒 <b>Lịch thiếu nhi</b> ({html.escape(kids.baby_tag())} · {ps.platforms_label(config)}) — "
+        + ("🟢 ĐANG BẬT" if on else "⚪ ĐANG TẮT"),
+        f"⏰ Giờ đăng mỗi ngày: <b>{html.escape(slots)}</b>",
+        _timing_line(config, "🤖 Antigravity", now, verb="nghĩ + viết"),
+        f"💡 Số kịch bản mỗi khung: <b>{config.get('ideas_per_slot')}</b> (bạn chọn 1 để duyệt)",
+        f"🌐 Ngôn ngữ: <b>{ps.KIDS_LANGUAGE_LABELS[ps.kids_language(config)]}</b>",
+        "📚 Nội dung: 🤖 Antigravity tự nghĩ (bé học thói quen tốt / bé kể cổ tích) theo "
+        f"<code>video-kids-baby-creator/SKILL.md</code>, không lặp {len(kids.load_history())} video đã làm",
+        "🎬 Tạo bằng Google Flow (project thiếu nhi riêng) — không dùng Gemini API key",
+        "🧽 Logo ✦: chỉ xóa (không dán nhãn khỉ &amp; chú) — không xóa được thì không đăng",
+        "▶️ YouTube tự bật <b>Made for kids</b> · không outro mời đăng ký · không meme",
+        _platform_line(config, "youtube"),
+        _platform_line(config, "facebook"),
+        _platform_line(config, "tiktok"),
+        f"🤖 Tự duyệt: bạn có <b>{_auto_label(config.get('auto_approve_minutes'))}</b> để chọn; tới giờ chốt chưa bấm → "
+        "tự duyệt kịch bản điểm cao nhất"
+        if ps.auto_minutes(config) > 0
+        else f"🤖 Tự duyệt: <b>Tắt</b> — kịch bản gửi trước giờ đăng <b>{config.get('lead_hours')} tiếng</b>, chờ bạn duyệt",
+    ]
+    upcoming = ps.upcoming_posts(config, now)
+    if on and upcoming:
+        publish_at, generate_at = upcoming[0]
+        lines.append(
+            f"\n➡️ Lần tới: viết kịch bản lúc <b>{generate_at:%H:%M %d/%m}</b> cho bài đăng "
+            f"<b>{ps.describe_time(publish_at.isoformat())}</b>."
+        )
+    return "\n".join(lines)
+
+
 def config_text(config: dict[str, Any], now: datetime | None = None) -> str:
+    if ps.is_kids_lane():
+        return _kids_config_text(config, now)
     writer = writer_label()
     on = config.get("enabled")
     slots = ", ".join(config.get("slots", [])) or "chưa có — bấm ➕ Thêm giờ"
     lines = [
-        f"🗓 <b>Lịch đăng tự động</b> ({ps.platforms_label(config)}) — " + ("🟢 ĐANG BẬT" if on else "⚪ ĐANG TẮT"),
+        f"🗓 <b>Lịch khỉ &amp; người</b> ({ps.platforms_label(config)}) — " + ("🟢 ĐANG BẬT" if on else "⚪ ĐANG TẮT"),
         f"⏰ Giờ đăng mỗi ngày: <b>{html.escape(slots)}</b>",
         _timing_line(config, writer, now),
         f"💡 Số ý tưởng mỗi khung: <b>{config.get('ideas_per_slot')}</b> (bạn chọn 1 để duyệt)",
@@ -165,7 +212,7 @@ def config_text(config: dict[str, Any], now: datetime | None = None) -> str:
            if ps.idea_source(config) == "self" else " — tìm video hài mới ở 📡 nguồn đang bật, rút tình huống"),
         f"🏷 Chủ đề: <b>{html.escape(config.get('topic') or 'lấy từ 🧠 Kho ý tưởng (/y)')}</b>"
         + ("" if config.get("topic") else f" — còn <b>{idea_bank.stats()['total']}</b> ý chưa dùng"),
-        _kids_line(config),
+        _mode_line(config),
         f"🧽 Logo ✦ trước khi đăng (bắt buộc): <b>{ps.LOGO_MODE_LABELS[ps.logo_mode(config)]}</b>"
         + (" (che bằng nhãn dán khỉ & chú)" if ps.logo_mode(config) == "sticker" else "")
         + " — không được thì cách kia; vẫn không được thì không đăng",
@@ -273,7 +320,7 @@ def plan_text(config: dict[str, Any], now: datetime | None = None) -> str:
     now = now or datetime.now()
     plan = ps.slot_plan(config, now)
     lines = [
-        "📅 <b>Lịch video sắp đăng</b> (hôm nay &amp; ngày mai)"
+        f"📅 <b>Lịch video sắp đăng</b> — {html.escape(ps.LANE_LABELS[ps.current_lane()])} (hôm nay &amp; ngày mai)"
         + ("" if config.get("enabled") else "\n⚪ Lịch đang TẮT — chỉ hiện các khung đã có video/ý tưởng."),
     ]
     if not plan:
@@ -287,8 +334,8 @@ def plan_text(config: dict[str, Any], now: datetime | None = None) -> str:
         if when.date() != day:
             day = when.date()
             lines.append(f"\n<b>{_day_title(day, now.date())}</b>")
-        kid = " 🧒 <i>thiếu nhi</i>" if ps.is_kids_slot(config, when) else ""
-        lines.append(f"⏰ <b>{when:%H:%M}</b>{kid} → {html.escape(row['platforms'])}")
+        mode = " 🐒 <i>chỉ khỉ</i>" if ps.is_monkey_only_slot(config, when) else ""
+        lines.append(f"⏰ <b>{when:%H:%M}</b>{mode} → {html.escape(row['platforms'])}")
         times = row.get("times") or {}
         if any(t.replace(second=0, microsecond=0) != when for t in times.values()):
             lines.append("   🕒 " + " · ".join(f"{_TARGET_ICONS.get(k, k)} {t:%H:%M}" for k, t in times.items()))
@@ -303,7 +350,7 @@ def plan_text(config: dict[str, Any], now: datetime | None = None) -> str:
 
 
 def plan_markup() -> InlineKeyboardMarkup:
-    p = CALLBACK_PREFIX
+    p = _p()
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("🔁 Đổi / xếp video vào lịch", callback_data=f"{p}sw")],
         [
@@ -324,7 +371,7 @@ def _slot_button_label(when: datetime, occupant: dict[str, Any] | None) -> str:
 
 def swap_pick_view(now: datetime | None = None) -> tuple[str, InlineKeyboardMarkup]:
     """Step 1: which slot to change."""
-    p = CALLBACK_PREFIX
+    p = _p()
     occupants = ps.slot_occupants(now=now)
     times = ps.slot_times(now=now)
     rows = [
@@ -344,7 +391,7 @@ def swap_source_view(slot: datetime, now: datetime | None = None) -> tuple[str, 
     """Step 2: what goes into `slot` — another slot's video (they swap) or a 📥 video you sent."""
     from core.tele import import_bot
 
-    p = CALLBACK_PREFIX
+    p = _p()
     occupants = ps.slot_occupants(now=now)
     current = occupants.get(slot)
     when = ps.describe_time(slot.astimezone().isoformat())
@@ -425,10 +472,67 @@ async def _swap_callback(query: Any, action: str, arg: str) -> None:
     await _show(query, note + "\n\n" + plan_text(ps.load_config()), plan_markup())
 
 
-def config_markup(config: dict[str, Any]) -> InlineKeyboardMarkup:
-    from core import fb_captions, meme_library
+def _target_rows(config: dict[str, Any], with_outro: bool) -> list[list[InlineKeyboardButton]]:
+    """Where to post: platforms (+ outro), 👤/📄 Facebook accounts, ⏰ offsets."""
+    from core import fb_captions
 
-    p = CALLBACK_PREFIX
+    p = _p()
+    platforms = [
+        (key, InlineKeyboardButton(f"{icon} {name}: {'✅ Bật' if ps.platform_enabled(config, key) else '⬜ Tắt'}",
+                                   callback_data=f"{p}on_{key}"), name)
+        for key, icon, name in (("youtube", "▶️", "YT"), ("facebook", "📘", "FB"), ("tiktok", "🎵", "TT"))
+    ]
+    rows = (
+        [[button, InlineKeyboardButton(f"🎬 Outro {name}: {'Có' if ps.platform_outro(config, key) else 'Không'}",
+                                       callback_data=f"{p}outro_{key}")] for key, button, name in platforms]
+        if with_outro else [[button for _, button, _ in platforms]]
+    )
+    rows.append([
+        InlineKeyboardButton(
+            f"{fb_captions.ACCOUNT_ICONS[account]} {_short(fb_captions.account_name(account), 14)}: "
+            + ("✅" if account in ps.facebook_accounts(config) else "⬜"),
+            callback_data=f"{p}fbacc_{account}",
+        )
+        for account in fb_captions.ACCOUNTS
+    ])
+    rows.append([
+        InlineKeyboardButton(f"⏰{_TARGET_ICONS[target]} {_offset_short(ps.post_offset(config, target))}",
+                             callback_data=f"{p}off_{target}")
+        for target in ps.schedule_targets(config)
+    ] or [InlineKeyboardButton("⏰ (chưa bật nơi đăng)", callback_data=f"{p}noop")])
+    return rows
+
+
+def _kids_config_markup(config: dict[str, Any], rows: list[list[InlineKeyboardButton]]) -> InlineKeyboardMarkup:
+    """🧒 Kids lane: slots + language + targets (no outro / meme / topic / scan — they don't apply)."""
+    p = _p()
+    rows += [
+        [
+            InlineKeyboardButton(f"💡 {config.get('ideas_per_slot')} kịch bản", callback_data=f"{p}ideas"),
+            InlineKeyboardButton(f"🌐 {ps.KIDS_LANGUAGE_LABELS[ps.kids_language(config)]}", callback_data=f"{p}klang"),
+        ],
+        [
+            InlineKeyboardButton(f"🤖 Tự duyệt: {_auto_label(config.get('auto_approve_minutes'))}",
+                                 callback_data=f"{p}auto"),
+            InlineKeyboardButton(f"🎬 Tạo video: {ps.make_minutes(config)}'", callback_data=f"{p}make"),
+            *([] if ps.auto_minutes(config) > 0 else [
+                InlineKeyboardButton(f"⏱ Gửi ý trước {config.get('lead_hours')}h", callback_data=f"{p}lead")
+            ]),
+        ],
+        *_target_rows(config, with_outro=False),
+        [InlineKeyboardButton("🧒 Viết kịch bản thiếu nhi ngay", callback_data=f"{p}know")],
+        [
+            InlineKeyboardButton("🔌 Kiểm tra API FB/YT", callback_data="sys:chk_api_new"),
+            InlineKeyboardButton("✅ Xong", callback_data=f"{p}close"),
+        ],
+    ]
+    return InlineKeyboardMarkup(rows)
+
+
+def config_markup(config: dict[str, Any]) -> InlineKeyboardMarkup:
+    from core import meme_library
+
+    p = _p()
     rows = [
         [
             InlineKeyboardButton("⏸ Tắt lịch" if config.get("enabled") else "▶️ Bật lịch", callback_data=f"{p}toggle"),
@@ -441,18 +545,16 @@ def config_markup(config: dict[str, Any]) -> InlineKeyboardMarkup:
     extra = config.get("slots", [])[4:]
     if extra:
         rows.append([InlineKeyboardButton(f"✖️ {s}", callback_data=f"{p}del:{s.replace(':', '')}") for s in extra])
-    kids_slots = ps.kids_slots(config)
-    kid_buttons = [
-        InlineKeyboardButton(f"🧒 {slot} {'✅' if slot in kids_slots else '⬜'}",
-                             callback_data=f"{p}kslot:{slot.replace(':', '')}")
+    if ps.is_kids_lane():
+        return _kids_config_markup(config, rows)
+    monkey = ps.monkey_only_slots(config)
+    mode_buttons = [
+        InlineKeyboardButton(f"{'🐒' if slot in monkey else '🗣️'} {slot}",
+                             callback_data=f"{p}mode:{slot.replace(':', '')}")
         for slot in config.get("slots", [])
     ]
-    for start in range(0, len(kid_buttons), 4):
-        rows.append(kid_buttons[start:start + 4])
-    rows.append([
-        InlineKeyboardButton(f"🧒 {ps.KIDS_LANGUAGE_LABELS[ps.kids_language(config)]}", callback_data=f"{p}klang"),
-        InlineKeyboardButton("🧒 Viết thiếu nhi ngay", callback_data=f"{p}know"),
-    ])
+    for start in range(0, len(mode_buttons), 4):
+        rows.append(mode_buttons[start:start + 4])
     rows += [
         [
             InlineKeyboardButton(f"💡 {config.get('ideas_per_slot')} ý tưởng", callback_data=f"{p}ideas"),
@@ -469,34 +571,7 @@ def config_markup(config: dict[str, Any]) -> InlineKeyboardMarkup:
                 InlineKeyboardButton(f"⏱ Gửi ý trước {config.get('lead_hours')}h", callback_data=f"{p}lead")
             ]),
         ],
-        *[
-            [
-                InlineKeyboardButton(
-                    f"{icon} {name}: {'✅ Bật' if ps.platform_enabled(config, key) else '⬜ Tắt'}",
-                    callback_data=f"{p}on_{key}",
-                ),
-                InlineKeyboardButton(
-                    f"🎬 Outro {name}: {'Có' if ps.platform_outro(config, key) else 'Không'}",
-                    callback_data=f"{p}outro_{key}",
-                ),
-            ]
-            for key, icon, name in (("youtube", "▶️", "YT"), ("facebook", "📘", "FB"), ("tiktok", "🎵", "TT"))
-        ],
-        [
-            InlineKeyboardButton(
-                f"{fb_captions.ACCOUNT_ICONS[account]} {_short(fb_captions.account_name(account), 14)}: "
-                + ("✅" if account in ps.facebook_accounts(config) else "⬜"),
-                callback_data=f"{p}fbacc_{account}",
-            )
-            for account in fb_captions.ACCOUNTS
-        ],
-        [
-            InlineKeyboardButton(
-                f"⏰{_TARGET_ICONS[target]} {_offset_short(ps.post_offset(config, target))}",
-                callback_data=f"{p}off_{target}",
-            )
-            for target in ps.schedule_targets(config)
-        ] or [InlineKeyboardButton("⏰ (chưa bật nơi đăng)", callback_data=f"{p}noop")],
+        *_target_rows(config, with_outro=True),
         [
             InlineKeyboardButton(f"🎭 Meme: {_short(meme_library.choice_label(ps.meme_choice(config)))}",
                                  callback_data="meme:pick:l"),
@@ -521,13 +596,16 @@ def config_markup(config: dict[str, Any]) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 
-async def send_menu(message: Any) -> None:
-    config = ps.load_config()
-    await message.reply_text(config_text(config), parse_mode=ParseMode.HTML, reply_markup=config_markup(config))
+async def send_menu(message: Any, lane: str | None = None) -> None:
+    """🗓 Lịch khỉ & người (default) or, with lane="kids", 🧒 Lịch thiếu nhi."""
+    with ps.lane(lane or ps.current_lane()):
+        config = ps.load_config()
+        await message.reply_text(config_text(config), parse_mode=ParseMode.HTML, reply_markup=config_markup(config))
 
 
-async def send_plan(message: Any) -> None:
-    await message.reply_text(plan_text(ps.load_config()), parse_mode=ParseMode.HTML, reply_markup=plan_markup())
+async def send_plan(message: Any, lane: str | None = None) -> None:
+    with ps.lane(lane or ps.current_lane()):
+        await message.reply_text(plan_text(ps.load_config()), parse_mode=ParseMode.HTML, reply_markup=plan_markup())
 
 
 async def _refresh(query: Any, note: str = "") -> None:
@@ -550,9 +628,15 @@ def _next(choices: tuple[int, ...], current: Any) -> int:
 # ---------------------------------------------------------------- text input
 
 async def handle_text(message: Any, text: str) -> bool:
-    state = _waiting.get(str(message.chat_id))
-    if not state:
+    raw = _waiting.get(str(message.chat_id))
+    if not raw:
         return False
+    lane_name, _, state = raw.rpartition("|")  # "kids|slots"; a bare "slots" is the comedy lane
+    with ps.lane(lane_name or ps.LANE_COMEDY):
+        return await _handle_text(message, text, state)
+
+
+async def _handle_text(message: Any, text: str, state: str) -> bool:
     if state == "slots":
         slots = ps.parse_slots(text)
         if not slots:
@@ -580,7 +664,14 @@ async def handle_text(message: Any, text: str) -> bool:
 # ---------------------------------------------------------------- callbacks
 
 async def handle_callback(query: Any) -> None:
-    data = str(query.data or "")[len(CALLBACK_PREFIX):]
+    """"lich:…" → 🗓 Lịch khỉ & người, "lichk:…" → 🧒 Lịch thiếu nhi."""
+    raw = str(query.data or "")
+    kids_lane = raw.startswith(KIDS_PREFIX)
+    with ps.lane(ps.LANE_KIDS if kids_lane else ps.LANE_COMEDY):
+        await _handle_callback(query, raw[len(KIDS_PREFIX if kids_lane else CALLBACK_PREFIX):])
+
+
+async def _handle_callback(query: Any, data: str) -> None:
     action, _, arg = data.partition(":")
     chat_id = str(query.message.chat_id)
     config = ps.load_config()
@@ -595,7 +686,7 @@ async def handle_callback(query: Any) -> None:
         await _refresh(query)
         return
     if action == "add":
-        _waiting[chat_id] = "slots"
+        _waiting[chat_id] = f"{ps.current_lane()}|slots"
         await query.answer()
         await query.message.reply_text(
             "⏰ Gửi giờ đăng (24h), nhiều giờ cách nhau dấu cách, vd: <code>11:30 19:00</code>",
@@ -609,12 +700,12 @@ async def handle_callback(query: Any) -> None:
         await query.answer(f"Đã xóa {slot}")
         await _refresh(query)
         return
-    if action == "kslot":
+    if action == "mode":  # 🗣️ khỉ + người ⇄ 🐒 chỉ khỉ for one comedy slot
         slot = f"{arg[:2]}:{arg[2:]}"
-        current = ps.kids_slots(config)
-        turn_on = slot not in current
-        ps.update_config(kids_slots=[*current, slot] if turn_on else [s for s in current if s != slot])
-        await query.answer(f"{slot}: " + ("🧒 video thiếu nhi" if turn_on else "🐒 video hài khỉ"))
+        current = ps.monkey_only_slots(config)
+        monkey = slot not in current
+        ps.update_config(monkey_only_slots=[*current, slot] if monkey else [s for s in current if s != slot])
+        await query.answer(f"{slot}: " + ("🐒 chỉ khỉ (kịch không lời)" if monkey else "🗣️ khỉ + người"))
         await _refresh(query)
         return
     if action == "klang":
@@ -624,10 +715,9 @@ async def handle_callback(query: Any) -> None:
         await _refresh(query)
         return
     if action == "know":
-        upcoming = [at for at, _ in ps.upcoming_posts(config) if ps.is_kids_slot(config, at)]
+        upcoming = [at for at, _ in ps.upcoming_posts(config)]
         if not upcoming:
-            await query.answer("Chưa có khung thiếu nhi — bấm 🧒 trên giờ muốn làm video thiếu nhi trước đã.",
-                               show_alert=True)
+            await query.answer("Thêm ít nhất 1 giờ đăng thiếu nhi (➕ Thêm giờ) trước đã.", show_alert=True)
             return
         publish_at = upcoming[0]
         await query.answer(f"🧒 Antigravity đang nghĩ video thiếu nhi cho bài {ps.describe_time(publish_at.isoformat())}…")
@@ -712,7 +802,7 @@ async def handle_callback(query: Any) -> None:
         await _refresh(query)
         return
     if action == "topic":
-        _waiting[chat_id] = "topic"
+        _waiting[chat_id] = f"{ps.current_lane()}|topic"
         await query.answer()
         await query.message.reply_text(
             "🏷 Gửi chủ đề CỐ ĐỊNH cho mọi khung giờ (vd: <i>giá vàng</i>) — sẽ bỏ qua 🧠 Kho ý tưởng.\n"
@@ -721,9 +811,9 @@ async def handle_callback(query: Any) -> None:
         )
         return
     if action == "now":
-        upcoming = [u for u in ps.upcoming_posts(config) if not ps.is_kids_slot(config, u[0])]
+        upcoming = ps.upcoming_posts(config)
         if not upcoming:
-            await query.answer("Thêm ít nhất 1 giờ đăng (không phải khung 🧒 thiếu nhi) trước đã.", show_alert=True)
+            await query.answer("Thêm ít nhất 1 giờ đăng trước đã.", show_alert=True)
             return
         publish_at = upcoming[0][0]
         await query.answer(f"✨ Đang viết ý tưởng cho bài {ps.describe_time(publish_at.isoformat())}…")
@@ -731,9 +821,9 @@ async def handle_callback(query: Any) -> None:
         _spawn(generate_for_slot(query.get_bot(), publish_at))
         return
     if action == "scan":
-        upcoming = [u for u in ps.upcoming_posts(config) if not ps.is_kids_slot(config, u[0])]
+        upcoming = ps.upcoming_posts(config)
         if not upcoming:
-            await query.answer("Thêm ít nhất 1 giờ đăng hài khỉ (không phải khung 🧒) trước đã — kịch bản duyệt xong sẽ đăng vào giờ đó.", show_alert=True)
+            await query.answer("Thêm ít nhất 1 giờ đăng trước đã (kịch bản duyệt xong sẽ đăng vào giờ đó).", show_alert=True)
             return
         publish_at = upcoming[0][0]
         when = ps.describe_time(publish_at.isoformat())
@@ -747,7 +837,7 @@ async def handle_callback(query: Any) -> None:
         return
     if action == "show":
         await query.answer()
-        await send_menu(query.message)
+        await send_menu(query.message, ps.current_lane())
         return
     if action in {"sw", "swa", "swb", "swu"}:
         await _swap_callback(query, action, arg)
@@ -828,7 +918,7 @@ def _spawn(coro: Any) -> None:
 
 def draft_markup(draft_id: str, publish_at: datetime, meme: str | None = None) -> InlineKeyboardMarkup:
     """Approve / another idea / skip, plus "🎭 Meme: …" for this video only (when `meme` is given)."""
-    p = CALLBACK_PREFIX
+    p = _p()
     rows = [
         [InlineKeyboardButton(f"🗓 Duyệt → đăng {ps.describe_time(publish_at.isoformat())}",
                               callback_data=f"{p}ok:{draft_id}")],
@@ -849,9 +939,12 @@ def draft_markup(draft_id: str, publish_at: datetime, meme: str | None = None) -
 async def _write_comedy_ideas(
     config: dict[str, Any], publish_at: datetime, count: int, key: str, when: str, force_scan: bool
 ) -> tuple[list[dict[str, Any]], dict[str, Any], Exception | None]:
-    """🐒 Topic (your typed idea, else a 📡 scan) → 🤖 Antigravity, else ✨ Gemini (active SKILL)."""
+    """🐒 Topic (your typed idea, else a 📡 scan) → 🤖 Antigravity, else ✨ Gemini (active SKILL).
+    🐒 chỉ khỉ slots: Antigravity writes a silent solo-@khi script (no Gemini fallback)."""
     from core import antigravity_bridge as ag
     from core.gemini.idea_generator import generate_skill_ideas
+
+    monkey_only = ps.is_monkey_only_slot(config, publish_at)
 
     topic = None if force_scan else ps.batch_topic(publish_at)
     if topic is None:
@@ -860,6 +953,18 @@ async def _write_comedy_ideas(
         )
     ideas: list[dict[str, Any]] = []
     last_error: Exception | None = None
+    if monkey_only:
+        if not ag.is_bridge_configured():
+            return [], topic, RuntimeError("Antigravity chưa kết nối — khung 🐒 chỉ khỉ chỉ viết bằng Antigravity.")
+        try:
+            ideas = await asyncio.to_thread(
+                ag.generate_ideas_with_antigravity, topic["topic"], count, f"lich_{key}", 240,
+                ag.REMAKE_MODE_SILENT_MONKEY,
+            )
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.warning("Antigravity chưa viết được kịch bản 🐒 chỉ khỉ cho lịch %s (%s).", when, exc)
+            return [], topic, exc
+        return ideas, topic, None
     if ag.script_writer_mode() == ag.WRITER_ANTIGRAVITY and ag.is_bridge_configured():
         try:
             ideas = await asyncio.to_thread(
@@ -914,7 +1019,8 @@ async def generate_for_slot(
 ) -> int:
     """Topic (your typed idea, else a fresh 🐒 scan of the 📡 sources) → Gemini (active SKILL) →
     drafts carrying the slot → Telegram approval messages. `force_scan`: always scan first.
-    🧒 Kids slots (ps.kids_slots): Antigravity writes @baby scripts instead (Google Flow only)."""
+    🧒 Kids lane: Antigravity writes @baby scripts instead (Google Flow only); 🐒 chỉ khỉ slots of the
+    comedy lane: Antigravity writes a silent solo-@khi script."""
     from core import antigravity_bridge as ag
     from core.config import get_setting
     from core.tele.approval_bot import _format_idea
@@ -929,7 +1035,7 @@ async def generate_for_slot(
     count = count or int(config.get("ideas_per_slot") or 1)
     when = ps.describe_time(publish_at.isoformat())
     try:
-        kids_slot = ps.is_kids_slot(config, publish_at)
+        kids_slot = ps.is_kids_lane()
         if kids_slot:
             ideas, topic, last_error = await _write_kids_ideas(config, count, key, when)
         else:
@@ -946,7 +1052,7 @@ async def generate_for_slot(
                 ),
                 parse_mode=ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup(
-                    [[InlineKeyboardButton("🔁 Thử lại", callback_data=f"{CALLBACK_PREFIX}retry:{key}")]]
+                    [[InlineKeyboardButton("🔁 Thử lại", callback_data=f"{_p()}retry:{key}")]]
                 ),
             )
             return 0
@@ -1024,12 +1130,14 @@ async def tick(bot: Any, now: datetime | None = None) -> int:
     """Called every minute by the bot's scheduler: generate ideas for slots that are due, and
     auto-approve slots nobody approved in time. Returns how many generations were started."""
     started = 0
-    for publish_at in ps.due_posts(ps.load_config(), now):
-        ps.mark_generated(publish_at)  # once per slot, even if Gemini fails (a retry button is sent)
-        _spawn(generate_for_slot(bot, publish_at))
-        started += 1
-    await auto_approve_overdue(bot, now)
-    await run_due_uploads(bot, now)
+    for lane_name in ps.LANES:  # 🗓 Lịch khỉ & người, 🧒 Lịch thiếu nhi
+        with ps.lane(lane_name):
+            for publish_at in ps.due_posts(ps.load_config(), now):
+                ps.mark_generated(publish_at)  # once per slot, even if Gemini fails (a retry button is sent)
+                _spawn(generate_for_slot(bot, publish_at))
+                started += 1
+            await auto_approve_overdue(bot, now)
+            await run_due_uploads(bot, now)
     await run_due_posts(bot, now)
     return started
 

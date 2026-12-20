@@ -367,6 +367,16 @@ def format_flow_agent_prompt(idea: dict[str, Any]) -> str:
                 + _kids_performance_note(tag.split("+")[0].strip())
             )
         return "\n".join(lines)
+    if str(idea.get("remake_mode") or "").strip().lower() == "silent_monkey":  # 🐒 chỉ khỉ, no dialogue
+        for idx, scene in enumerate(scenes, start=1):
+            tag = (str(scene.get("first_frame") or "").split("+")[0].strip() or char1_tag)
+            prompt_str = sanitize_flow_prompt(str(scene.get("prompt") or "").strip())
+            lines.append(
+                f"Scene {idx} — Input / First Frame: {tag}: {prompt_str}\n"
+                f"PERFORMANCE: {tag} is the only character on screen — silent physical comedy: no speech, "
+                "no lip-sync, no narrator, no other people; never freeze."
+            )
+        return "\n".join(lines)
 
     for idx, scene in enumerate(scenes, start=1):
         first_frame = str(scene.get("first_frame") or "").strip()

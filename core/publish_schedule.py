@@ -1,5 +1,11 @@
 """Daily auto-publish schedule: Gemini idea (active SKILL, /skill) → Telegram approval → Flow → YouTube.
 
+Two independent schedules ("lanes"), each with its own slots / targets / batches in its own file:
+  "comedy" 🗓 Lịch khỉ & người — storage/publish_schedule.json; each slot 🗣️ khỉ + người or 🐒 chỉ khỉ
+  "kids"   🧒 Lịch thiếu nhi   — storage/publish_schedule_kids.json; @baby videos (Antigravity, Flow only)
+The active lane is a context variable: `with lane("kids"): ...` (asyncio tasks / to_thread inherit it).
+A draft / queue item knows its lane from its schedule block ("lane": "kids").
+
 Configured from Telegram (/lich). For each daily post slot (e.g. 19:00):
   slot − lead_hours  → Gemini writes ideas, sent to Telegram with "🗓 Duyệt → đăng 19:00";
   approve            → the idea joins the Flow queue carrying {"schedule": {"publish_at": ...}};
@@ -27,6 +33,8 @@ from __future__ import annotations
 
 import logging
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -73,9 +81,9 @@ DEFAULTS: dict[str, Any] = {
     # 💡 where slot ideas come from: "scan" = 📡 quét video hài từ các nguồn, "self" = 🎭 Antigravity tự nghĩ
     "idea_source": "scan",
     "make_minutes": 15,  # 🎬 video must be approved this long before the slot to post on time
-    # 🧒 slots ("HH:MM") that make a kids video with @baby (Antigravity, Google Flow only) instead of comedy
-    "kids_slots": [],
-    "kids_language": "mix",  # 🧒 "vi" | "en" | "mix" (alternate 🇻🇳 / 🇬🇧)
+    # 🐒 comedy slots ("HH:MM") that make a silent "chỉ khỉ" video (no @nguoi, no dialogue)
+    "monkey_only_slots": [],
+    "kids_language": "mix",  # 🧒 kids lane: "vi" | "en" | "mix" (alternate 🇻🇳 / 🇬🇧)
     "generated": {},
     "batches": {},
     # 📥 videos you sent, put in a slot: {"2026-12-08 19:00": {"id", "token", "video", "title", "item", "state"}}
@@ -83,6 +91,39 @@ DEFAULTS: dict[str, Any] = {
     # Flow videos moved to another slot (or to 📨 Tele) while queued/rendering: {item_id: schedule block}
     "moves": {},
 }
+# 🧒 Kids lane: no monkey subscribe outro, no comedy meme (logo is always erased, never the sticker)
+KIDS_DEFAULTS: dict[str, Any] = {"youtube_outro": False, "append_outro": False, "meme": "off"}
+LANE_COMEDY, LANE_KIDS = "comedy", "kids"
+LANES = (LANE_COMEDY, LANE_KIDS)
+LANE_LABELS = {LANE_COMEDY: "🗓 Lịch khỉ & người", LANE_KIDS: "🧒 Lịch thiếu nhi"}
+_LANE: ContextVar[str] = ContextVar("publish_schedule_lane", default=LANE_COMEDY)
+
+
+def current_lane() -> str:
+    return _LANE.get()
+
+
+@contextmanager
+def lane(name: str | None):
+    """Run schedule functions against one lane's config (comedy by default)."""
+    token = _LANE.set(LANE_KIDS if name == LANE_KIDS else LANE_COMEDY)
+    try:
+        yield
+    finally:
+        _LANE.reset(token)
+
+
+def config_file() -> Path:
+    return CONFIG_FILE if current_lane() == LANE_COMEDY else CONFIG_FILE.with_name("publish_schedule_kids.json")
+
+
+def item_lane(schedule: Any) -> str:
+    """Lane of a schedule block stored on a draft / queue item."""
+    if isinstance(schedule, dict) and (schedule.get("lane") == LANE_KIDS or schedule.get("kids")):
+        return LANE_KIDS
+    return LANE_COMEDY
+
+
 IDEA_SOURCES = {"scan": "📡 Quét từ các nguồn", "self": "🎭 Antigravity tự nghĩ"}
 UPLOAD_LEAD_MINUTES = 10  # a 📥 slot video is uploaded this early (YouTube scheduled for the exact time)
 LOGO_MODES = ("remove", "sticker")
@@ -202,14 +243,18 @@ KIDS_LANGUAGES = ("mix", "vi", "en")
 KIDS_LANGUAGE_LABELS = {"mix": "🔁 Xen kẽ 🇻🇳/🇬🇧", "vi": "🇻🇳 Tiếng Việt", "en": "🇬🇧 English"}
 
 
-def kids_slots(config: dict[str, Any]) -> list[str]:
-    slots = config.get("kids_slots") if isinstance(config.get("kids_slots"), list) else []
+def is_kids_lane() -> bool:
+    return current_lane() == LANE_KIDS
+
+
+def monkey_only_slots(config: dict[str, Any]) -> list[str]:
+    slots = config.get("monkey_only_slots") if isinstance(config.get("monkey_only_slots"), list) else []
     return [s for s in slots if s in (config.get("slots") or [])]
 
 
-def is_kids_slot(config: dict[str, Any], publish_at: datetime) -> bool:
-    """🧒 Whether the slot of `publish_at` makes a kids video (@baby) instead of a comedy one."""
-    return f"{publish_at:%H:%M}" in kids_slots(config)
+def is_monkey_only_slot(config: dict[str, Any], publish_at: datetime) -> bool:
+    """🐒 Comedy slot that makes a silent "chỉ khỉ" video instead of the khỉ + người dialogue."""
+    return not is_kids_lane() and f"{publish_at:%H:%M}" in monkey_only_slots(config)
 
 
 def kids_language(config: dict[str, Any]) -> str:
@@ -239,12 +284,13 @@ _SLOT_RE = re.compile(r"^\s*([01]?\d|2[0-3])\s*(?:[:hH.]\s*([0-5]\d)?)?\s*$")
 
 def _lock() -> FileLock:
     STORAGE_DIR.mkdir(parents=True, exist_ok=True)
-    return FileLock(str(CONFIG_FILE) + ".lock", timeout=30)
+    return FileLock(str(config_file()) + ".lock", timeout=30)
 
 
 def load_config() -> dict[str, Any]:
-    data = read_json(CONFIG_FILE, {})
-    config = {**DEFAULTS, **(data if isinstance(data, dict) else {})}
+    data = read_json(config_file(), {})
+    defaults = {**DEFAULTS, **KIDS_DEFAULTS} if is_kids_lane() else DEFAULTS
+    config = {**defaults, **(data if isinstance(data, dict) else {})}
     config["slots"] = sorted({s for s in config.get("slots", []) if parse_slot(s)})
     for key in ("generated", "batches", "uploads", "moves"):
         if not isinstance(config.get(key), dict):
@@ -257,7 +303,7 @@ def update_config(**changes: Any) -> dict[str, Any]:
         config = load_config()
         config.update(changes)
         config["slots"] = sorted({s for s in config.get("slots", []) if parse_slot(s)})
-        write_json_atomic(CONFIG_FILE, config)
+        write_json_atomic(config_file(), config)
         return config
 
 
@@ -352,7 +398,7 @@ def mark_generated(publish_at: datetime) -> None:
         # keep two weeks of history
         cutoff = _slot_key(datetime.now() - timedelta(days=14))
         config["generated"] = {k: v for k, v in generated.items() if k >= cutoff}
-        write_json_atomic(CONFIG_FILE, config)
+        write_json_atomic(config_file(), config)
 
 
 def record_batch(publish_at: datetime, draft_ids: list[str], topic: dict[str, Any] | None = None) -> None:
@@ -374,7 +420,7 @@ def record_batch(publish_at: datetime, draft_ids: list[str], topic: dict[str, An
         batches[key] = batch
         cutoff = _slot_key(datetime.now() - timedelta(days=14))
         config["batches"] = {k: v for k, v in batches.items() if k >= cutoff}
-        write_json_atomic(CONFIG_FILE, config)
+        write_json_atomic(config_file(), config)
 
 
 def batch_topic(publish_at: datetime) -> dict[str, Any] | None:
@@ -391,7 +437,7 @@ def mark_batch_approved(publish_at_iso: str, how: str) -> None:
         key = _slot_key(datetime.fromisoformat(publish_at_iso).astimezone().replace(tzinfo=None))
         if key in config["batches"]:
             config["batches"][key]["approved"] = how
-            write_json_atomic(CONFIG_FILE, config)
+            write_json_atomic(config_file(), config)
 
 
 def batch_auto_at(batch: dict[str, Any], config: dict[str, Any]) -> datetime | None:
@@ -507,6 +553,8 @@ def slot_plan(
     for item in queue:
         schedule = item.get("schedule") or {}
         if schedule.get("now") or schedule.get("manual"):  # 🚀 Đăng ngay / 📨 out of the schedule
+            continue
+        if item_lane(schedule) != current_lane():  # the other schedule's video
             continue
         when = _local((item.get("schedule") or {}).get("publish_at"))
         if when and start <= when < end:
@@ -633,11 +681,11 @@ def schedule_for(publish_at: datetime, config: dict[str, Any] | None = None) -> 
     """The "schedule" block stored on a draft / queue item."""
     config = config or load_config()
     platforms = [p for p in PLATFORMS if platform_enabled(config, p)] or ["youtube"]
-    kids_video = is_kids_slot(config, publish_at)
+    kids_video = is_kids_lane()
     # 🧒 kids slot: no monkey subscribe outro, no comedy meme, logo erased (never the monkey sticker)
     outro = {p: platform_outro(config, p) and not kids_video for p in platforms}
     return {
-        **({"kids": True} if kids_video else {}),
+        **({"lane": LANE_KIDS, "kids": True} if kids_video else {}),
         "publish_at": publish_at.astimezone().isoformat(timespec="seconds"),
         "platforms": platforms,
         "facebook_delivery": "telegram" if "personal" in facebook_accounts(config) else "api",
@@ -816,7 +864,7 @@ def _relocate(moves: list[tuple[dict[str, Any], datetime | None]], now: datetime
                 batch["draft_ids"] = list(dict.fromkeys([*batch.get("draft_ids", []), occ["id"]]))
                 batch["approved"] = how
                 config["generated"][dest_key] = now.isoformat(timespec="seconds")
-        write_json_atomic(CONFIG_FILE, config)
+        write_json_atomic(config_file(), config)
     for item_id, schedule in flow_updates:
         storage.update_item_schedule(item_id, schedule)
     return out
@@ -837,7 +885,7 @@ def unassign_upload(item_id: str) -> bool:
         for key in keys:
             config["uploads"].pop(key)
         if keys:
-            write_json_atomic(CONFIG_FILE, config)
+            write_json_atomic(config_file(), config)
     return bool(keys)
 
 
@@ -867,7 +915,7 @@ def assign_upload(record: dict[str, Any], publish_at: datetime, now: datetime | 
         _replace_pending_batch(config, key)
         cutoff = _slot_key(now - timedelta(days=14))
         config["uploads"] = {k: v for k, v in config["uploads"].items() if k >= cutoff}
-        write_json_atomic(CONFIG_FILE, config)
+        write_json_atomic(config_file(), config)
     return {"bumped": occupant, "bumped_to": bumped_to, "manual": manual}
 
 
@@ -908,16 +956,16 @@ def mark_upload(key: str, **fields: Any) -> None:
         config = load_config()
         if key in config["uploads"]:
             config["uploads"][key].update(fields)
-            write_json_atomic(CONFIG_FILE, config)
+            write_json_atomic(config_file(), config)
 
 
 def apply_move(item: dict[str, Any]) -> dict[str, Any]:
     """A Flow video moved (🔁) while it was being made: its new schedule block (consumed once)."""
-    with _lock():
+    with lane(item_lane(item.get("schedule"))), _lock():
         config = load_config()
         schedule = config["moves"].pop(str(item.get("id")), None)
         if schedule is not None:
-            write_json_atomic(CONFIG_FILE, config)
+            write_json_atomic(config_file(), config)
     return {**item, "schedule": schedule} if isinstance(schedule, dict) else item
 
 

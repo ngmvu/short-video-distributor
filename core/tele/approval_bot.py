@@ -196,7 +196,8 @@ TELEGRAM_BOT_COMMANDS = [
     BotCommand("flowcheck", "Kiểm tra giao diện Flow (ảnh chụp + nút bot tìm thấy), không tốn credit"),
     BotCommand("thoai", "Bóc lời thoại từ link video TikTok"),
     BotCommand("meme", "Kho meme: thêm video/GIF meme, chọn meme chèn vào đoạn cười nhất"),
-    BotCommand("lich", "Lịch tự đăng YouTube: giờ đăng, Gemini viết ý tưởng theo skill"),
+    BotCommand("lich", "🗓 Lịch khỉ & người (mỗi giờ: 🗣️ khỉ + người hoặc 🐒 chỉ khỉ)"),
+    BotCommand("lich_kids", "🧒 Lịch đăng thiếu nhi @baby (Antigravity tự nghĩ, chỉ Flow)"),
     BotCommand("y", "Kho ý tưởng: /y <ý/link> · /y nguon <yt tên kênh | tt @id | fb trang>"),
     BotCommand("quet", "Menu quét video hay nhất từ Facebook / TikTok / YouTube → tạo prompt"),
     BotCommand("kids", "🧒 Video thiếu nhi @baby (chỉ Flow): /kids · /kids en (tiếng Anh) · /kids <chủ đề>"),
@@ -1373,8 +1374,8 @@ async def _send_choice_menu(message: Any) -> None:
 # Persistent bottom keyboard (like other bots). Button text -> menu action.
 MENU_BUTTONS: tuple[tuple[tuple[str, str], ...], ...] = (
     (("🧒 Video thiếu nhi", "kids_menu"), ("🎭 Kho meme", "meme_library")),
-    (("⚡ Prompt Flow", "direct_prompt"), ("🤖 Agent", "agent_prompt")),
-    (("📋 Hàng đợi", "view_queue"), ("🗓 Lịch đăng", "publish_schedule"), ("Quét idea from social", "idea_bank")),
+    (("⚡ Prompt Flow", "direct_prompt"), ("🤖 Agent", "agent_prompt"), ("Quét idea from social", "idea_bank")),
+    (("📋 Hàng đợi", "view_queue"), ("🗓 Lịch khỉ & người", "publish_schedule"), ("🧒 Lịch thiếu nhi", "kids_schedule")),
     (("⚙️ Cấu hình", "flow_settings"), ("👤 Tài khoản Flow", "flow_accounts"), ("🖥 Server", "server_control")),
     (("🧽 Xóa logo ✦", "remove_watermark"),),
     (("🎵 Bóc thoại TikTok", "tiktok_transcribe"), ("📜 Log", "view_logs"), ("❌ Hủy", "cancel")),
@@ -1387,6 +1388,7 @@ MENU_BUTTON_ACTIONS: dict[str, str] = {
     "✍️ Ý tưởng mới": "prompt_theme",
     "🎬 Dán kịch bản": "paste_script",
     "🧾 Skill": "skill",
+    "🗓 Lịch đăng": "publish_schedule",
     **{label: action for row in MENU_BUTTONS for label, action in row},
 }
 
@@ -1401,7 +1403,7 @@ def main_menu_keyboard() -> ReplyKeyboardMarkup:
 
 
 # Bump when MENU_BUTTONS changes so the new bottom keyboard is pushed once automatically.
-MENU_KEYBOARD_VERSION = "18"
+MENU_KEYBOARD_VERSION = "19"
 MENU_VERSION_FILE = STORAGE_DIR / "telegram_menu_version.txt"
 
 
@@ -1503,6 +1505,9 @@ async def _run_menu_action(message: Any, action: str) -> None:
         return
     if action == "kids_menu":
         await idea_bank_bot.send_kids_menu(message)
+        return
+    if action == "kids_schedule":
+        await schedule_bot.send_menu(message, "kids")
         return
     if action == "meme_library":
         await meme_bot.send_menu(message)
@@ -2076,10 +2081,17 @@ async def handle_schedule_command(update: Update, context: ContextTypes.DEFAULT_
         return
     _reset_session(message.chat_id)
     args = [a.lower() for a in (context.args or [])]
+    # /lich → 🗓 Lịch khỉ & người; /lich_kids (or /lich kids) → 🧒 Lịch thiếu nhi
+    words = message.text.split() if isinstance(message.text, str) else []
+    command = words[0].lstrip("/").split("@")[0].lower() if words else ""
+    kids_lane = command in schedule_bot.KIDS_COMMANDS or (args and args[0] in {"kids", "thieunhi"})
+    if kids_lane and args and args[0] in {"kids", "thieunhi"}:
+        args = args[1:]
+    lane = "kids" if kids_lane else "comedy"
     if args and args[0] in {"xem", "plan", "video"}:  # /lich xem → 📅 which video goes out when
-        await schedule_bot.send_plan(message)
+        await schedule_bot.send_plan(message, lane)
         return
-    await schedule_bot.send_menu(message)
+    await schedule_bot.send_menu(message, lane)
 
 
 async def handle_skill_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -2340,6 +2352,7 @@ def register_approval_handler(application: Any) -> None:
     application.add_handler(CommandHandler(watermark_bot.STICKER_COMMANDS, handle_sticker_command))
     application.add_handler(CommandHandler(import_bot.COMMANDS, handle_import_command))
     application.add_handler(CommandHandler(schedule_bot.COMMANDS, handle_schedule_command))
+    application.add_handler(CommandHandler(schedule_bot.KIDS_COMMANDS, handle_schedule_command))
     application.add_handler(CommandHandler(meme_bot.COMMANDS, handle_meme_command))
     application.add_handler(CommandHandler(idea_bank_bot.COMMANDS, handle_idea_bank_command))
     application.add_handler(CommandHandler(idea_bank_bot.SCAN_COMMANDS, handle_scan_menu_command))
@@ -2362,7 +2375,8 @@ def register_approval_handler(application: Any) -> None:
         CallbackQueryHandler(handle_idea_bank_callback, pattern=rf"^{idea_bank_bot.CALLBACK_PREFIX}")
     )
     application.add_handler(
-        CallbackQueryHandler(handle_schedule_callback, pattern=rf"^{schedule_bot.CALLBACK_PREFIX}")
+        CallbackQueryHandler(handle_schedule_callback,
+                             pattern=rf"^({schedule_bot.CALLBACK_PREFIX}|{schedule_bot.KIDS_PREFIX})")
     )
     application.add_handler(
         CallbackQueryHandler(handle_meme_callback, pattern=rf"^{meme_bot.CALLBACK_PREFIX}")

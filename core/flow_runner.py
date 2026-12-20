@@ -373,6 +373,15 @@ def _combined_video_prompt(idea: dict[str, Any]) -> str:
             "transitions and no on-screen text:\n"
             + "\n".join(scenes)
         )
+    if _is_silent_monkey(idea):
+        return (
+            f"Create one coherent vertical 9:16 silent physical comedy short lasting approximately "
+            f"{duration_seconds} seconds. Use the saved Flow character asset {characters} exactly as configured.\n"
+            f"PERFORMANCE: {silent_monkey_performance(characters)}\n"
+            f"Show these {len(scenes)} beats in order as one continuous short video, with quick "
+            "transitions and no on-screen text:\n"
+            + "\n".join(scenes)
+        )
     return (
         f"Create one coherent vertical 9:16 Vietnamese comedy short lasting "
         f"approximately {duration_seconds} seconds. "
@@ -1321,6 +1330,9 @@ def _scene_video_prompt(idea: dict[str, Any], scene: dict[str, Any]) -> str:
         # and VOICE block; the speaker/listener rules and the @khi/@nguoi lock below do not apply.
         return kids.build_scene_prompt({**scene, "prompt": prompt}, primary_tag or kids.baby_tag(),
                                        str(idea.get("costume") or ""), kids.language_of(idea))
+    if _is_silent_monkey(idea):
+        # 🐒 chỉ khỉ: @khi alone, no dialogue — never the @nguoi lock / "two characters in frame".
+        return _silent_monkey_prompt(prompt, primary_tag or "@khi")
     character_tags = _scene_character_tags(scene)
     speakers = [s for s in (scene.get("speakers") or []) if isinstance(s, str)]
     if len(set(speakers)) >= 2:
@@ -1366,6 +1378,26 @@ def _scene_video_prompt(idea: dict[str, Any], scene: dict[str, Any]) -> str:
         "a nod or small natural gesture; never freeze or hold a static pose."
     )
     return _with_character_lock(prompt)
+
+
+def _is_silent_monkey(idea: dict[str, Any]) -> bool:
+    return str(idea.get("remake_mode") or "").strip().lower() == "silent_monkey"
+
+
+def _silent_monkey_prompt(prompt: str, tag: str) -> str:
+    if not re.search(r"(CHARACTER|OUTFIT)\s+LOCK", prompt, re.IGNORECASE):
+        look = _character_look("CHARACTER_1_LOOK", DEFAULT_CHARACTER_1_LOOK).replace("on the LEFT: ", "")
+        prompt = f"{prompt.rstrip().rstrip('.')}.\nSOLO CHARACTER LOCK: {look}."
+    return (
+        f"{prompt.rstrip()}\nPERFORMANCE: {silent_monkey_performance(tag)}"
+    )
+
+
+def silent_monkey_performance(tag: str) -> str:
+    return (
+        f"{tag} is the only character on screen — silent physical comedy: no speech, no lip-sync, no "
+        "narrator, no other people; expressive face and body, comedic timing; never freeze."
+    )
 
 
 # Scenes are pasted into Flow ONE AT A TIME and Flow does not remember earlier scenes, so every

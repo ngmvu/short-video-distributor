@@ -169,13 +169,13 @@ class KidsMenuTests(unittest.TestCase):
             flow_runner.FlowProfile("b", Path("b.json"), Path("b"), "https://flow/c", ""),
         ]
         with patch.object(flow_runner, "list_flow_profiles", return_value=profiles), \
-                patch("core.publish_schedule.load_config", return_value={"slots": ["07:00"], "kids_slots": ["07:00"]}), \
+                patch("core.publish_schedule.load_config", return_value={"slots": ["07:00"]}), \
                 patch.object(kids, "load_history", return_value=[]):
             text = idea_bank_bot.kids_menu_text()
         self.assertIn("1/2", text)
         self.assertIn("07:00", text)
         data = [b.callback_data for row in idea_bank_bot.kids_menu_markup().inline_keyboard for b in row]
-        self.assertEqual(data, ["kho:kidsidea:vi", "kho:kidsidea:en", "lich:show"])
+        self.assertEqual(data, ["kho:kidsidea:vi", "kho:kidsidea:en", "lichk:show"])
 
     def test_mix_language_alternates(self) -> None:
         with patch.object(kids, "load_history", return_value=[{"language": "vi"}]):

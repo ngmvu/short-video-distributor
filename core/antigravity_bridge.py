@@ -525,6 +525,45 @@ def build_antigravity_script_prompt(
     )
 
 
+def build_silent_monkey_script_prompt(idea_text: str, entry_id: str = "", ideas_count: int = 1) -> str:
+    """🐒 Chỉ khỉ: a silent solo-@khi physical comedy script written from a topic (no video to copy)."""
+    out_file = output_file_for(entry_id)
+    count = max(1, min(int(ideas_count or 1), 5))
+    tag = _opt_char1_tag()
+    count_line = (
+        "2. Viết ĐÚNG 1 kịch bản 3 cảnh × 10s.\n"
+        if count == 1
+        else f"2. Viết ĐÚNG {count} kịch bản 3 cảnh × 10s KHÁC NHAU (khác tình huống / cú lật) — JSON list {count} object.\n"
+    )
+    return (
+        f"Bạn là đạo diễn hài câm (silent physical slapstick comedy) cho dự án tại `{ROOT_DIR}`.\n"
+        f"1. CHẾ ĐỘ CHỈ KHỈ: nhân vật DUY NHẤT `{tag}` (khỉ macaque trưởng thành tinh nghịch, lanh lẹ) — "
+        "KHÔNG có `@nguoi`, KHÔNG lời thoại, KHÔNG voiceover, KHÔNG chữ trên hình, KHÔNG nhạc nền; "
+        "chỉ SFX thật của bối cảnh. Tiếng cười đến từ hành động hình thể, đạo cụ, nhịp dừng bất ngờ và biểu cảm mặt.\n"
+        f"{count_line}"
+        f"   TÌNH HUỐNG: {idea_text}\n"
+        "   Nhịp: Cảnh 1 (Mở màn / Setup) → Cảnh 2 (Leo thang / Sự cố) → Cảnh 3 (Cú lật / Cao trào hài bùng nổ).\n"
+        f"3. Chọn 1 bộ trang phục cho `{tag}` hợp bối cảnh (ghi tiếng Anh vào `monkey_outfit`, che kín thân trên & dưới) "
+        f"và LẶP LẠI NGUYÊN VĂN dòng `OUTFIT LOCK ({tag}): <monkey_outfit>` ở MỌI cảnh; mỗi cảnh có dòng `LOCATION:` "
+        "cụ thể theo nội dung. An toàn chính sách Google Flow (không bạo lực, không đau đớn thật).\n"
+        f"4. CHỈ dùng `write_file` (Overwrite=true) ghi JSON hợp lệ vào `{out_file}`:\n"
+        '   {"title": "...", "remake_mode": "silent_monkey", "setting": "...", "monkey_outfit": "<English>",\n'
+        '    "hook_summary": "...", "twist_summary": "...", "caption": "<caption hài + emoji>",\n'
+        '    "hashtags": "#haihuoc #reelsfb #khibietnoi #monkeycomedy #funny", "engagement_prompt": "...",\n'
+        '    "viral_score": 8.5, "youtube_title": "<<= 90 ký tự #Shorts>",\n'
+        f'    "scenes": [{{"scene_title": "Cảnh 1 — SETUP", "duration": "10s", "first_frame": "{tag}", "lines": [],\n'
+        '                "location": "<English>", "prompt": "<Prompt Flow tiếng Anh: OUTFIT LOCK, LOCATION, Vertical 9:16, '
+        'SOLO CHARACTER LOCK, TIMING & PHYSICAL SLAPSTICK ACTION, AUDIO RULES (no speech, no music, realistic SFX), NEGATIVE PROMPT>"}]}\n'
+        "5. QUAN TRỌNG: KHÔNG chạy lệnh terminal nào (`run_command`). Bot Telegram tự đọc file JSON đó."
+    )
+
+
+def _opt_char1_tag() -> str:
+    from core.gemini.idea_generator import _opt_setting
+
+    return _opt_setting("CHARACTER_1_TAG", "@khi")
+
+
 def dispatch_script_to_antigravity(
     idea_text: str,
     entry_id: str = "",
@@ -532,22 +571,29 @@ def dispatch_script_to_antigravity(
     source_url: str = "",
     timeout: int = 20,
     ideas_count: int = 1,
+    mode: str | None = None,
 ) -> dict[str, Any]:
-    """Create a local Antigravity conversation that writes the script and pushes it to Telegram."""
+    """Create a local Antigravity conversation that writes the script and pushes it to Telegram.
+    mode="silent_monkey": 🐒 chỉ khỉ (solo @khi, no dialogue) instead of the khỉ + người skill."""
     out_file = output_file_for(entry_id)
     try:
         out_file.unlink(missing_ok=True)
     except OSError:
         pass
 
-    prompt_text = build_antigravity_script_prompt(
-        idea_text=idea_text,
-        entry_id=entry_id,
-        source_title=source_title,
-        source_url=source_url,
-        ideas_count=ideas_count,
+    silent = mode == REMAKE_MODE_SILENT_MONKEY
+    prompt_text = (
+        build_silent_monkey_script_prompt(idea_text, entry_id, ideas_count)
+        if silent
+        else build_antigravity_script_prompt(
+            idea_text=idea_text,
+            entry_id=entry_id,
+            source_title=source_title,
+            source_url=source_url,
+            ideas_count=ideas_count,
+        )
     )
-    title = f"Viết kịch bản hài: {(idea_text or source_title)[:45]}"
+    title = f"{'Viết hài chỉ khỉ' if silent else 'Viết kịch bản hài'}: {(idea_text or source_title)[:45]}"
     conv_id = _post_create_conversation(
         title=title,
         prompt_text=prompt_text,
@@ -563,13 +609,16 @@ def generate_ideas_with_antigravity(
     ideas_count: int = 1,
     entry_id: str = "",
     timeout_seconds: int = 240,
+    mode: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Blocking helper: dispatch a topic to Antigravity and wait for the normalized script list."""
+    """Blocking helper: dispatch a topic to Antigravity and wait for the normalized script list.
+    mode="silent_monkey": 🐒 chỉ khỉ scripts."""
     req_id = entry_id or f"slot_{int(time.time())}"
     res = dispatch_script_to_antigravity(
         idea_text=topic,
         entry_id=req_id,
         ideas_count=ideas_count,
+        mode=mode,
     )
     out_file = Path(str(res["output_file"]))
     deadline = time.monotonic() + max(30, int(timeout_seconds))
