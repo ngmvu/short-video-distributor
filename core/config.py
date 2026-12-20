@@ -32,9 +32,10 @@ def get_runtime_pref(name: str, default: str = "") -> str:
     """Read a preference changed at runtime (e.g. from Telegram); falls back to env/default."""
     try:
         data = json.loads(RUNTIME_PREFS_FILE.read_text(encoding="utf-8"))
-        value = str(data.get(name, "")).strip()
-        if value:
-            return value
+        if isinstance(data, dict) and name in data and data[name] is not None:
+            value = str(data[name]).strip()
+            if value or default == "":
+                return value
     except (OSError, ValueError):
         pass
     return os.getenv(name, default) or default

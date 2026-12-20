@@ -2,7 +2,7 @@
 
 Values are saved to storage/runtime_prefs.json and apply to the next video, no restart needed.
 Callback data: "flowcfg:menu" | "flowcfg:edit:<KEY>" | "flowcfg:set:<KEY>:<choice index>"
-               | "flowcfg:prof:<profile name>"
+               | "flowcfg:prof:<profile name>" | "flowcfg:toggleprof:<profile name>"
 """
 from __future__ import annotations
 
@@ -14,15 +14,18 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ParseMode
 from telegram.error import BadRequest
 
-from core.config import STORAGE_DIR, set_runtime_pref
+from core.config import STORAGE_DIR, set_runtime_pref, setting_path
 from core.gemini import omni_video
 from core.flow_ui import (
     FLOW_SETTING_CHOICES,
     FLOW_SETTINGS_FORM,
+    disabled_flow_profiles,
     flow_setting,
     flow_setting_display,
     format_reset,
     load_profile_credits,
+    set_disabled_flow_profiles,
+    toggle_flow_profile_disabled,
 )
 
 CALLBACK_PREFIX = "flowcfg:"
@@ -30,18 +33,24 @@ _FORM = {key: (label, help_text, labels) for key, label, help_text, labels in FL
 
 
 def _available_profiles() -> list[str]:
+    names: list[str] = []
     root = STORAGE_DIR / "flow_profiles"
-    if not root.is_dir():
-        return []
-    return sorted(
-        child.name.lower()
-        for child in root.iterdir()
-        if child.is_dir() and (child / "auth.json").is_file()
-    )
+    if root.is_dir():
+        names = sorted(
+            child.name.lower()
+            for child in root.iterdir()
+            if child.is_dir() and (child / "auth.json").is_file()
+        )
+    try:
+        if setting_path("FLOW_AUTH_FILE", "auth.json").is_file() and "default" not in names:
+            names.append("default")
+    except Exception:
+        pass
+    return names
 
 
 def _choices(key: str) -> list[str]:
-    if key == "FLOW_PROFILES":
+    if key in {"FLOW_PROFILES", "FLOW_DISABLED_PROFILES"}:
         return _available_profiles()
     if key == "OMNI_PRIMARY_KEY":
         return [entry.env_name for entry in omni_video.api_key_entries()]
@@ -77,14 +86,17 @@ def menu_text() -> str:
         lines += ["", "🔑 <b>Tài khoản Gemini API:</b> <i>chưa cấu hình GEMINI_API_KEY trong .env</i>"]
     credits = load_profile_credits()
     if credits:
+        disabled = disabled_flow_profiles()
         lines += ["", "💳 <b>Credit đọc lần gần nhất</b> (cập nhật mỗi lần tạo cảnh):"]
         for name in sorted(credits):
             info = credits[name]
             when = time.strftime("%d/%m %H:%M", time.localtime(int(info.get("checked_at", 0))))
             reset = format_reset(info)
+            off_badge = " · ⏸ đã tắt" if name.lower() in disabled else ""
             lines.append(
                 f"• Profile {html.escape(name)}: <b>{int(info.get('credits', 0))}</b> credit ({when})"
                 + (f" · {html.escape(reset)}" if reset else "")
+                + off_badge
             )
     lines += ["", "Bấm vào mục muốn đổi 👇"]
     return "\n".join(lines)
@@ -113,6 +125,8 @@ def edit_text(key: str) -> str:
         lines.append(f"<i>{html.escape(help_text)}</i>")
     if key == "FLOW_PROFILES":
         lines.append("Chọn profile dùng TRƯỚC; các profile còn lại xếp sau làm dự phòng khi hết credit.")
+    elif key == "FLOW_DISABLED_PROFILES":
+        lines.append("Bấm vào từng profile để BẬT hoặc TẮT khi chạy Google Flow (áp dụng ngay cho video tiếp theo).")
     elif key == "OMNI_PRIMARY_KEY":
         lines.append("Chọn tài khoản/key Gemini API dùng TRƯỚC; các key còn lại tự động xoay vòng dự phòng.")
     return "\n".join(lines)
@@ -123,9 +137,22 @@ def edit_keyboard(key: str) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
     if key == "FLOW_PROFILES":
         first = current.split(",")[0].strip().lower() if current else ""
+        disabled = disabled_flow_profiles()
         for name in _available_profiles():
             mark = "✅ " if name == first else ""
-            rows.append([InlineKeyboardButton(f"{mark}Dùng profile {name} trước", callback_data=f"{CALLBACK_PREFIX}prof:{name}")])
+            suffix = " (đã tắt)" if name in disabled else ""
+            rows.append([InlineKeyboardButton(f"{mark}Dùng profile {name} trước{suffix}", callback_data=f"{CALLBACK_PREFIX}prof:{name}")])
+    elif key == "FLOW_DISABLED_PROFILES":
+        disabled = disabled_flow_profiles()
+        profiles = _available_profiles()
+        for name in profiles:
+            if name in disabled:
+                label = f"⏸ Profile {name} — Đã tắt (bấm để bật)"
+            else:
+                label = f"🟢 Profile {name} — Đang bật (bấm để tắt)"
+            rows.append([InlineKeyboardButton(label, callback_data=f"{CALLBACK_PREFIX}toggleprof:{name}")])
+        if disabled:
+            rows.append([InlineKeyboardButton("✅ Bật lại tất cả profile", callback_data=f"{CALLBACK_PREFIX}toggleprof:__all_on__")])
     elif key == "OMNI_PRIMARY_KEY":
         cur_upper = current.strip().upper()
         mark_default = "✅ " if not cur_upper else ""
@@ -198,6 +225,21 @@ async def handle_callback(query: Any) -> None:
         set_runtime_pref("FLOW_PROFILES", ",".join(order))
         await query.answer(f"Đã lưu thứ tự profile: {','.join(order)}")
         await _show(query, menu_text(), menu_keyboard())
+        return
+    if action == "toggleprof":
+        if rest == "__all_on__":
+            set_disabled_flow_profiles([])
+            await query.answer("Đã bật lại tất cả profile Flow.")
+            await _show(query, edit_text("FLOW_DISABLED_PROFILES"), edit_keyboard("FLOW_DISABLED_PROFILES"))
+            return
+        profiles = _available_profiles()
+        if rest not in profiles:
+            await query.answer("Không tìm thấy profile này.", show_alert=True)
+            return
+        now_disabled = toggle_flow_profile_disabled(rest)
+        msg = f"Đã tắt profile {rest} khỏi luồng chạy Flow." if now_disabled else f"Đã bật lại profile {rest}."
+        await query.answer(msg)
+        await _show(query, edit_text("FLOW_DISABLED_PROFILES"), edit_keyboard("FLOW_DISABLED_PROFILES"))
         return
     if action == "apikey":
         if rest:

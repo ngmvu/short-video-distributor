@@ -150,6 +150,24 @@ class FlowAccountTests(unittest.TestCase):
         self.assertIn("còn 3 ngày", text)
         self.assertIn("Cần đăng nhập thủ công:</b> b", text)
 
+    def test_accounts_menu_shows_disabled_status_and_toggle_buttons(self) -> None:
+        accounts = [
+            flow_accounts.AccountInfo(profile="a", email="a@example.com", has_auth_file=True, has_session_cookie=True, disabled=True),
+            flow_accounts.AccountInfo(profile="b", email="b@example.com", has_auth_file=True, has_session_cookie=True, disabled=False),
+        ]
+        with patch.object(flow_accounts, "list_accounts", return_value=accounts), \
+                patch.object(flow_accounts, "load_status", return_value={}), \
+                patch.object(system_bot, "load_profile_credits", return_value={}):
+            text = system_bot.accounts_text()
+            kb = system_bot.accounts_keyboard()
+        self.assertIn("Thứ tự dùng: <b>b</b>", text)
+        self.assertIn("⏸ Đang tắt: <b>a</b>", text)
+        self.assertIn("<b>1. a</b> ⏸ <i>(đã tắt)</i>", text)
+        self.assertIn("<b>2. b</b> ▶️", text)
+        buttons = {btn.callback_data: btn.text for row in kb.inline_keyboard for btn in row}
+        self.assertEqual(buttons.get("sys:toggle:a"), "▶️ Bật a")
+        self.assertEqual(buttons.get("sys:toggle:b"), "⏸ Tắt b")
+
 
 class ControlStateTests(unittest.TestCase):
     def test_claim_update_runs_each_update_once(self) -> None:

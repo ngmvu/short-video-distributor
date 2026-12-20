@@ -184,8 +184,11 @@ def _build_flow_profile(profile_name: str) -> FlowProfile:
     )
 
 
-def list_flow_profiles() -> list[FlowProfile]:
-    """Return available Google Flow account profiles ordered by priority and active session."""
+def list_flow_profiles(include_disabled: bool = False) -> list[FlowProfile]:
+    """Return available Google Flow account profiles ordered by priority and active session.
+
+    Profiles listed in ``FLOW_DISABLED_PROFILES`` are skipped unless ``include_disabled=True``.
+    """
     raw_order = ""
     try:
         raw_order = flow_ui.flow_setting("FLOW_PROFILES")
@@ -217,15 +220,26 @@ def list_flow_profiles() -> list[FlowProfile]:
     if default_profile.auth_file.is_file() and "default" not in ordered_names:
         ordered_names.append("default")
 
-    profiles = [
+    all_profiles = [
         prof
         for prof in (_build_flow_profile(name) for name in ordered_names)
         if prof.auth_file.is_file()
     ]
 
-    if not profiles:
+    if not all_profiles:
         # Return default profile even if missing so caller raises standard FlowAuthError
         return [default_profile]
+
+    if include_disabled:
+        profiles = list(all_profiles)
+    else:
+        try:
+            disabled = flow_ui.disabled_flow_profiles()
+        except Exception:
+            disabled = set()
+        profiles = [prof for prof in all_profiles if prof.name not in disabled]
+        if not profiles:
+            return []
 
     if _active_profile_name:
         for idx, prof in enumerate(profiles):
@@ -2115,11 +2129,24 @@ async def generate_video_clips(item_id: str, idea: dict[str, Any]) -> list[Path]
         return _dedupe_clip_files([api_clips[n] for n in sorted(api_clips)])
 
     profiles = list_flow_profiles()
-    if not profiles or not profiles[0].auth_file.is_file():
-        missing_path = profiles[0].auth_file if profiles else setting_path("FLOW_AUTH_FILE", "auth.json")
+    if not profiles:
+        disabled = sorted(flow_ui.disabled_flow_profiles())
+        if disabled:
+            raise FlowAuthError(
+                f"Tất cả tài khoản Google Flow đang bị tắt trong cấu hình ({', '.join(disabled)}). "
+                "Hãy bật lại ít nhất 1 tài khoản trong /flow hoặc /account."
+            )
+        missing_path = setting_path("FLOW_AUTH_FILE", "auth.json")
         raise FlowAuthError(
             f"Flow storage state not found: {missing_path}. Run scripts/save_flow_auth.py."
         )
+    if not profiles[0].auth_file.is_file():
+        raise FlowAuthError(
+            f"Flow storage state not found: {profiles[0].auth_file}. Run scripts/save_flow_auth.py."
+        )
+    disabled_names = sorted(flow_ui.disabled_flow_profiles())
+    if disabled_names:
+        LOGGER.info("⏸ Bỏ qua tài khoản Flow đang tắt trong cấu hình: %s", ", ".join(disabled_names))
     LOGGER.info("Thứ tự tài khoản Flow: %s", describe_profile_order(profiles))
 
     flow_settings = flow_ui.flow_settings()

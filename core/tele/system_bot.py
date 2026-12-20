@@ -6,7 +6,7 @@
            the whole server.
 
 Callback data (prefix "sys:"):
-  acc | chk:all | chk:<profile> | login:<profile>
+  acc | chk:all | chk:<profile> | login:<profile> | toggle:<profile>
   srv | stop | stop! | rst | rst! | run | close
 """
 from __future__ import annotations
@@ -27,7 +27,7 @@ from telegram.error import BadRequest
 
 from core import flow_accounts, server_control
 from core.config import ROOT_DIR, STORAGE_DIR
-from core.flow_ui import format_reset, load_profile_credits
+from core.flow_ui import format_reset, load_profile_credits, toggle_flow_profile_disabled
 
 LOGGER = logging.getLogger("short_video_distributor")
 
@@ -87,14 +87,25 @@ def accounts_text() -> str:
         )
     statuses = flow_accounts.load_status()
     credits = load_profile_credits()
-    order = " → ".join(account.profile for account in accounts)
-    lines = [f"👤 <b>Tài khoản Google Flow</b> ({len(accounts)} profile)", f"Thứ tự dùng: <b>{html.escape(order)}</b>", ""]
+    enabled_names = [account.profile for account in accounts if not account.disabled]
+    disabled_names = [account.profile for account in accounts if account.disabled]
+    order = " → ".join(enabled_names) if enabled_names else "(tất cả đang tắt)"
+    lines = [f"👤 <b>Tài khoản Google Flow</b> ({len(accounts)} profile)", f"Thứ tự dùng: <b>{html.escape(order)}</b>"]
+    if disabled_names:
+        lines.append(f"⏸ Đang tắt: <b>{html.escape(', '.join(disabled_names))}</b>")
+    lines.append("")
+    first_enabled = enabled_names[0] if enabled_names else None
     for index, account in enumerate(accounts, start=1):
         status = statuses.get(account.profile) or {}
         email = account.email or str(status.get("email") or "")
         who = html.escape(account.name) if account.name else ""
         who = f"{who} &lt;{html.escape(email)}&gt;" if email and who else (html.escape(email) or who or "(chưa rõ tên tài khoản)")
-        marker = " ▶️" if index == 1 else ""
+        if account.disabled:
+            marker = " ⏸ <i>(đã tắt)</i>"
+        elif account.profile == first_enabled:
+            marker = " ▶️"
+        else:
+            marker = ""
         lines.append(f"<b>{index}. {html.escape(account.profile)}</b>{marker} — {who}")
         parts: list[str] = []
         if status:
@@ -121,7 +132,8 @@ def accounts_text() -> str:
 
 
 def accounts_keyboard(failed: list[str] | None = None) -> InlineKeyboardMarkup:
-    names = [account.profile for account in flow_accounts.list_accounts()]
+    accounts = flow_accounts.list_accounts()
+    names = [account.profile for account in accounts]
     statuses = flow_accounts.load_status()
     if failed is None:
         failed = [
@@ -131,6 +143,14 @@ def accounts_keyboard(failed: list[str] | None = None) -> InlineKeyboardMarkup:
     rows = [[InlineKeyboardButton("🔍 Kiểm tra tất cả", callback_data=f"{CALLBACK_PREFIX}chk:all")]]
     check_buttons = [InlineKeyboardButton(f"🔍 {name}", callback_data=f"{CALLBACK_PREFIX}chk:{name}") for name in names]
     rows += [check_buttons[i : i + 4] for i in range(0, len(check_buttons), 4)]
+    toggle_buttons = [
+        InlineKeyboardButton(
+            f"▶️ Bật {account.profile}" if account.disabled else f"⏸ Tắt {account.profile}",
+            callback_data=f"{CALLBACK_PREFIX}toggle:{account.profile}",
+        )
+        for account in accounts
+    ]
+    rows += [toggle_buttons[i : i + 3] for i in range(0, len(toggle_buttons), 3)]
     for name in failed:
         rows.append([InlineKeyboardButton(f"🔑 Đăng nhập lại profile {name}", callback_data=f"{CALLBACK_PREFIX}login:{name}")])
     rows.append(
@@ -343,6 +363,17 @@ async def handle_callback(query: Any, update_id: int | None = None) -> None:
 
     if action == "acc":
         await query.answer()
+        await _edit(query, await asyncio.to_thread(accounts_text), accounts_keyboard())
+        return
+
+    if action == "toggle":
+        names = [account.profile for account in flow_accounts.list_accounts()]
+        if arg not in names:
+            await query.answer("Không tìm thấy profile này.", show_alert=True)
+            return
+        now_disabled = toggle_flow_profile_disabled(arg)
+        msg = f"Đã tắt profile {arg} khỏi luồng chạy Flow." if now_disabled else f"Đã bật lại profile {arg}."
+        await query.answer(msg)
         await _edit(query, await asyncio.to_thread(accounts_text), accounts_keyboard())
         return
 

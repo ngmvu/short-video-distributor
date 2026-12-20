@@ -47,6 +47,7 @@ class AccountInfo:
     has_auth_file: bool = False
     has_session_cookie: bool = False
     session_expires_at: int = 0  # earliest expiry of the Google session cookies (0 = unknown/session)
+    disabled: bool = False
 
 
 @dataclass
@@ -111,9 +112,10 @@ def read_cookie_summary(auth_file: Path) -> tuple[bool, int]:
     return found, min(expiries) if expiries else 0
 
 
-def account_info(profile: FlowProfile) -> AccountInfo:
+def account_info(profile: FlowProfile, disabled: bool | None = None) -> AccountInfo:
     email, name = read_chrome_identity(profile.profile_dir)
     has_cookie, expires_at = read_cookie_summary(profile.auth_file)
+    is_disabled = (profile.name in flow_ui.disabled_flow_profiles()) if disabled is None else bool(disabled)
     return AccountInfo(
         profile=profile.name,
         email=email,
@@ -122,11 +124,17 @@ def account_info(profile: FlowProfile) -> AccountInfo:
         has_auth_file=profile.auth_file.is_file(),
         has_session_cookie=has_cookie,
         session_expires_at=expires_at,
+        disabled=is_disabled,
     )
 
 
 def list_accounts() -> list[AccountInfo]:
-    return [account_info(profile) for profile in list_flow_profiles() if profile.auth_file.is_file()]
+    disabled = flow_ui.disabled_flow_profiles()
+    return [
+        account_info(profile, disabled=profile.name in disabled)
+        for profile in list_flow_profiles(include_disabled=True)
+        if profile.auth_file.is_file()
+    ]
 
 
 def load_status() -> dict[str, dict[str, Any]]:
@@ -285,7 +293,7 @@ async def check_profiles(
     """Open each profile's project in turn and record whether it is usable."""
     from playwright.async_api import async_playwright
 
-    profiles = [p for p in list_flow_profiles() if p.auth_file.is_file()]
+    profiles = [p for p in list_flow_profiles(include_disabled=True) if p.auth_file.is_file()]
     if names:
         wanted = {name.lower() for name in names}
         profiles = [p for p in profiles if p.name in wanted]

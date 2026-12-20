@@ -216,7 +216,7 @@ class FlowCreditsTests(unittest.TestCase):
             }
             with patch.object(fr, "STORAGE_DIR", root), \
                     patch.object(fr, "setting_path", return_value=root / "no-default-auth.json"), \
-                    patch.object(fr.flow_ui, "flow_setting", return_value="a,b,g,d,x"), \
+                    patch.object(fr.flow_ui, "flow_setting", side_effect=lambda k: "a,b,g,d,x" if k == "FLOW_PROFILES" else ""), \
                     patch.object(fr.flow_ui, "load_profile_credits", return_value=credits), \
                     patch.object(fr.flow_ui, "min_credits", return_value=20), \
                     patch.object(fr, "_active_profile_name", None):
@@ -224,6 +224,125 @@ class FlowCreditsTests(unittest.TestCase):
                 order = fr.describe_profile_order(fr.list_flow_profiles())
         self.assertEqual(names, ["g", "d", "x", "a", "b"])
         self.assertTrue(order.startswith("g (miễn phí"))
+
+    def test_list_flow_profiles_skips_disabled_profiles(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        from core import flow_runner as fr
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("a", "b", "d"):
+                (root / "flow_profiles" / name).mkdir(parents=True)
+                (root / "flow_profiles" / name / "auth.json").write_text("{}", encoding="utf-8")
+
+            def fake_setting(key: str) -> str:
+                if key == "FLOW_PROFILES":
+                    return "d,a,b"
+                if key == "FLOW_DISABLED_PROFILES":
+                    return "d, b"
+                return ""
+
+            with patch.object(fr, "STORAGE_DIR", root), \
+                    patch.object(fr, "setting_path", return_value=root / "no-default-auth.json"), \
+                    patch.object(fr.flow_ui, "flow_setting", side_effect=fake_setting), \
+                    patch.object(fr.flow_ui, "load_profile_credits", return_value={}), \
+                    patch.object(fr, "_active_profile_name", "d"):
+                enabled_names = [p.name for p in fr.list_flow_profiles()]
+                all_names = [p.name for p in fr.list_flow_profiles(include_disabled=True)]
+        self.assertEqual(enabled_names, ["a"])
+        self.assertEqual(all_names, ["d", "a", "b"])
+
+    def test_all_profiles_disabled_returns_empty_and_raises_clear_error(self) -> None:
+        import asyncio
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import AsyncMock
+
+        from core import flow_runner as fr
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("a", "b"):
+                (root / "flow_profiles" / name).mkdir(parents=True)
+                (root / "flow_profiles" / name / "auth.json").write_text("{}", encoding="utf-8")
+
+            def fake_setting(key: str) -> str:
+                if key == "FLOW_PROFILES":
+                    return "a,b"
+                if key == "FLOW_DISABLED_PROFILES":
+                    return "a,b"
+                return ""
+
+            with patch.object(fr, "STORAGE_DIR", root), \
+                    patch.object(fr, "setting_path", return_value=root / "no-default-auth.json"), \
+                    patch.object(fr.flow_ui, "flow_setting", side_effect=fake_setting), \
+                    patch.object(fr.flow_ui, "load_profile_credits", return_value={}), \
+                    patch.object(fr, "_active_profile_name", None):
+                self.assertEqual(fr.list_flow_profiles(), [])
+                with patch.object(fr, "_api_first_clips", AsyncMock(return_value=({}, 0))):
+                    with self.assertRaises(fr.FlowAuthError) as ctx:
+                        asyncio.run(fr.generate_video_clips("item1", {"title": "Test", "scenes": []}))
+        self.assertIn("đang bị tắt trong cấu hình", str(ctx.exception))
+        self.assertIn("a, b", str(ctx.exception))
+
+    def test_toggle_disabled_profile_overrides_env_when_cleared(self) -> None:
+        import os
+        import tempfile
+        from pathlib import Path
+
+        from core import config as app_config
+
+        with tempfile.TemporaryDirectory() as tmp:
+            prefs_file = Path(tmp) / "runtime_prefs.json"
+            with patch.object(app_config, "RUNTIME_PREFS_FILE", prefs_file), \
+                    patch.dict(os.environ, {"FLOW_DISABLED_PROFILES": "a"}, clear=False):
+                self.assertEqual(flow_ui.disabled_flow_profiles(), {"a"})
+                self.assertFalse(flow_ui.toggle_flow_profile_disabled("a"))
+                self.assertEqual(flow_ui.disabled_flow_profiles(), set())
+                self.assertTrue(flow_ui.toggle_flow_profile_disabled("b"))
+                self.assertEqual(flow_ui.disabled_flow_profiles(), {"b"})
+                flow_ui.set_disabled_flow_profiles([])
+                self.assertEqual(flow_ui.disabled_flow_profiles(), set())
+
+    def test_flow_settings_bot_toggle_profile_callbacks(self) -> None:
+        import asyncio
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import AsyncMock
+
+        from core import config as app_config
+        from core.tele import flow_settings_bot as fsb
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            prefs_file = root / "runtime_prefs.json"
+            for name in ("a", "b"):
+                (root / "flow_profiles" / name).mkdir(parents=True)
+                (root / "flow_profiles" / name / "auth.json").write_text("{}", encoding="utf-8")
+
+            class FakeQuery:
+                def __init__(self, data: str) -> None:
+                    self.data = data
+                    self.answer = AsyncMock()
+                    self.edit_message_text = AsyncMock()
+
+            with patch.object(app_config, "RUNTIME_PREFS_FILE", prefs_file), \
+                    patch.object(fsb, "STORAGE_DIR", root), \
+                    patch.object(fsb, "setting_path", return_value=root / "no-default.json"):
+                kb = fsb.edit_keyboard("FLOW_DISABLED_PROFILES")
+                cb_data = [btn.callback_data for row in kb.inline_keyboard for btn in row]
+                self.assertIn("flowcfg:toggleprof:a", cb_data)
+                self.assertIn("flowcfg:toggleprof:b", cb_data)
+
+                q1 = FakeQuery("flowcfg:toggleprof:a")
+                asyncio.run(fsb.handle_callback(q1))
+                self.assertEqual(flow_ui.disabled_flow_profiles(), {"a"})
+
+                q2 = FakeQuery("flowcfg:toggleprof:__all_on__")
+                asyncio.run(fsb.handle_callback(q2))
+                self.assertEqual(flow_ui.disabled_flow_profiles(), set())
 
     def test_new_ui_locators(self) -> None:
         self.assertIn("flow-agent-mode-switch button", flow_ui.AGENT_CHIP)

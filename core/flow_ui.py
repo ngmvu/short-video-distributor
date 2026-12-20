@@ -14,9 +14,9 @@ import logging
 import math
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Iterable
 
-from core.config import get_runtime_pref
+from core.config import get_runtime_pref, set_runtime_pref
 
 LOGGER = logging.getLogger("short_video_distributor")
 
@@ -41,6 +41,7 @@ FLOW_SETTING_DEFAULTS: dict[str, str] = {
     "FLOW_DOWNLOAD_QUALITY": "1080",      # 720 | 1080 | 4k
     "FLOW_ATTACH_VOICE": "true",          # also attach @Voice_* ingredients
     "FLOW_PROFILES": "d",                 # account profile order (comma separated)
+    "FLOW_DISABLED_PROFILES": "",         # disabled account profiles skipped when running Flow (comma separated)
     "FLOW_MIN_CREDITS": "20",             # switch to the next profile when credits drop below this (0 = off)
     "FLOW_FREE_MAX_CREDITS": "50",        # accounts with 0 < credits <= 50 count as free and run first (0 = off)
     "FLOW_PROMPT_WAIT": "45",             # seconds to wait after opening the project, before typing the prompt
@@ -103,6 +104,9 @@ FLOW_SETTINGS_FORM: tuple[tuple[str, str, str, dict[str, str]], ...] = (
      {"1080": "1080p (tăng độ phân giải)", "720": "720p gốc", "4k": "4K (tăng độ phân giải)"}),
     ("FLOW_ATTACH_VOICE", "Gắn cả Voice asset (@Voice_…)", "", {"true": "Có", "false": "Không"}),
     ("FLOW_PROFILES", "Thứ tự profile tài khoản", "Ví dụ: d,a,b,c — profile đầu tiên được dùng trước, hết credit tự chuyển.", {}),
+    ("FLOW_DISABLED_PROFILES", "Tắt tài khoản Flow",
+     "Các profile bị tắt sẽ bị bỏ qua khi chạy Flow (vd: a,b). Để trống = bật tất cả.",
+     {"": "Không tắt tài khoản nào"}),
     ("FLOW_MIN_CREDITS", "Chuyển tài khoản khi credit dưới",
      "Trước mỗi cảnh đọc số credit Flow; dưới mức này thì chuyển sang profile kế tiếp.",
      {"20": "20 credit", "30": "30 credit", "50": "50 credit", "100": "100 credit", "0": "Tắt kiểm tra"}),
@@ -145,6 +149,47 @@ class FlowSettings:
 
 def flow_setting(name: str) -> str:
     return (get_runtime_pref(name, FLOW_SETTING_DEFAULTS[name]) or FLOW_SETTING_DEFAULTS[name]).strip()
+
+
+def normalize_profile_name(name: str) -> str:
+    return "".join(ch for ch in (name or "").strip().lower() if ch.isalnum() or ch in {"-", "_"})
+
+
+def parse_profile_list(raw: str) -> list[str]:
+    result: list[str] = []
+    for part in (raw or "").replace(";", ",").split(","):
+        norm = normalize_profile_name(part)
+        if norm and norm not in result:
+            result.append(norm)
+    return result
+
+
+def disabled_flow_profiles() -> set[str]:
+    """Profile names disabled in config (FLOW_DISABLED_PROFILES); skipped when running Flow."""
+    return set(parse_profile_list(flow_setting("FLOW_DISABLED_PROFILES")))
+
+
+def set_disabled_flow_profiles(names: Iterable[str]) -> list[str]:
+    """Persist the sorted list of disabled Flow profiles to runtime_prefs.json."""
+    cleaned = sorted({norm for name in names if (norm := normalize_profile_name(name))})
+    set_runtime_pref("FLOW_DISABLED_PROFILES", ",".join(cleaned))
+    return cleaned
+
+
+def toggle_flow_profile_disabled(name: str) -> bool:
+    """Toggle a Flow profile's disabled state. Returns True if now disabled, False if enabled."""
+    norm = normalize_profile_name(name)
+    if not norm:
+        return False
+    current = disabled_flow_profiles()
+    if norm in current:
+        current.remove(norm)
+        now_disabled = False
+    else:
+        current.add(norm)
+        now_disabled = True
+    set_disabled_flow_profiles(current)
+    return now_disabled
 
 
 def flow_settings() -> FlowSettings:
