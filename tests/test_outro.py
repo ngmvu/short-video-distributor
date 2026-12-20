@@ -17,7 +17,7 @@ def _clip(path: Path, size: str, seconds: float, audio: bool) -> None:
     cmd = ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc=size={size}:rate=24:duration={seconds}"]
     if audio:
         cmd += ["-f", "lavfi", "-i", f"sine=frequency=440:duration={seconds}", "-c:a", "aac"]
-    cmd += ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-shortest", str(path)]
+    cmd += ["-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-pix_fmt", "yuv420p", "-shortest", str(path)]
     subprocess.run(cmd, check=True)
 
 
@@ -91,14 +91,14 @@ class ScheduledOutroTests(unittest.TestCase):
         video = Path("short_clip.mp4")
         with patch("core.outro.video_duration", return_value=14.9), \
                 patch("core.outro.append_outro", return_value=Path("short_clip-outro.mp4")) as append:
-            self.assertEqual(ps.add_outro(video, {"append_outro": True}, platform="youtube"), (video, False))
+            self.assertEqual(ps.add_outro(video, {"append_outro": True, "platform": "youtube"}), (video, False))
         append.assert_not_called()
 
         # 15s or longer still appends the subscribe outro for YouTube
         with patch("core.outro.video_duration", return_value=15.0), \
                 patch("core.outro.append_outro", return_value=Path("short_clip-outro.mp4")) as append:
             self.assertEqual(
-                ps.add_outro(video, {"append_outro": True}, platform="youtube"),
+                ps.add_outro(video, {"append_outro": True, "platform": "youtube"}),
                 (Path("short_clip-outro.mp4"), True),
             )
         append.assert_called_once_with(video)

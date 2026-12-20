@@ -1028,13 +1028,14 @@ def wants_outro(schedule: dict[str, Any], platform: str) -> bool:
     return bool(schedule.get("append_outro", True))
 
 
-def add_outro(video_path: Path, schedule: dict[str, Any], *, platform: str = "youtube") -> tuple[Path, bool]:
+def add_outro(video_path: Path, schedule: dict[str, Any]) -> tuple[Path, bool]:
     """Append the cleaned subscribe outro (core.outro); on any problem post without it.
     Videos shorter than MIN_YOUTUBE_OUTRO_SECONDS (15s) skip the YouTube subscribe outro."""
     if not schedule.get("append_outro", True):
         return video_path, False
     from core.outro import MIN_YOUTUBE_OUTRO_SECONDS, append_outro, video_duration
 
+    platform = str(schedule.get("platform") or "youtube").lower()
     if platform == "youtube":
         duration = video_duration(video_path)
         if duration is not None and 0 < duration < MIN_YOUTUBE_OUTRO_SECONDS:
@@ -1163,11 +1164,11 @@ def publish_scheduled(
             continue
         if wants_outro(schedule, platform):
             if platform == "youtube":
-                paths[platform] = add_outro(clean_path, {"append_outro": True}, platform="youtube")
+                paths[platform] = add_outro(clean_path, {"append_outro": True, "platform": "youtube"})
                 if paths[platform][1]:
                     outro_path = paths[platform]
             else:
-                outro_path = outro_path or add_outro(clean_path, {"append_outro": True}, platform=platform)
+                outro_path = outro_path or add_outro(clean_path, {"append_outro": True, "platform": platform})
                 paths[platform] = outro_path
         else:
             paths[platform] = (clean_path, False)
