@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import time
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +18,7 @@ from filelock import FileLock
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from playwright.async_api import async_playwright
 
-from core import flow_ui
+from core import flow_ui, kids
 from core.config import DOWNLOADS_DIR, STORAGE_DIR, get_runtime_pref, get_setting, setting_path
 from core.gemini import omni_video
 from core.gemini.idea_generator import format_five_part_script, format_flow_agent_prompt
@@ -105,6 +105,7 @@ class FlowProfile:
     auth_file: Path
     profile_dir: Path
     project_url: str = ""
+    kids_project_url: str = ""  # 🧒 separate Flow project holding the @baby asset
 
 
 _POLICY_BLOCK_TEXTS = (
@@ -155,33 +156,41 @@ def _build_flow_profile(profile_name: str) -> FlowProfile:
         profile_dir = base_dir / "chrome_profile"
         meta_file = base_dir / "profile_meta.json"
 
-    saved_url = ""
+    saved_url = saved_kids_url = ""
     if meta_file.is_file():
         try:
             meta = json.loads(meta_file.read_text(encoding="utf-8"))
             if isinstance(meta, dict):
                 saved_url = str(meta.get("project_url") or "").strip()
+                saved_kids_url = str(meta.get("kids_project_url") or "").strip()
         except Exception:
-            saved_url = ""
+            saved_url = saved_kids_url = ""
 
-    env_url = ""
-    try:
-        env_url = get_setting(f"FLOW_PROJECT_URL_{normalized.upper()}", "").strip()
-    except Exception:
-        env_url = ""
-
-    default_url = ""
-    try:
-        default_url = get_setting("FLOW_PROJECT_URL", "").strip()
-    except Exception:
-        default_url = ""
+    def _url_setting(key: str) -> str:
+        try:
+            return get_setting(key, "").strip()
+        except Exception:
+            return ""
 
     return FlowProfile(
         name=normalized,
         auth_file=auth_file,
         profile_dir=profile_dir,
-        project_url=env_url or saved_url or default_url,
+        project_url=_url_setting(f"FLOW_PROJECT_URL_{normalized.upper()}") or saved_url
+        or _url_setting("FLOW_PROJECT_URL"),
+        # 🧒 FLOW_KIDS_PROJECT_URL_<PROFILE> → "kids_project_url" saved by save_flow_auth.py --kids
+        # → FLOW_KIDS_PROJECT_URL (all accounts)
+        kids_project_url=_url_setting(f"FLOW_KIDS_PROJECT_URL_{normalized.upper()}") or saved_kids_url
+        or _url_setting("FLOW_KIDS_PROJECT_URL"),
     )
+
+
+def profiles_for_idea(profiles: list[FlowProfile], idea: dict[str, Any]) -> list[FlowProfile]:
+    """🧒 Kids scripts run in each account's kids project (the one with @baby); accounts without a
+    kids project are skipped. Other scripts keep the normal comedy project."""
+    if not kids.is_kids_idea(idea):
+        return profiles
+    return [replace(p, project_url=p.kids_project_url) for p in profiles if p.kids_project_url]
 
 
 def list_flow_profiles(include_disabled: bool = False) -> list[FlowProfile]:
@@ -353,6 +362,17 @@ def _combined_video_prompt(idea: dict[str, Any]) -> str:
         if isinstance(user_prompt, str) and user_prompt.strip()
         else ""
     )
+    if kids.is_kids_idea(idea):
+        return (
+            f"Create one coherent vertical 9:16 {kids.LANGUAGE_NAMES[kids.language_of(idea)]} "
+            f"children's story short in bright 3D cartoon "
+            f"style lasting approximately {duration_seconds} seconds. Use the saved Flow character asset "
+            f"{characters} exactly as configured in the project.\n"
+            f"{kids.performance_note(characters)}\n"
+            f"Show these {len(scenes)} beats in order as one continuous short video, with gentle "
+            "transitions and no on-screen text:\n"
+            + "\n".join(scenes)
+        )
     return (
         f"Create one coherent vertical 9:16 Vietnamese comedy short lasting "
         f"approximately {duration_seconds} seconds. "
@@ -1296,6 +1316,11 @@ def _scene_video_prompt(idea: dict[str, Any], scene: dict[str, Any]) -> str:
     primary_tag = first_frame.split("+")[0].strip() if first_frame else ""
     if primary_tag and primary_tag not in prompt:
         prompt = f"{primary_tag} {prompt}"
+    if kids.is_kids_idea(idea):
+        # 🧒 @baby alone + off-screen storyteller: the prompt already carries its own CHARACTER LOCK
+        # and VOICE block; the speaker/listener rules and the @khi/@nguoi lock below do not apply.
+        return kids.build_scene_prompt({**scene, "prompt": prompt}, primary_tag or kids.baby_tag(),
+                                       str(idea.get("costume") or ""), kids.language_of(idea))
     character_tags = _scene_character_tags(scene)
     speakers = [s for s in (scene.get("speakers") or []) if isinstance(s, str)]
     if len(set(speakers)) >= 2:
@@ -2102,6 +2127,10 @@ async def _api_first_clips(
     """🎬 Gemini API before Google Flow: ({scene: clip} it made, number of scenes asked)."""
     if not omni_video.is_enabled():
         return {}, 0
+    if kids.is_kids_idea(idea):  # 🧒 kids videos (@baby) are made with Google Flow only, no API key
+        LOGGER.info("🧒 Video thiếu nhi '%s': bỏ qua Gemini API, tạo thẳng bằng Google Flow.",
+                    idea.get("title", item_id))
+        return {}, 0
     jobs = api_scene_jobs(idea)
     LOGGER.info("🎬 Thử tạo %d cảnh bằng Gemini API (%s) trước Google Flow cho '%s'...",
                 len(jobs), omni_video.model_name(), idea.get("title", item_id))
@@ -2144,6 +2173,17 @@ async def generate_video_clips(item_id: str, idea: dict[str, Any]) -> list[Path]
         raise FlowAuthError(
             f"Flow storage state not found: {profiles[0].auth_file}. Run scripts/save_flow_auth.py."
         )
+    if kids.is_kids_idea(idea):
+        kids_profiles = profiles_for_idea(profiles, idea)
+        if not kids_profiles:
+            raise FlowAuthError(
+                "Video thiếu nhi cần project Flow riêng có nhân vật @baby: chạy "
+                "`python scripts/save_flow_auth.py --profile <tên> --kids --project-url <URL project thiếu nhi>` "
+                "hoặc đặt FLOW_KIDS_PROJECT_URL trong .env."
+            )
+        LOGGER.info("🧒 Video thiếu nhi: dùng project Flow riêng (%s).",
+                    ", ".join(f"{p.name}: {p.project_url}" for p in kids_profiles))
+        profiles = kids_profiles
     disabled_names = sorted(flow_ui.disabled_flow_profiles())
     if disabled_names:
         LOGGER.info("⏸ Bỏ qua tài khoản Flow đang tắt trong cấu hình: %s", ", ".join(disabled_names))

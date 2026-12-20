@@ -141,6 +141,16 @@ def _timing_line(config: dict[str, Any], writer: str, now: datetime | None = Non
     )
 
 
+def _kids_line(config: dict[str, Any]) -> str:
+    slots = ps.kids_slots(config)
+    return (
+        "🧒 Khung video thiếu nhi (@baby, 🤖 Antigravity tự nghĩ, chỉ Google Flow): "
+        + (f"<b>{', '.join(slots)}</b> · {ps.KIDS_LANGUAGE_LABELS[ps.kids_language(config)]} — "
+           "YouTube Made for kids, không outro khỉ, không meme, chỉ xóa logo"
+           if slots else "<b>chưa có</b> — bấm 🧒 trên giờ muốn làm video thiếu nhi")
+    )
+
+
 def config_text(config: dict[str, Any], now: datetime | None = None) -> str:
     writer = writer_label()
     on = config.get("enabled")
@@ -155,6 +165,7 @@ def config_text(config: dict[str, Any], now: datetime | None = None) -> str:
            if ps.idea_source(config) == "self" else " — tìm video hài mới ở 📡 nguồn đang bật, rút tình huống"),
         f"🏷 Chủ đề: <b>{html.escape(config.get('topic') or 'lấy từ 🧠 Kho ý tưởng (/y)')}</b>"
         + ("" if config.get("topic") else f" — còn <b>{idea_bank.stats()['total']}</b> ý chưa dùng"),
+        _kids_line(config),
         f"🧽 Logo ✦ trước khi đăng (bắt buộc): <b>{ps.LOGO_MODE_LABELS[ps.logo_mode(config)]}</b>"
         + (" (che bằng nhãn dán khỉ & chú)" if ps.logo_mode(config) == "sticker" else "")
         + " — không được thì cách kia; vẫn không được thì không đăng",
@@ -276,7 +287,8 @@ def plan_text(config: dict[str, Any], now: datetime | None = None) -> str:
         if when.date() != day:
             day = when.date()
             lines.append(f"\n<b>{_day_title(day, now.date())}</b>")
-        lines.append(f"⏰ <b>{when:%H:%M}</b> → {html.escape(row['platforms'])}")
+        kid = " 🧒 <i>thiếu nhi</i>" if ps.is_kids_slot(config, when) else ""
+        lines.append(f"⏰ <b>{when:%H:%M}</b>{kid} → {html.escape(row['platforms'])}")
         times = row.get("times") or {}
         if any(t.replace(second=0, microsecond=0) != when for t in times.values()):
             lines.append("   🕒 " + " · ".join(f"{_TARGET_ICONS.get(k, k)} {t:%H:%M}" for k, t in times.items()))
@@ -429,6 +441,18 @@ def config_markup(config: dict[str, Any]) -> InlineKeyboardMarkup:
     extra = config.get("slots", [])[4:]
     if extra:
         rows.append([InlineKeyboardButton(f"✖️ {s}", callback_data=f"{p}del:{s.replace(':', '')}") for s in extra])
+    kids_slots = ps.kids_slots(config)
+    kid_buttons = [
+        InlineKeyboardButton(f"🧒 {slot} {'✅' if slot in kids_slots else '⬜'}",
+                             callback_data=f"{p}kslot:{slot.replace(':', '')}")
+        for slot in config.get("slots", [])
+    ]
+    for start in range(0, len(kid_buttons), 4):
+        rows.append(kid_buttons[start:start + 4])
+    rows.append([
+        InlineKeyboardButton(f"🧒 {ps.KIDS_LANGUAGE_LABELS[ps.kids_language(config)]}", callback_data=f"{p}klang"),
+        InlineKeyboardButton("🧒 Viết thiếu nhi ngay", callback_data=f"{p}know"),
+    ])
     rows += [
         [
             InlineKeyboardButton(f"💡 {config.get('ideas_per_slot')} ý tưởng", callback_data=f"{p}ideas"),
@@ -585,6 +609,31 @@ async def handle_callback(query: Any) -> None:
         await query.answer(f"Đã xóa {slot}")
         await _refresh(query)
         return
+    if action == "kslot":
+        slot = f"{arg[:2]}:{arg[2:]}"
+        current = ps.kids_slots(config)
+        turn_on = slot not in current
+        ps.update_config(kids_slots=[*current, slot] if turn_on else [s for s in current if s != slot])
+        await query.answer(f"{slot}: " + ("🧒 video thiếu nhi" if turn_on else "🐒 video hài khỉ"))
+        await _refresh(query)
+        return
+    if action == "klang":
+        languages = ps.KIDS_LANGUAGES
+        ps.update_config(kids_language=languages[(languages.index(ps.kids_language(config)) + 1) % len(languages)])
+        await query.answer()
+        await _refresh(query)
+        return
+    if action == "know":
+        upcoming = [at for at, _ in ps.upcoming_posts(config) if ps.is_kids_slot(config, at)]
+        if not upcoming:
+            await query.answer("Chưa có khung thiếu nhi — bấm 🧒 trên giờ muốn làm video thiếu nhi trước đã.",
+                               show_alert=True)
+            return
+        publish_at = upcoming[0]
+        await query.answer(f"🧒 Antigravity đang nghĩ video thiếu nhi cho bài {ps.describe_time(publish_at.isoformat())}…")
+        ps.mark_generated(publish_at)
+        _spawn(generate_for_slot(query.get_bot(), publish_at))
+        return
     if action == "lead":
         ps.update_config(lead_hours=_next(ps.LEAD_CHOICES, config.get("lead_hours")))
         await query.answer()
@@ -672,9 +721,9 @@ async def handle_callback(query: Any) -> None:
         )
         return
     if action == "now":
-        upcoming = ps.upcoming_posts(config)
+        upcoming = [u for u in ps.upcoming_posts(config) if not ps.is_kids_slot(config, u[0])]
         if not upcoming:
-            await query.answer("Thêm ít nhất 1 giờ đăng trước đã.", show_alert=True)
+            await query.answer("Thêm ít nhất 1 giờ đăng (không phải khung 🧒 thiếu nhi) trước đã.", show_alert=True)
             return
         publish_at = upcoming[0][0]
         await query.answer(f"✨ Đang viết ý tưởng cho bài {ps.describe_time(publish_at.isoformat())}…")
@@ -682,9 +731,9 @@ async def handle_callback(query: Any) -> None:
         _spawn(generate_for_slot(query.get_bot(), publish_at))
         return
     if action == "scan":
-        upcoming = ps.upcoming_posts(config)
+        upcoming = [u for u in ps.upcoming_posts(config) if not ps.is_kids_slot(config, u[0])]
         if not upcoming:
-            await query.answer("Thêm ít nhất 1 giờ đăng trước đã (kịch bản duyệt xong sẽ đăng vào giờ đó).", show_alert=True)
+            await query.answer("Thêm ít nhất 1 giờ đăng hài khỉ (không phải khung 🧒) trước đã — kịch bản duyệt xong sẽ đăng vào giờ đó.", show_alert=True)
             return
         publish_at = upcoming[0][0]
         when = ps.describe_time(publish_at.isoformat())
@@ -797,14 +846,77 @@ def draft_markup(draft_id: str, publish_at: datetime, meme: str | None = None) -
     return InlineKeyboardMarkup(rows)
 
 
+async def _write_comedy_ideas(
+    config: dict[str, Any], publish_at: datetime, count: int, key: str, when: str, force_scan: bool
+) -> tuple[list[dict[str, Any]], dict[str, Any], Exception | None]:
+    """🐒 Topic (your typed idea, else a 📡 scan) → 🤖 Antigravity, else ✨ Gemini (active SKILL)."""
+    from core import antigravity_bridge as ag
+    from core.gemini.idea_generator import generate_skill_ideas
+
+    topic = None if force_scan else ps.batch_topic(publish_at)
+    if topic is None:
+        topic = await asyncio.to_thread(
+            idea_bank.choose_topic, publish_at, config.get("topic") or "", force_scan, ps.idea_source(config)
+        )
+    ideas: list[dict[str, Any]] = []
+    last_error: Exception | None = None
+    if ag.script_writer_mode() == ag.WRITER_ANTIGRAVITY and ag.is_bridge_configured():
+        try:
+            ideas = await asyncio.to_thread(
+                ag.generate_ideas_with_antigravity, topic["topic"], count, f"lich_{key}"
+            )
+        except Exception as exc:  # noqa: BLE001
+            last_error = exc
+            LOGGER.warning(
+                "Antigravity chưa viết được ý tưởng cho lịch %s (%s) — thử Gemini API.",
+                when, exc,
+            )
+    if not ideas:
+        for attempt in range(1, GENERATE_ATTEMPTS + 1):
+            try:
+                ideas = await asyncio.to_thread(generate_skill_ideas, topic["topic"], count)
+                break
+            except Exception as exc:  # noqa: BLE001 — Gemini overload (503/504) is usually temporary
+                last_error = exc
+                LOGGER.warning(
+                    "Gemini chưa viết được ý tưởng cho lịch %s (lần %d/%d): %s",
+                    when, attempt, GENERATE_ATTEMPTS, exc,
+                )
+                if attempt < GENERATE_ATTEMPTS:
+                    await asyncio.sleep(RETRY_DELAY_SECONDS)
+    return ideas, topic, last_error
+
+
+async def _write_kids_ideas(
+    config: dict[str, Any], count: int, key: str, when: str
+) -> tuple[list[dict[str, Any]], dict[str, Any], Exception | None]:
+    """🧒 Kids slot: Antigravity invents @baby scripts itself (no Gemini API, no scan)."""
+    from core import antigravity_bridge as ag
+    from core import kids
+
+    language = kids.next_language(ps.kids_language(config))
+    topic = {"topic": f"🧒 Antigravity tự nghĩ video thiếu nhi ({kids.LANGUAGE_LABELS[language]})",
+             "source": "kids", "label": "🧒 Thiếu nhi"}
+    if not ag.is_bridge_configured():
+        return [], topic, RuntimeError("Antigravity chưa kết nối — video thiếu nhi chỉ viết bằng Antigravity.")
+    try:
+        ideas = await asyncio.to_thread(
+            ag.generate_kids_ideas_with_antigravity, count, f"lich_{key}", "", 300, language
+        )
+    except Exception as exc:  # noqa: BLE001
+        LOGGER.warning("Antigravity chưa viết được video thiếu nhi cho lịch %s (%s).", when, exc)
+        return [], topic, exc
+    return ideas, topic, None
+
+
 async def generate_for_slot(
     bot: Any, publish_at: datetime, count: int | None = None, force_scan: bool = False
 ) -> int:
     """Topic (your typed idea, else a fresh 🐒 scan of the 📡 sources) → Gemini (active SKILL) →
-    drafts carrying the slot → Telegram approval messages. `force_scan`: always scan first."""
+    drafts carrying the slot → Telegram approval messages. `force_scan`: always scan first.
+    🧒 Kids slots (ps.kids_slots): Antigravity writes @baby scripts instead (Google Flow only)."""
     from core import antigravity_bridge as ag
     from core.config import get_setting
-    from core.gemini.idea_generator import generate_skill_ideas
     from core.tele.approval_bot import _format_idea
     from core.tele.notifier import send_raw_prompts
 
@@ -817,44 +929,20 @@ async def generate_for_slot(
     count = count or int(config.get("ideas_per_slot") or 1)
     when = ps.describe_time(publish_at.isoformat())
     try:
-        topic = None if force_scan else ps.batch_topic(publish_at)
-        if topic is None:
-            topic = await asyncio.to_thread(
-                idea_bank.choose_topic, publish_at, config.get("topic") or "", force_scan, ps.idea_source(config)
-            )
-        ideas: list[dict[str, Any]] = []
-        last_error: Exception | None = None
-        if ag.script_writer_mode() == ag.WRITER_ANTIGRAVITY and ag.is_bridge_configured():
-            try:
-                ideas = await asyncio.to_thread(
-                    ag.generate_ideas_with_antigravity, topic["topic"], count, f"lich_{key}"
-                )
-            except Exception as exc:  # noqa: BLE001
-                last_error = exc
-                LOGGER.warning(
-                    "Antigravity chưa viết được ý tưởng cho lịch %s (%s) — thử Gemini API.",
-                    when, exc,
-                )
-        if not ideas:
-            for attempt in range(1, GENERATE_ATTEMPTS + 1):
-                try:
-                    ideas = await asyncio.to_thread(generate_skill_ideas, topic["topic"], count)
-                    break
-                except Exception as exc:  # noqa: BLE001 — Gemini overload (503/504) is usually temporary
-                    last_error = exc
-                    LOGGER.warning(
-                        "Gemini chưa viết được ý tưởng cho lịch %s (lần %d/%d): %s",
-                        when, attempt, GENERATE_ATTEMPTS, exc,
-                    )
-                    if attempt < GENERATE_ATTEMPTS:
-                        await asyncio.sleep(RETRY_DELAY_SECONDS)
+        kids_slot = ps.is_kids_slot(config, publish_at)
+        if kids_slot:
+            ideas, topic, last_error = await _write_kids_ideas(config, count, key, when)
+        else:
+            ideas, topic, last_error = await _write_comedy_ideas(config, publish_at, count, key, when, force_scan)
         if not ideas:
             exc = last_error or RuntimeError("không rõ lỗi")
             await bot.send_message(
                 chat_id=chat_id,
                 text=(
-                    f"❌ Chưa viết được ý tưởng cho bài đăng {when} ({writer_label()}, {GENERATE_ATTEMPTS} lần thử): "
-                    f"{html.escape(str(exc)[:300])}"
+                    f"❌ Chưa viết được ý tưởng cho bài đăng {when} "
+                    + ("(🧒 thiếu nhi, 🤖 Antigravity): " if kids_slot
+                       else f"({writer_label()}, {GENERATE_ATTEMPTS} lần thử): ")
+                    + html.escape(str(exc)[:300])
                 ),
                 parse_mode=ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup(
@@ -863,7 +951,7 @@ async def generate_for_slot(
             )
             return 0
         schedule = ps.schedule_for(publish_at, config)
-        if ideas and ag.is_antigravity_idea(ideas[0]) and ps.meme_choice(config) == "off":
+        if not kids_slot and ideas and ag.is_antigravity_idea(ideas[0]) and ps.meme_choice(config) == "off":
             schedule["meme"] = "auto"
         draft_ids = [uuid.uuid4().hex[:16] for _ in ideas]
         for draft_id, idea in zip(draft_ids, ideas):
@@ -880,7 +968,7 @@ async def generate_for_slot(
                 chat_id=chat_id,
                 text=_format_idea(idea, index, status_label=label[:300]),
                 parse_mode=ParseMode.MARKDOWN_V2,
-                reply_markup=draft_markup(draft_id, publish_at, ps.meme_choice(schedule)),
+                reply_markup=draft_markup(draft_id, publish_at, None if kids_slot else ps.meme_choice(schedule)),
             )
             await send_raw_prompts(bot, chat_id, idea)
             await asyncio.sleep(0.3)

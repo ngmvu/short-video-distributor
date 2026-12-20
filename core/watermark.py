@@ -424,13 +424,17 @@ def ensure_logo_free(src: str | Path, prefer: str = "remove") -> Path:
     Already-clean files are returned as is. Otherwise: the preferred way ("remove" = erase,
     "sticker" = cover), then the other one, and when the sparkle can't even be located, the
     sticker is put on its usual spot anyway (covering a corner is better than posting the logo).
+    prefer="remove_only" (🧒 kids videos): erase only — never the monkey & man sticker.
     Raises LogoNotRemovedError when nothing worked.
     """
     src = Path(src)
     if is_logo_free(src):
         return src
-    steps = [("sticker", False), ("remove", False)] if prefer == "sticker" else [("remove", False), ("sticker", False)]
-    steps.append(("sticker", True))
+    if prefer == "remove_only":
+        steps = [("remove", False)]
+    else:
+        steps = [("sticker", False), ("remove", False)] if prefer == "sticker" else [("remove", False), ("sticker", False)]
+        steps.append(("sticker", True))
     errors: list[str] = []
     for mode, force in steps:
         try:

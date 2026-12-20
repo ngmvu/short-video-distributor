@@ -19,6 +19,7 @@ from typing import Any
 
 import requests
 
+from core import kids
 from core.config import ROOT_DIR, STORAGE_DIR, get_runtime_pref, set_runtime_pref
 from core.storage import read_json, write_json_atomic
 
@@ -229,7 +230,6 @@ def normalize_antigravity_ideas(raw: Any) -> list[dict[str, Any]]:
     from core.gemini.idea_generator import (
         SKILL_SCENE_SECONDS,
         _clean_scene_prompt,
-        _normalize_social_posts,
         _opt_setting,
         apply_dialogue_block,
         apply_scene_location,
@@ -248,6 +248,9 @@ def normalize_antigravity_ideas(raw: Any) -> list[dict[str, Any]]:
     normalized: list[dict[str, Any]] = []
     for item in items:
         if not isinstance(item, dict) or not isinstance(item.get("scenes"), list) or not item["scenes"]:
+            continue
+        if kids.is_kids_idea(item):
+            normalized.append(_normalize_kids_idea(item))
             continue
         idea = dict(item)
         idea["title"] = str(idea.get("title") or "Kịch bản hài Antigravity").strip()
@@ -308,32 +311,56 @@ def normalize_antigravity_ideas(raw: Any) -> list[dict[str, Any]]:
         if plan:
             idea["meme_plan"] = plan
         idea.setdefault("source", "antigravity")
-
-        caption = str(idea.get("caption") or "").strip()
-        bait = str(idea.get("engagement_prompt") or "").strip()
-        hashtags = str(idea.get("hashtags") or "#haihuoc #reelsfb #khibietnoi").strip()
-        youtube_title = str(idea.get("youtube_title") or idea["title"]).strip()
-        posts = {
-            platform: {"title": idea["title"], "caption": caption, "hashtags": hashtags}
-            for platform in ("tiktok", "facebook")
-        }
-        posts["youtube"] = {
-            "title": youtube_title,
-            "caption": "\n\n".join(part for part in (caption, bait) if part),
-            "hashtags": hashtags if "#shorts" in hashtags.lower() else f"{hashtags} #Shorts".strip(),
-        }
-        own = idea.get("social_posts") if isinstance(idea.get("social_posts"), dict) else {}
-        for platform, post in own.items():  # Antigravity's own post per platform / account wins
-            if isinstance(post, dict) and str(post.get("caption") or "").strip():
-                posts[platform] = {**posts.get(platform, {}), **{k: v for k, v in post.items() if v}}
-        idea["social_posts"] = _normalize_social_posts(
-            posts, fallback_title=idea["title"], scenes=idea["scenes"],
-            fallback_caption=caption, fallback_hashtags=hashtags,
-        )
+        _attach_social_posts(idea, "#haihuoc #reelsfb #khibietnoi")
         normalized.append(idea)
     if not normalized:
         raise ValueError("Không có kịch bản nào có đủ danh sách scenes.")
     return normalized
+
+
+def _attach_social_posts(idea: dict[str, Any], default_hashtags: str) -> None:
+    """Fill idea["social_posts"] (tiktok / facebook / youtube [+ facebook_page]) from the script."""
+    from core.gemini.idea_generator import _normalize_social_posts
+
+    caption = str(idea.get("caption") or "").strip()
+    bait = str(idea.get("engagement_prompt") or "").strip()
+    hashtags = str(idea.get("hashtags") or default_hashtags).strip()
+    youtube_title = str(idea.get("youtube_title") or idea["title"]).strip()
+    posts = {
+        platform: {"title": idea["title"], "caption": caption, "hashtags": hashtags}
+        for platform in ("tiktok", "facebook")
+    }
+    posts["youtube"] = {
+        "title": youtube_title,
+        "caption": "\n\n".join(part for part in (caption, bait) if part),
+        "hashtags": hashtags if "#shorts" in hashtags.lower() else f"{hashtags} #Shorts".strip(),
+    }
+    own = idea.get("social_posts") if isinstance(idea.get("social_posts"), dict) else {}
+    for platform, post in own.items():  # Antigravity's own post per platform / account wins
+        if isinstance(post, dict) and str(post.get("caption") or "").strip():
+            posts[platform] = {**posts.get(platform, {}), **{k: v for k, v in post.items() if v}}
+    idea["social_posts"] = _normalize_social_posts(
+        posts, fallback_title=idea["title"], scenes=idea["scenes"],
+        fallback_caption=caption, fallback_hashtags=hashtags,
+    )
+
+
+def _normalize_kids_idea(item: dict[str, Any]) -> dict[str, Any]:
+    """🧒 A kids script (remake_mode "kids_baby"): only @baby, storyteller voice, made for kids."""
+    from core.gemini.idea_generator import SKILL_SCENE_SECONDS
+
+    idea = dict(item)
+    idea["scenes"] = [dict(scene) for scene in item.get("scenes") or [] if isinstance(scene, dict)]
+    idea["title"] = str(idea.get("title") or "Video thiếu nhi").strip()
+    kids.normalize_scenes(idea)
+    if not idea["scenes"]:
+        raise ValueError("Kịch bản thiếu nhi không có cảnh nào.")
+    idea["duration_seconds"] = SKILL_SCENE_SECONDS * len(idea["scenes"])
+    idea["total_duration_label"] = f"~{idea['duration_seconds']} giây ({len(idea['scenes'])} cảnh × 10s)"
+    idea["skill"] = "antigravity (kids SKILL.md)"
+    idea.setdefault("source", "antigravity")
+    _attach_social_posts(idea, kids.DEFAULT_HASHTAGS[kids.language_of(idea)])
+    return idea
 
 
 def consume_output_file(out_file: Path) -> list[dict[str, Any]] | None:
@@ -564,6 +591,112 @@ def generate_ideas_with_antigravity(
     )
 
 
+# ---------------------------------------------------------------- 🧒 Kids videos (@baby) via Antigravity
+
+
+def build_kids_script_prompt(
+    entry_id: str = "", ideas_count: int = 1, topic: str = "", language: str = kids.LANG_VI,
+) -> str:
+    """Antigravity invents the kids content itself (video-kids-baby-creator/SKILL.md), avoiding the
+    topics already made (storage/kids_history.json); file-only output, no terminal command."""
+    from datetime import date
+
+    out_file = output_file_for(entry_id)
+    count = max(1, min(int(ideas_count or 1), 5))
+    tag = kids.baby_tag()
+    language = kids.normalize_language(language)
+    history = kids.history_lines()
+    language_line = (
+        "   NGÔN NGỮ: `en` — video cho TRẺ EM NƯỚC NGOÀI: lời kể, câu của bé, tiêu đề, caption, hashtag đều bằng "
+        "TIẾNG ANH đơn giản; bối cảnh quốc tế, truyện cổ tích / ngụ ngôn phổ biến toàn cầu (mục 7b của skill).\n"
+        if language == kids.LANG_EN
+        else "   NGÔN NGỮ: `vi` — video cho trẻ em Việt Nam: lời kể, câu của bé, tiêu đề, caption, hashtag bằng tiếng Việt.\n"
+    )
+    hint = kids.FORMAT_LABELS[kids.next_format_hint()]
+    topic_line = (
+        f"   CHỦ ĐỀ ĐƯỢC YÊU CẦU: {topic.strip()}\n"
+        if (topic or "").strip()
+        else f"   Bạn TỰ NGHĨ chủ đề (kho ý tưởng mục 7). Định dạng nên ưu tiên lần này: {hint} "
+        "(được đổi nếu có dịp lễ phù hợp hơn).\n"
+    )
+    count_line = (
+        "2. Viết ĐÚNG 1 kịch bản hoàn chỉnh.\n"
+        if count == 1
+        else f"2. Viết ĐÚNG {count} kịch bản KHÁC NHAU (khác bài học, khác bối cảnh) — trả về JSON list {count} object.\n"
+    )
+    return (
+        f"Bạn là biên kịch & đạo diễn video thiếu nhi cho dự án tại `{ROOT_DIR}`.\n"
+        f"1. Đọc kỹ file `{kids.skill_path()}` và tuân thủ 100% mọi quy tắc: nhân vật DUY NHẤT `{tag}` "
+        "(KHÔNG dùng `@khi`, KHÔNG dùng `@nguoi`), giọng kể chuyện nữ ấm + bé nói câu siêu ngắn, "
+        "hoạt hình 3D tươi sáng, an toàn tuyệt đối cho trẻ em, 10 giây/cảnh.\n"
+        f"{count_line}"
+        f"{language_line}"
+        f"{topic_line}"
+        f"   Hôm nay là {date.today():%d/%m/%Y} — nếu sắp tới dịp lễ trong mục 7 thì ưu tiên chủ đề đó.\n"
+        + (
+            f"   HISTORY — các video ĐÃ LÀM, KHÔNG được lặp lại bài học / truyện:\n{history}\n"
+            if history else "   HISTORY: chưa có video nào.\n"
+        )
+        + f"3. CHỈ dùng công cụ ghi file (`write_file`, Overwrite=true) để lưu JSON hợp lệ vào đúng đường dẫn "
+        f"`{out_file}` theo ĐÚNG cấu trúc mục 8 của skill, BẮT BUỘC có `\"remake_mode\": \"{kids.KIDS_MODE}\"`, `\"language\": \"{language}\"`, "
+        "`format`, `lesson`, và mỗi cảnh có `narration`, `baby_line`, `location`, `prompt` (tiếng Anh đầy đủ theo mục 6, "
+        f"có dòng `CHARACTER LOCK:` mô tả `{tag}` nguyên văn).\n"
+        "4. QUAN TRỌNG: KHÔNG chạy bất kỳ lệnh terminal nào (`run_command`). Bot Telegram đang tự theo dõi file JSON đó "
+        "và sẽ gửi kịch bản lên Telegram ngay sau khi bạn ghi xong file."
+    )
+
+
+def dispatch_kids_script_to_antigravity(
+    entry_id: str = "", ideas_count: int = 1, topic: str = "", timeout: int = 20, language: str = kids.LANG_VI,
+) -> dict[str, Any]:
+    """Open an Antigravity conversation that writes kids scripts into output_file_for(entry_id)."""
+    out_file = output_file_for(entry_id)
+    try:
+        out_file.unlink(missing_ok=True)
+    except OSError:
+        pass
+    title = f"Video thiếu nhi {kids.baby_tag()} [{kids.normalize_language(language)}]: {(topic or 'tự nghĩ chủ đề')[:40]}"
+    conv_id = _post_create_conversation(
+        title=title,
+        prompt_text=build_kids_script_prompt(entry_id, ideas_count, topic, language),
+        tags=["telegram-kids", kids.KIDS_MODE, "automation"],
+        timeout=timeout,
+    )
+    LOGGER.info("Đã đẩy yêu cầu video thiếu nhi sang Antigravity conversation %s.", conv_id)
+    return {"ok": True, "conversation_id": conv_id, "title": title, "output_file": str(out_file)}
+
+
+def generate_kids_ideas_with_antigravity(
+    ideas_count: int = 1, entry_id: str = "", topic: str = "", timeout_seconds: int = 300,
+    language: str = kids.LANG_VI,
+) -> list[dict[str, Any]]:
+    """Blocking: Antigravity writes kids scripts; returns them normalised and records the history."""
+    req_id = entry_id or f"kids_{int(time.time())}"
+    res = dispatch_kids_script_to_antigravity(req_id, ideas_count, topic, language=language)
+    out_file = Path(str(res["output_file"]))
+    deadline = time.monotonic() + max(30, int(timeout_seconds))
+    while time.monotonic() < deadline:
+        time.sleep(2.0)
+        try:
+            ideas = consume_output_file(out_file)
+        except ValueError as exc:
+            LOGGER.warning("File JSON thiếu nhi từ Antigravity (%s) chưa hợp lệ: %s", out_file.name, exc)
+            continue
+        if ideas:
+            ideas = [idea for idea in ideas if kids.is_kids_idea(idea)][: max(1, int(ideas_count or 1))]
+            if not ideas:
+                raise AntigravityBridgeError("Antigravity trả kịch bản không phải dạng thiếu nhi (@baby).")
+            kids.remember(ideas)
+            return ideas
+    try:
+        out_file.unlink(missing_ok=True)
+    except OSError:
+        pass
+    raise AntigravityBridgeError(
+        f"Quá {timeout_seconds // 60} phút chưa thấy Antigravity ghi kịch bản thiếu nhi ({out_file.name})."
+    )
+
+
 # ---------------------------------------------------------------- Vibe coding via Telegram
 
 
@@ -654,7 +787,11 @@ def format_copyable_flow_prompts(idea: dict[str, Any]) -> list[str]:
 
     title = str(idea.get("title") or "Prompt Google Flow").strip()
     mode = str(idea.get("remake_mode") or "").strip().lower()
-    mode_tag = REMAKE_MODE_LABELS[REMAKE_MODE_SILENT_MONKEY if mode == REMAKE_MODE_SILENT_MONKEY else REMAKE_MODE_DIALOGUE]
+    mode_tag = (
+        f"🧒 Thiếu nhi ({kids.baby_tag()})"
+        if mode == kids.KIDS_MODE
+        else REMAKE_MODE_LABELS[REMAKE_MODE_SILENT_MONKEY if mode == REMAKE_MODE_SILENT_MONKEY else REMAKE_MODE_DIALOGUE]
+    )
     monkey_outfit = str(idea.get("monkey_outfit") or "").strip()
     messages: list[str] = []
     scenes = [s for s in (idea.get("scenes") or []) if isinstance(s, dict)]

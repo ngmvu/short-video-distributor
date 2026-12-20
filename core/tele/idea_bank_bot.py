@@ -28,6 +28,7 @@ from core import idea_bank as bank
 LOGGER = logging.getLogger("short_video_distributor.idea_bank_bot")
 COMMANDS = ["y", "kho", "kho_y_tuong"]
 SCAN_COMMANDS = ["quet", "scan"]
+KIDS_COMMANDS = ["kids", "thieunhi"]
 CALLBACK_PREFIX = "kho:"
 LIST_LIMIT = 12
 MAX_LINKS = 5
@@ -102,6 +103,10 @@ def menu_markup() -> InlineKeyboardMarkup:
     rows += [
         [InlineKeyboardButton(BEST_BUTTON, callback_data=f"{p}best:all")],
         [InlineKeyboardButton(SELF_IDEAS_BUTTON, callback_data=f"{p}selfidea")],
+        [
+            InlineKeyboardButton(KIDS_IDEAS_BUTTON_VI, callback_data=f"{p}kidsidea:vi"),
+            InlineKeyboardButton(KIDS_IDEAS_BUTTON_EN, callback_data=f"{p}kidsidea:en"),
+        ],
         [
             InlineKeyboardButton("➕ Thêm ý / dán link", callback_data=f"{p}add"),
             InlineKeyboardButton("🔍 Menu quét FB/TT/YT", callback_data=f"{p}scanmenu"),
@@ -436,6 +441,121 @@ async def _run_self_ideas(bot: Any, status: Any) -> None:
         f"✅ {writer} đã nghĩ <b>{len(ideas)}</b> ý tưởng (kèm kịch bản + prompt thô) ở dưới.{note}\n"
         "Thấy hay bấm <b>🎬 Duyệt → Gửi Tele</b> để tạo video ngay, hoặc <b>🚀 Duyệt → Đăng MXH</b> "
         "để tạo xong đăng luôn.",
+    )
+
+
+KIDS_IDEAS_COUNT = 2
+KIDS_IDEAS_BUTTON_VI = "🧒 Thiếu nhi 🇻🇳 (@baby)"
+KIDS_IDEAS_BUTTON_EN = "🧒 Kids 🇬🇧 English (@baby)"
+
+
+def kids_menu_text() -> str:
+    """🧒 Menu "Video thiếu nhi": which Flow accounts have the kids project, which 🗓 slots make kids videos."""
+    from core import kids
+    from core import publish_schedule as ps
+
+    try:
+        from core.flow_runner import list_flow_profiles
+
+        profiles = list_flow_profiles()
+        ready = [p.name for p in profiles if p.kids_project_url]
+        project_line = (
+            f"🎬 Project Flow thiếu nhi: <b>{len(ready)}/{len(profiles)}</b> tài khoản đã lưu"
+            + (f" ({html.escape(', '.join(ready))})" if ready else "")
+            + ("" if ready else " — chạy <code>python scripts/save_flow_auth.py --profile a --kids "
+               "--project-url &lt;link project&gt;</code> trên máy chủ")
+        )
+    except Exception:  # noqa: BLE001
+        project_line = "🎬 Project Flow thiếu nhi: chưa đọc được cấu hình tài khoản Flow"
+    config = ps.load_config()
+    slots = ps.kids_slots(config)
+    return "\n".join([
+        f"🧒 <b>Video thiếu nhi</b> — nhân vật <b>{html.escape(kids.baby_tag())}</b>, "
+        "🤖 Antigravity tự nghĩ nội dung (bé học thói quen tốt / bé kể cổ tích), chỉ tạo bằng Google Flow.",
+        project_line,
+        "🗓 Khung đăng thiếu nhi: "
+        + (f"<b>{', '.join(slots)}</b> · {ps.KIDS_LANGUAGE_LABELS[ps.kids_language(config)]}"
+           + (" (lịch đang BẬT)" if config.get("enabled") else " (⚪ lịch đang TẮT)")
+           if slots else "<b>chưa có</b> — vào 🗓 Lịch đăng, bấm 🧒 trên giờ muốn đăng video thiếu nhi"),
+        f"📚 Đã làm <b>{len(kids.load_history())}</b> video (không lặp lại chủ đề cũ).",
+        "",
+        "Chọn ngôn ngữ để Antigravity nghĩ ngay 2 kịch bản, hoặc gõ <code>/kids en brush teeth</code> "
+        "để tự chọn chủ đề. Đăng lên YouTube tự bật <i>Made for kids</i>.",
+    ])
+
+
+def kids_menu_markup() -> InlineKeyboardMarkup:
+    p = CALLBACK_PREFIX
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("🇻🇳 Tự nghĩ — Tiếng Việt", callback_data=f"{p}kidsidea:vi"),
+            InlineKeyboardButton("🇬🇧 Tự nghĩ — English", callback_data=f"{p}kidsidea:en"),
+        ],
+        [InlineKeyboardButton("🗓 Lịch đăng thiếu nhi", callback_data="lich:show")],
+    ])
+
+
+async def send_kids_menu(message: Any) -> None:
+    await message.reply_text(kids_menu_text(), parse_mode=ParseMode.HTML, reply_markup=kids_menu_markup(),
+                             disable_web_page_preview=True)
+
+
+def parse_kids_args(args: list[str]) -> tuple[str, str]:
+    """/kids [en|vi] [chủ đề] → (language, topic)."""
+    from core import kids
+
+    words = [w for w in args if w.strip()]
+    if words and words[0].lower() in {"en", "eng", "english", "vi", "vn", "viet"}:
+        return kids.normalize_language(words[0]), " ".join(words[1:]).strip()
+    return kids.LANG_VI, " ".join(words).strip()
+
+
+async def start_kids_ideas(message: Any, topic: str = "", language: str = "vi") -> None:
+    """🧒 Antigravity invents kids scripts with @baby (video-kids-baby-creator/SKILL.md) and sends
+    them as cards — same 🎬 Duyệt → Gửi Tele / 🚀 Duyệt → Đăng MXH buttons as the comedy scripts.
+    Made with Google Flow only (no Gemini API key)."""
+    from core import kids
+
+    language = kids.normalize_language(language)
+    status = await message.reply_text(
+        f"🧒 🤖 Antigravity đang tự nghĩ {KIDS_IDEAS_COUNT} video thiếu nhi với @baby "
+        f"({kids.LANGUAGE_LABELS[language]}; bé học thói quen tốt / bé kể cổ tích) và viết kịch bản… "
+        "(khoảng 1–5 phút)"
+    )
+    task = asyncio.create_task(_run_kids_ideas(message.get_bot(), status, topic, language))
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+
+
+async def _run_kids_ideas(bot: Any, status: Any, topic: str = "", language: str = "vi") -> None:
+    import time
+
+    from core import antigravity_bridge as ag
+    from core.tele.approval_bot import send_draft_ideas
+
+    if not ag.is_bridge_configured():
+        await _edit_status(
+            status,
+            "❌ Antigravity chưa kết nối — video thiếu nhi chỉ viết bằng Antigravity. "
+            "Mở Antigravity IDE trên máy chủ rồi thử lại.",
+        )
+        return
+    try:
+        ideas = await asyncio.to_thread(
+            ag.generate_kids_ideas_with_antigravity, KIDS_IDEAS_COUNT, f"kids_{int(time.time())}", topic,
+            language=language,
+        )
+        await send_draft_ideas(ideas, bot=bot)
+    except Exception as exc:  # noqa: BLE001
+        LOGGER.exception("Antigravity chưa nghĩ được video thiếu nhi.")
+        await _edit_status(status, f"❌ Chưa nghĩ được video thiếu nhi: {html.escape(str(exc)[:300])}")
+        return
+    await _edit_status(
+        status,
+        f"✅ 🤖 Antigravity đã nghĩ <b>{len(ideas)}</b> video thiếu nhi (@baby) ở dưới.\n"
+        "Bấm <b>🎬 Duyệt → Gửi Tele</b> để tạo video, hoặc <b>🚀 Duyệt → Đăng MXH</b> để tạo xong đăng luôn "
+        "(chỉ tạo bằng Google Flow; YouTube tự đánh dấu <i>Made for kids</i>, không ghép outro khỉ, "
+        "không chèn meme).",
     )
 
 
@@ -962,6 +1082,10 @@ async def handle_callback(query: Any) -> None:
     if action == "selfidea":
         await query.answer("🎭 Antigravity đang nghĩ…")
         await start_self_ideas(query.message)
+        return
+    if action == "kidsidea":
+        await query.answer("🧒 Antigravity đang nghĩ video thiếu nhi…")
+        await start_kids_ideas(query.message, language=arg or "vi")
         return
     if action == "scanmenu":
         await query.answer()

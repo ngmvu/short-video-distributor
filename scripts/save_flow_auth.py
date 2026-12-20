@@ -178,12 +178,23 @@ def _resolve_profile_paths(profile_name: str) -> tuple[Path, Path, Path]:
     return destination, profile_dir, meta_file
 
 
+def meta_payload_url(meta_file: Path, key: str) -> str:
+    try:
+        return str(json.loads(meta_file.read_text(encoding="utf-8")).get(key) or "")
+    except Exception:
+        return ""
+
+
 def save_flow_session(
     auto_save: bool = False,
     account_mode: str = "keep",
     profile_name: str | None = None,
     project_url_override: str | None = None,
+    kids: bool = False,
 ) -> Path:
+    """Sign in and save auth.json for a profile. kids=True: the Flow project opened / captured is the
+    🧒 kids project (with the @baby asset), stored as "kids_project_url" next to the comedy
+    "project_url" in profile_meta.json — the comedy project is kept unchanged."""
     if account_mode not in {"keep", "switch"}:
         raise ValueError("account_mode must be 'keep' or 'switch'.")
     if account_mode == "switch" and auto_save:
@@ -207,16 +218,20 @@ def save_flow_session(
         except Exception:
             saved_meta = {}
 
+    url_key = "kids_project_url" if kids else "project_url"
+    env_prefix = "FLOW_KIDS_PROJECT_URL" if kids else "FLOW_PROJECT_URL"
     env_profile_url = os.getenv(
-        f"FLOW_PROJECT_URL_{normalized_profile.upper()}", ""
+        f"{env_prefix}_{normalized_profile.upper()}", ""
     ).strip()
     project_url = (
         (project_url_override or "").strip()
         or env_profile_url
-        or str(saved_meta.get("project_url") or "").strip()
-        or os.getenv("FLOW_PROJECT_URL", "").strip()
+        or str(saved_meta.get(url_key) or "").strip()
+        or os.getenv(env_prefix, "").strip()
         or "https://labs.google/fx/tools/flow"
     )
+    if kids:
+        LOGGER.info("🧒 Đang lưu project Flow THIẾU NHI (@baby) cho Profile '%s': %s", normalized_profile, project_url)
     prompt_selector = get_setting(
         "FLOW_PROMPT_SELECTOR",
         '[contenteditable="true"][aria-label="What do you want to create?"]',
@@ -310,9 +325,11 @@ def save_flow_session(
                         "Hãy hoàn tất đăng nhập tài khoản Google và vào trang Project Flow."
                     )
 
+                # Keep the other project's URL (comedy ↔ kids) already saved for this profile.
                 meta_payload = {
+                    **saved_meta,
                     "profile": normalized_profile,
-                    "project_url": captured_project_url,
+                    url_key: captured_project_url,
                     "auth_file": str(destination),
                     "profile_dir": str(profile_dir),
                     "updated_at": int(time.time()),
@@ -346,6 +363,8 @@ def save_flow_session(
                 proc.kill()
 
     print(f"Saved Playwright storage state [{normalized_profile}] to {destination}")
+    if kids:
+        print(f"🧒 Project thiếu nhi (@baby) của Profile '{normalized_profile}': {meta_payload_url(meta_file, url_key)}")
     return destination
 
 
@@ -379,15 +398,29 @@ def main() -> None:
         default=None,
         help="Optional Flow project URL specific to this profile.",
     )
+    parser.add_argument(
+        "--kids",
+        action="store_true",
+        help="Save the separate kids-video Flow project (with the @baby character) as kids_project_url.",
+    )
     args = parser.parse_args()
     profile_name = args.profile
     account_mode = args.account_mode or "keep"
+    kids = args.kids
     if not args.auto_save and sys.stdin and sys.stdin.isatty():
         if profile_name is None:
             raw_prof = input(
                 "Nhập tên Profile muốn lưu (ví dụ: a, b, c, d — nhấn Enter để dùng 'default'): "
             ).strip()
             profile_name = raw_prof or "default"
+        if not kids and args.project_url is None:
+            print("Lưu project Flow nào?")
+            print("  1. Project video hài khỉ (@khi, @nguoi) — mặc định")
+            print("  2. Project video thiếu nhi (@baby)")
+            project_choice = input("Nhập 1 hoặc 2 [1]: ").strip()
+            if project_choice not in {"", "1", "2"}:
+                parser.error("Lựa chọn không hợp lệ; hãy nhập 1 hoặc 2.")
+            kids = project_choice == "2"
         if args.account_mode is None:
             print(f"Chọn chế độ đăng nhập cho Profile '{_normalize_profile_name(profile_name)}':")
             print("  1. Tiếp tục dùng / đăng nhập tài khoản trên Profile này (Tự động lưu khi vào Project)")
@@ -401,6 +434,7 @@ def main() -> None:
         account_mode=account_mode,
         profile_name=profile_name,
         project_url_override=args.project_url,
+        kids=kids,
     )
 
 

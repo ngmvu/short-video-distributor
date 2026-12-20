@@ -101,8 +101,13 @@ def _postprocess_video(
     if len(scene_clips) <= 1 and not want_meme:
         return video_path, None, ""
 
+    from core import kids
+
     try:
-        clean_path = prepare_video(Path(video_path), cfg, scene_clips)
+        # 🧒 kids video: erase the logo only (the fallback sticker is the monkey & man one)
+        clean_path = prepare_video(
+            Path(video_path), {**cfg, **({"kids": True} if kids.is_kids_idea(idea) else {})}, scene_clips
+        )
     except LogoNotRemovedError as exc:
         LOGGER.error("%s", exc)
         note = f"⚠️ Không xóa được logo ✦ nên chưa ghép meme: {str(exc)[:250]}" if want_meme else ""
@@ -246,9 +251,11 @@ async def _process_one(
         }
         for platform in ("tiktok", "facebook", "youtube")
     }
-    from core import fb_captions
+    from core import fb_captions, kids
 
     platform_configs["facebook"]["hashtags"] = fb_captions.facebook_hashtags("page")  # API = the Page
+    if kids.is_kids_idea(idea):  # 🧒 @baby video: YouTube must mark it "made for kids"
+        platform_configs["youtube"]["made_for_kids"] = True
     statuses = await asyncio.to_thread(
         publish_to_social,
         str(video_path),

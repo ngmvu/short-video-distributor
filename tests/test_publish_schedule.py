@@ -791,6 +791,116 @@ class ScheduleBotTests(StorageIsolation):
         self.assertFalse(_run(schedule_bot.handle_text(message, "19:00")))  # not waiting anymore
 
 
+class KidsScheduleTests(StorageIsolation):
+    """🧒 Lịch đăng: slots marked 🧒 make @baby kids videos (Antigravity, Google Flow only)."""
+
+    def _kids_idea(self, title: str = "Bé rửa tay") -> dict:
+        from core import antigravity_bridge as ag
+
+        return ag.normalize_antigravity_ideas({
+            "title": title, "remake_mode": "kids_baby", "language": "vi", "format": "thoi_quen",
+            "scenes": [{"narration": "Bé rửa tay nhé", "baby_line": "Sạch rồi!",
+                        "prompt": "FORMAT: Vertical 9:16.\nACTION: @baby washes hands."}],
+        })[0]
+
+    def _query(self, data: str, bot: MagicMock | None = None) -> MagicMock:
+        query = MagicMock()
+        query.data = data
+        query.answer = AsyncMock()
+        query.edit_message_text = AsyncMock()
+        query.message.chat_id = 42
+        query.get_bot.return_value = bot
+        return query
+
+    def test_toggle_kids_slot_and_language(self) -> None:
+        ps.update_config(slots=["07:00", "19:00"])
+        _run(schedule_bot.handle_callback(self._query("lich:kslot:0700")))
+        config = ps.load_config()
+        self.assertEqual(ps.kids_slots(config), ["07:00"])
+        self.assertTrue(ps.is_kids_slot(config, _at(7, 0)))
+        self.assertFalse(ps.is_kids_slot(config, _at(19, 0)))
+        _run(schedule_bot.handle_callback(self._query("lich:klang")))
+        self.assertEqual(ps.kids_language(ps.load_config()), "vi")
+        text = schedule_bot.config_text(ps.load_config())
+        self.assertIn("Khung video thiếu nhi", text)
+        self.assertIn("07:00", text)
+        labels = [b.text for row in schedule_bot.config_markup(ps.load_config()).inline_keyboard for b in row]
+        self.assertIn("🧒 07:00 ✅", labels)
+        self.assertIn("🧒 19:00 ⬜", labels)
+        _run(schedule_bot.handle_callback(self._query("lich:kslot:0700")))
+        self.assertEqual(ps.kids_slots(ps.load_config()), [])
+
+    def test_kids_slot_schedule_has_no_outro_no_meme(self) -> None:
+        ps.update_config(slots=["07:00", "19:00"], kids_slots=["07:00"], meme="auto", youtube_outro=True)
+        kids_block = ps.schedule_for(_at(7, 0))
+        self.assertTrue(kids_block["kids"])
+        self.assertEqual(kids_block["meme"], "off")
+        self.assertFalse(any(kids_block["outro"].values()))
+        comedy_block = ps.schedule_for(_at(19, 0))
+        self.assertNotIn("kids", comedy_block)
+        self.assertEqual(comedy_block["meme"], "auto")
+        self.assertTrue(comedy_block["outro"]["youtube"])
+
+    def test_kids_slot_is_written_by_antigravity_kids_skill(self) -> None:
+        from core import antigravity_bridge as ag
+
+        ps.update_config(enabled=True, slots=["07:00"], kids_slots=["07:00"], ideas_per_slot=2,
+                         kids_language="en")
+        bot = MagicMock()
+        bot.send_message = AsyncMock()
+        with patch.object(ag, "is_bridge_configured", return_value=True), \
+                patch.object(ag, "generate_kids_ideas_with_antigravity",
+                             return_value=[self._kids_idea("A"), self._kids_idea("B")]) as kids_writer, \
+                patch.object(ag, "generate_ideas_with_antigravity") as comedy_writer, \
+                patch("core.gemini.idea_generator.generate_skill_ideas") as gemini, \
+                patch("core.tele.notifier.send_raw_prompts", new=AsyncMock()):
+            sent = _run(schedule_bot.generate_for_slot(bot, _at(7, 0)))
+        self.assertEqual(sent, 2)
+        comedy_writer.assert_not_called()
+        gemini.assert_not_called()
+        self.assertEqual(kids_writer.call_args.args[0], 2)
+        self.assertEqual(kids_writer.call_args.args[-1], "en")
+        drafts = json.loads(self.drafts.read_text(encoding="utf-8"))
+        self.assertTrue(all(d["schedule"]["kids"] for d in drafts))
+        self.assertTrue(all(d["schedule"]["meme"] == "off" for d in drafts))
+        markup = bot.send_message.await_args_list[0].kwargs["reply_markup"]
+        labels = [b.text for row in markup.inline_keyboard for b in row]
+        self.assertFalse(any("Meme" in label for label in labels))
+
+    def test_kids_slot_without_antigravity_reports_error(self) -> None:
+        from core import antigravity_bridge as ag
+
+        ps.update_config(enabled=True, slots=["07:00"], kids_slots=["07:00"])
+        bot = MagicMock()
+        bot.send_message = AsyncMock()
+        with patch.object(ag, "is_bridge_configured", return_value=False), \
+                patch("core.gemini.idea_generator.generate_skill_ideas") as gemini:
+            self.assertEqual(_run(schedule_bot.generate_for_slot(bot, _at(7, 0))), 0)
+        gemini.assert_not_called()
+        self.assertIn("thiếu nhi", bot.send_message.await_args.kwargs["text"])
+
+    def test_comedy_write_now_skips_kids_slot(self) -> None:
+        ps.update_config(enabled=True, slots=["07:00"], kids_slots=["07:00"])
+        query = self._query("lich:now", MagicMock())
+        _run(schedule_bot.handle_callback(query))
+        self.assertTrue(query.answer.await_args.kwargs.get("show_alert"))
+
+    def test_kids_video_logo_is_erased_never_stickered(self) -> None:
+        from core import watermark
+
+        with patch.object(watermark, "is_logo_free", return_value=False), \
+                patch.object(watermark, "remove_gemini_watermark",
+                             side_effect=watermark.WatermarkError("no luck")), \
+                patch.object(watermark, "cover_logo_with_sticker") as sticker:
+            with self.assertRaises(watermark.LogoNotRemovedError):
+                watermark.ensure_logo_free("video.mp4", prefer="remove_only")
+        sticker.assert_not_called()
+        with patch("core.watermark.ensure_logo_free", return_value=Path("clean.mp4")) as ensure, \
+                patch("core.watermark.is_logo_free", return_value=False):
+            ps.prepare_video(Path("v.mp4"), {"kids": True, "logo_mode": "sticker"})
+        self.assertEqual(ensure.call_args.kwargs["prefer"], "remove_only")
+
+
 class SkillIdeaGeneratorTests(unittest.TestCase):
     def setUp(self) -> None:
         # Always the repo SKILL.md (v16.6), even on a machine where a skill was imported via /skill.

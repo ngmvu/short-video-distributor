@@ -199,6 +199,7 @@ TELEGRAM_BOT_COMMANDS = [
     BotCommand("lich", "Lịch tự đăng YouTube: giờ đăng, Gemini viết ý tưởng theo skill"),
     BotCommand("y", "Kho ý tưởng: /y <ý/link> · /y nguon <yt tên kênh | tt @id | fb trang>"),
     BotCommand("quet", "Menu quét video hay nhất từ Facebook / TikTok / YouTube → tạo prompt"),
+    BotCommand("kids", "🧒 Video thiếu nhi @baby (chỉ Flow): /kids · /kids en (tiếng Anh) · /kids <chủ đề>"),
     BotCommand("agent", "Flow Agent: dán lời thoại → 1 prompt tạo N đoạn, tải & ghép"),
     BotCommand("skill", "Skill viết kịch bản: xem phiên bản, import SKILL.md mới"),
     BotCommand("import", "Import video / link Reel FB·TikTok·Shorts → caption, đăng MXH"),
@@ -294,6 +295,10 @@ def _resolve_scene_speaker(scene: dict[str, Any]) -> str:
 
 
 def _resolve_scene_text(scene: dict[str, Any]) -> tuple[str, str]:
+    narration = str(scene.get("narration") or "").strip()
+    if narration:  # 🧒 kids scene: storyteller line + @baby's short line
+        baby_line = str(scene.get("baby_line") or "").strip()
+        return "📖 Người kể", f'"{narration}"' + (f' · 👶 Bé: "{baby_line}"' if baby_line else "")
     speaker = _resolve_scene_speaker(scene)
     dialogue = str(scene.get("dialogue") or "").strip()
     if dialogue:
@@ -321,6 +326,15 @@ def _format_idea(
         header += f" — *{escape_markdown(status_label, version=2)}*"
     lines = [header]
 
+    from core import kids
+
+    if kids.is_kids_idea(idea):
+        fmt = kids.FORMAT_LABELS.get(kids.script_format(idea), "")
+        lang = kids.LANGUAGE_LABELS[kids.language_of(idea)]
+        lines.append(
+            f"\n🧒 *Video thiếu nhi* — {escape_markdown(fmt, version=2)} · {escape_markdown(lang, version=2)}"
+            " · YouTube: Made for kids"
+        )
     twist = idea.get("twist_highlight") or idea.get("twist_summary")
     if twist:
         lines.append(f"\n💡 *Cốt truyện:* {escape_markdown(str(twist)[:350], version=2)}")
@@ -487,7 +501,10 @@ def _draft_action_markup(
             InlineKeyboardButton("🚀 Duyệt → Đăng MXH", callback_data=f"prod_pub:{draft_id}"),
         ],
     ]
-    if isinstance(idea, dict) and (is_antigravity_idea(idea) or idea.get("auto_meme")):
+    from core import kids
+
+    is_kids = kids.is_kids_idea(idea)
+    if isinstance(idea, dict) and not is_kids and (is_antigravity_idea(idea) or idea.get("auto_meme")):
         from core import meme_library
 
         choice = str(idea.get("meme_choice") or "auto")
@@ -500,10 +517,10 @@ def _draft_action_markup(
                 callback_data=f"meme:a:{draft_id}",
             )
         ])
-    rows.append([
-        InlineKeyboardButton(regen_label, callback_data=f"regen_twist:{draft_id}"),
-        InlineKeyboardButton("❌ Bỏ qua", callback_data=f"skip:{draft_id}"),
-    ])
+    last_row = [InlineKeyboardButton("❌ Bỏ qua", callback_data=f"skip:{draft_id}")]
+    if not is_kids:  # "đổi twist" rewrites with the monkey-comedy skill
+        last_row.insert(0, InlineKeyboardButton(regen_label, callback_data=f"regen_twist:{draft_id}"))
+    rows.append(last_row)
     return InlineKeyboardMarkup(rows)
 
 
@@ -1355,17 +1372,21 @@ async def _send_choice_menu(message: Any) -> None:
 
 # Persistent bottom keyboard (like other bots). Button text -> menu action.
 MENU_BUTTONS: tuple[tuple[tuple[str, str], ...], ...] = (
-    (("✍️ Ý tưởng mới", "prompt_theme"), ("🎭 Kho meme", "meme_library")),
-    (("🎬 Dán kịch bản", "paste_script"), ("⚡ Prompt Flow", "direct_prompt"), ("🤖 Agent", "agent_prompt")),
+    (("🧒 Video thiếu nhi", "kids_menu"), ("🎭 Kho meme", "meme_library")),
+    (("⚡ Prompt Flow", "direct_prompt"), ("🤖 Agent", "agent_prompt")),
     (("📋 Hàng đợi", "view_queue"), ("🗓 Lịch đăng", "publish_schedule"), ("Quét idea from social", "idea_bank")),
     (("⚙️ Cấu hình", "flow_settings"), ("👤 Tài khoản Flow", "flow_accounts"), ("🖥 Server", "server_control")),
-    (("🧽 Xóa logo ✦", "remove_watermark"), ("🧾 Skill", "skill")),
+    (("🧽 Xóa logo ✦", "remove_watermark"),),
     (("🎵 Bóc thoại TikTok", "tiktok_transcribe"), ("📜 Log", "view_logs"), ("❌ Hủy", "cancel")),
 )
 MENU_BUTTON_ACTIONS: dict[str, str] = {
     # old keyboards still on phones until the new one arrives
     "🧠 Kho ý tưởng": "idea_bank",
     "📥 Import video": "remove_watermark",
+    # removed from the keyboard (still reachable with /new, /skill …)
+    "✍️ Ý tưởng mới": "prompt_theme",
+    "🎬 Dán kịch bản": "paste_script",
+    "🧾 Skill": "skill",
     **{label: action for row in MENU_BUTTONS for label, action in row},
 }
 
@@ -1380,7 +1401,7 @@ def main_menu_keyboard() -> ReplyKeyboardMarkup:
 
 
 # Bump when MENU_BUTTONS changes so the new bottom keyboard is pushed once automatically.
-MENU_KEYBOARD_VERSION = "17"
+MENU_KEYBOARD_VERSION = "18"
 MENU_VERSION_FILE = STORAGE_DIR / "telegram_menu_version.txt"
 
 
@@ -1479,6 +1500,9 @@ async def _run_menu_action(message: Any, action: str) -> None:
         return
     if action == "publish_schedule":
         await schedule_bot.send_menu(message)
+        return
+    if action == "kids_menu":
+        await idea_bank_bot.send_kids_menu(message)
         return
     if action == "meme_library":
         await meme_bot.send_menu(message)
@@ -2120,6 +2144,16 @@ async def handle_scan_menu_command(update: Update, context: ContextTypes.DEFAULT
     await idea_bank_bot.send_scan_menu(message)
 
 
+async def handle_kids_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/kids [chủ đề] — Antigravity writes kids scripts with @baby (no topic = it picks one itself)."""
+    message = update.message
+    if message is None or not _is_authorized_chat(message.chat_id):
+        return
+    _reset_session(message.chat_id)
+    language, topic = idea_bank_bot.parse_kids_args(list(context.args or []))
+    await idea_bank_bot.start_kids_ideas(message, topic, language)
+
+
 async def handle_idea_bank_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     if query is None or query.message is None:
@@ -2309,6 +2343,7 @@ def register_approval_handler(application: Any) -> None:
     application.add_handler(CommandHandler(meme_bot.COMMANDS, handle_meme_command))
     application.add_handler(CommandHandler(idea_bank_bot.COMMANDS, handle_idea_bank_command))
     application.add_handler(CommandHandler(idea_bank_bot.SCAN_COMMANDS, handle_scan_menu_command))
+    application.add_handler(CommandHandler(idea_bank_bot.KIDS_COMMANDS, handle_kids_command))
     application.add_handler(CommandHandler(agent_bot.COMMANDS, handle_agent_command))
     application.add_handler(CommandHandler(skill_bot.COMMANDS, handle_skill_command))
     application.add_handler(

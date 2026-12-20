@@ -73,6 +73,9 @@ DEFAULTS: dict[str, Any] = {
     # 💡 where slot ideas come from: "scan" = 📡 quét video hài từ các nguồn, "self" = 🎭 Antigravity tự nghĩ
     "idea_source": "scan",
     "make_minutes": 15,  # 🎬 video must be approved this long before the slot to post on time
+    # 🧒 slots ("HH:MM") that make a kids video with @baby (Antigravity, Google Flow only) instead of comedy
+    "kids_slots": [],
+    "kids_language": "mix",  # 🧒 "vi" | "en" | "mix" (alternate 🇻🇳 / 🇬🇧)
     "generated": {},
     "batches": {},
     # 📥 videos you sent, put in a slot: {"2026-12-08 19:00": {"id", "token", "video", "title", "item", "state"}}
@@ -193,6 +196,31 @@ def facebook_accounts(settings: dict[str, Any]) -> list[str]:
     if isinstance(raw, list):
         return [a for a in FB_ACCOUNTS if a in raw]
     return ["page"] if facebook_delivery(settings) == "api" else ["personal"]
+
+
+KIDS_LANGUAGES = ("mix", "vi", "en")
+KIDS_LANGUAGE_LABELS = {"mix": "🔁 Xen kẽ 🇻🇳/🇬🇧", "vi": "🇻🇳 Tiếng Việt", "en": "🇬🇧 English"}
+
+
+def kids_slots(config: dict[str, Any]) -> list[str]:
+    slots = config.get("kids_slots") if isinstance(config.get("kids_slots"), list) else []
+    return [s for s in slots if s in (config.get("slots") or [])]
+
+
+def is_kids_slot(config: dict[str, Any], publish_at: datetime) -> bool:
+    """🧒 Whether the slot of `publish_at` makes a kids video (@baby) instead of a comedy one."""
+    return f"{publish_at:%H:%M}" in kids_slots(config)
+
+
+def kids_language(config: dict[str, Any]) -> str:
+    value = str(config.get("kids_language") or "mix").strip().lower()
+    return value if value in KIDS_LANGUAGES else "mix"
+
+
+def is_kids_schedule(schedule: dict[str, Any] | None, idea: dict[str, Any] | None = None) -> bool:
+    from core import kids
+
+    return bool((schedule or {}).get("kids")) or kids.is_kids_idea(idea)
 
 
 def logo_mode(settings: dict[str, Any]) -> str:
@@ -605,8 +633,11 @@ def schedule_for(publish_at: datetime, config: dict[str, Any] | None = None) -> 
     """The "schedule" block stored on a draft / queue item."""
     config = config or load_config()
     platforms = [p for p in PLATFORMS if platform_enabled(config, p)] or ["youtube"]
-    outro = {p: platform_outro(config, p) for p in platforms}
+    kids_video = is_kids_slot(config, publish_at)
+    # 🧒 kids slot: no monkey subscribe outro, no comedy meme, logo erased (never the monkey sticker)
+    outro = {p: platform_outro(config, p) and not kids_video for p in platforms}
     return {
+        **({"kids": True} if kids_video else {}),
         "publish_at": publish_at.astimezone().isoformat(timespec="seconds"),
         "platforms": platforms,
         "facebook_delivery": "telegram" if "personal" in facebook_accounts(config) else "api",
@@ -615,7 +646,7 @@ def schedule_for(publish_at: datetime, config: dict[str, Any] | None = None) -> 
         "logo_mode": logo_mode(config),
         "outro": outro,
         "append_outro": any(outro.values()),  # read by older code / reports
-        "meme": meme_choice(config),
+        "meme": "off" if kids_video else meme_choice(config),
         "post_at": {
             target: (publish_at + timedelta(minutes=post_offset(config, target))).astimezone().isoformat(timespec="seconds")
             for target in schedule_targets({**config, "platforms": platforms})
@@ -974,7 +1005,8 @@ def prepare_video(
     reported as failed instead of posting the logo."""
     from core.watermark import LogoNotRemovedError, ensure_logo_free, is_logo_free
 
-    prefer = logo_mode(schedule)
+    # 🧒 kids: erase only — the fallback sticker is the monkey & man one
+    prefer = "remove_only" if schedule.get("kids") else logo_mode(schedule)
     clips = [Path(c) for c in (scene_clips or []) if Path(c).is_file()]
     if len(clips) < 2 or is_logo_free(video_path):
         return ensure_logo_free(video_path, prefer=prefer)
@@ -1151,18 +1183,21 @@ def publish_scheduled(
     platforms = [str(p).lower() for p in (schedule.get("platforms") or ["youtube"])]
     targets = schedule_targets({**schedule, "platforms": platforms})
     times = target_times({**schedule, "platforms": platforms})
+    # 🧒 Kids video (@baby): YouTube "made for kids", no comedy meme, no monkey subscribe outro.
+    is_kids = is_kids_schedule(schedule, idea)
     if schedule.get("keep_video"):  # 📥 a video you sent (core.upload_captions): post it as is
         clean_path, meme_info = Path(video_path), None
     else:
-        clean_path = prepare_video(Path(video_path), schedule, scene_clips)
-        clean_path, meme_info = add_meme(clean_path, schedule, idea)
+        clean_path = prepare_video(Path(video_path), {**schedule, **({"kids": True} if is_kids else {})},
+                                   scene_clips)
+        clean_path, meme_info = (clean_path, None) if is_kids else add_meme(clean_path, schedule, idea)
     # One outro render shared by every platform that wants it; the others get the clean video.
     outro_path: tuple[Path, bool] | None = None
     paths: dict[str, tuple[Path, bool]] = {}
     for platform in PLATFORMS:
         if platform not in platforms:
             continue
-        if wants_outro(schedule, platform):
+        if wants_outro(schedule, platform) and not (is_kids or idea.get("no_outro")):
             if platform == "youtube":
                 paths[platform] = add_outro(clean_path, {"append_outro": True, "platform": "youtube"})
                 if paths[platform][1]:
@@ -1186,6 +1221,7 @@ def publish_scheduled(
                     "caption": str(yt_post.get("caption") or ""),
                     "hashtags": parse_hashtags(str(yt_post.get("hashtags") or "")),
                     "publish_at": publish_at,
+                    **({"made_for_kids": True} if is_kids or idea.get("made_for_kids") is True else {}),
                 },
                 "tiktok": {"enabled": False},
                 "facebook": {"enabled": False},

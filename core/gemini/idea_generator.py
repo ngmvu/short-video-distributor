@@ -330,6 +330,18 @@ def format_five_part_script(idea: dict[str, Any]) -> str:
     )
 
 
+def _is_kids_idea(idea: dict[str, Any]) -> bool:
+    from core import kids
+
+    return kids.is_kids_idea(idea)
+
+
+def _kids_performance_note(tag: str) -> str:
+    from core import kids
+
+    return kids.performance_note(tag)
+
+
 def format_flow_agent_prompt(idea: dict[str, Any]) -> str:
     """Format only the scene generation prompt to paste into Google Flow's Agent tab (no PHẦN 1/2/4/5 and no hardcoded seconds)."""
     scenes = [s for s in idea.get("scenes", []) if isinstance(s, dict)]
@@ -345,6 +357,16 @@ def format_flow_agent_prompt(idea: dict[str, Any]) -> str:
     char1_voice = _opt_setting("CHARACTER_1_VOICE", "@Voice_Khi")
     char2_tag = _opt_setting("CHARACTER_2_TAG", "@nguoi")
     char2_voice = _opt_setting("CHARACTER_2_VOICE", "@Voice_Nguoi")
+
+    if _is_kids_idea(idea):  # 🧒 @baby alone + off-screen storyteller: no speaker/listener pair
+        for idx, scene in enumerate(scenes, start=1):
+            tag = str(scene.get("first_frame") or "").strip() or _opt_setting("CHARACTER_KIDS_TAG", "@baby")
+            prompt_str = sanitize_flow_prompt(str(scene.get("prompt") or "").strip())
+            lines.append(
+                f"Scene {idx} — Input / First Frame: {tag}: {prompt_str}\n"
+                + _kids_performance_note(tag.split("+")[0].strip())
+            )
+        return "\n".join(lines)
 
     for idx, scene in enumerate(scenes, start=1):
         first_frame = str(scene.get("first_frame") or "").strip()
