@@ -110,7 +110,6 @@ def register(video: Path) -> str:
             "social_posts": None,
             "title": video.stem,
             "published": False,
-            "made_for_kids": False,
             "crop_veo": True,
         }
         _save(state)
@@ -186,6 +185,7 @@ def _targets(entry: dict[str, Any]) -> list[str]:
 def _logo_buttons(token: str) -> list[InlineKeyboardButton]:
     return [
         InlineKeyboardButton("🧽 Xóa logo ✦", callback_data=f"{CALLBACK_PREFIX}logo:{token}"),
+        InlineKeyboardButton("✂️ Xóa logo Veo", callback_data=f"{CALLBACK_PREFIX}veo:{token}"),
         InlineKeyboardButton("🐒 Che logo", callback_data=f"{CALLBACK_PREFIX}stk:{token}"),
     ]
 
@@ -299,22 +299,19 @@ def preview_text(entry: dict[str, Any]) -> str:
         )
     if entry.get("published"):
         lines.append("ℹ️ Video này đã được đăng từ Telegram rồi.")
-    mfk = bool(entry.get("made_for_kids", False))
     crop_veo = bool(entry.get("crop_veo", True))
     lines.append(
-        f"👶 YouTube For Kids (API): <b>{'Bật' if mfk else 'Tắt'}</b> · "
-        f"✂️ Cắt logo Veo đáy trước khi đăng: <b>{'Bật' if crop_veo else 'Tắt'}</b>"
+        f"✂️ Tự xóa logo Veo (cắt đáy) trước khi đăng: <b>{'Bật' if crop_veo else 'Tắt'}</b>"
     )
     lines.append(
-        "• <b>Khỉ &amp; người</b>: bấm nơi đăng ở trên để bật/tắt rồi chọn 🚀 Đăng ngay hoặc 🗓 Lịch khỉ &amp; người.\n"
-        "• <b>Thiếu nhi (Kids)</b>: tách riêng hoàn toàn — <b>chỉ đăng YouTube</b> (Made for kids, không outro)."
+        "• <b>Khỉ &amp; người / Đa nền tảng</b>: chọn nơi đăng ở trên (KHÔNG gắn For Kids) rồi bấm 🚀 Đăng ngay hoặc 🗓 Lịch khỉ &amp; người.\n"
+        "• <b>Thiếu nhi (For Kids)</b>: luồng riêng hoàn toàn — <b>chỉ đăng YouTube (Made for kids)</b>, caption viết riêng cho Kids."
     )
     return "\n".join(lines)
 
 
 def preview_markup(token: str, entry: dict[str, Any]) -> InlineKeyboardMarkup:
     chosen = _targets(entry)
-    mfk = bool(entry.get("made_for_kids", False))
     crop_veo = bool(entry.get("crop_veo", True))
     icons = {"youtube": "▶️ YT", "facebook": "👤 FB", "facebook_page": "📄 Page", "tiktok": "🎵 TikTok"}
     toggles = [
@@ -330,19 +327,15 @@ def preview_markup(token: str, entry: dict[str, Any]) -> InlineKeyboardMarkup:
             toggles[2:],
             [
                 InlineKeyboardButton(
-                    f"{'✅' if mfk else '⬜'} 👶 YT For Kids",
-                    callback_data=f"{CALLBACK_PREFIX}mfk:{token}",
-                ),
-                InlineKeyboardButton(
-                    f"{'✅' if crop_veo else '⬜'} ✂️ Cắt logo Veo",
+                    f"{'✅' if crop_veo else '⬜'} ✂️ Tự xóa logo Veo khi đăng",
                     callback_data=f"{CALLBACK_PREFIX}cveo:{token}",
                 ),
             ],
             [
                 InlineKeyboardButton("🔄 Viết lại (🤖)", callback_data=f"{CALLBACK_PREFIX}agc:{token}"),
                 InlineKeyboardButton("✨ Gemini viết", callback_data=f"{CALLBACK_PREFIX}cap:{token}"),
-                InlineKeyboardButton("🧽 Xóa logo ✦", callback_data=f"{CALLBACK_PREFIX}logo:{token}"),
             ],
+            _logo_buttons(token),
             *_post_button_rows(token),
             _remake_buttons(token),
             [InlineKeyboardButton("✖️ Đóng", callback_data=f"{CALLBACK_PREFIX}close:{token}")],
@@ -421,9 +414,10 @@ async def place_upload(
     entry = _get(token)
     if entry is None or _video_path(entry) is None:
         raise ValueError("Video này không còn trong storage/downloads.")
-    if not entry.get("social_posts"):
-        raise ValueError("Video chưa có caption — bấm 🎙 Tách giọng → 🤖 Antigravity caption trước.")
     active_lane = lane or ps.current_lane()
+    has_cap = bool(entry.get("kids_posts") or entry.get("social_posts")) if active_lane == ps.LANE_KIDS else bool(entry.get("social_posts"))
+    if not has_cap:
+        raise ValueError("Video chưa có caption — bấm 🎙 Tách giọng → 🤖 Antigravity caption trước.")
     targets = ["youtube"] if active_lane == ps.LANE_KIDS else _targets(entry)
     if not targets:
         raise ValueError("Chọn ít nhất 1 nơi đăng trước.")
@@ -488,7 +482,9 @@ async def _slot_callback(query: Any, action: str, token: str, entry: dict[str, A
         entry["_token"] = token
         await _edit(query.message, preview_text({**entry, '_token': token}), preview_markup(token, entry))
         return
-    if not entry.get("social_posts"):
+    is_kids_action = action == "schk" or action.startswith(("atk_", "okk_"))
+    has_cap = bool(entry.get("kids_posts") or entry.get("social_posts")) if is_kids_action else bool(entry.get("social_posts"))
+    if not has_cap:
         await query.answer("Chưa có caption — bấm 🎙 Tách giọng → 🤖 Antigravity caption trước.", show_alert=True)
         return
     if action in {"sch", "schk"}:
@@ -786,25 +782,24 @@ async def handle_callback(query: Any) -> None:
         except BadRequest:
             pass
         return
-    if action in {"logo", "stk"}:
-        sticker = action == "stk"
-        await query.answer("🐒 Đang che logo bằng nhãn dán…" if sticker else "🧽 Đang xóa logo…")
+    if action in {"logo", "veo", "stk"}:
+        mode = "sticker" if action == "stk" else ("veo" if action == "veo" else "remove")
+        notice = (
+            "🐒 Đang che logo bằng nhãn dán…"
+            if mode == "sticker"
+            else ("✂️ Đang xóa logo Veo ở đáy…" if mode == "veo" else "🧽 Đang xóa logo ✦…")
+        )
+        await query.answer(notice)
         watermark_bot.start_job(
             query.message, local_path=_video_path(entry),
             markup_for=lambda output: _markup_for_cleaned(output, token),
-            mode="sticker" if sticker else "remove",
+            mode=mode,
         )
-        return
-    if action == "mfk":
-        new_val = not bool(entry.get("made_for_kids", False))
-        entry = _update(token, made_for_kids=new_val) or entry
-        await query.answer(f"👶 YouTube For Kids: {'Bật' if new_val else 'Tắt'}")
-        await _edit(query.message, preview_text({**entry, '_token': token}), preview_markup(token, entry))
         return
     if action == "cveo":
         new_val = not bool(entry.get("crop_veo", True))
         entry = _update(token, crop_veo=new_val) or entry
-        await query.answer(f"✂️ Cắt logo Veo đáy: {'Bật' if new_val else 'Tắt'}")
+        await query.answer(f"✂️ Tự xóa logo Veo khi đăng: {'Bật' if new_val else 'Tắt'}")
         await _edit(query.message, preview_text({**entry, '_token': token}), preview_markup(token, entry))
         return
     if action.startswith("t_"):
@@ -818,7 +813,10 @@ async def handle_callback(query: Any) -> None:
         await query.answer()
         await _edit(query.message, preview_text({**entry, '_token': token}), preview_markup(token, entry))
         return
-    if action in {"pub", "pubk", "sch", "schk"} and not entry.get("social_posts"):
+    if action in {"pub", "sch"} and not entry.get("social_posts"):
+        await _caption_then(query, action, token, entry)
+        return
+    if action in {"pubk", "schk"} and not (entry.get("kids_posts") or entry.get("social_posts")):
         await _caption_then(query, action, token, entry)
         return
     if action in {"sch", "schk", "pv"} or action.startswith(("at_", "ok_", "atk_", "okk_")):
@@ -847,10 +845,11 @@ async def handle_callback(query: Any) -> None:
         _spawn(_generate_captions(query.message, token))
         return
     if action in {"pub", "pubk"}:
-        if not entry.get("social_posts"):
+        target_lane = ps.LANE_KIDS if action == "pubk" else ps.LANE_COMEDY
+        has_cap = bool(entry.get("kids_posts") or entry.get("social_posts")) if target_lane == ps.LANE_KIDS else bool(entry.get("social_posts"))
+        if not has_cap:
             await query.answer("Chưa có caption — bấm 🎙 Tách giọng → 🤖 Antigravity caption trước.", show_alert=True)
             return
-        target_lane = ps.LANE_KIDS if action == "pubk" else ps.LANE_COMEDY
         if target_lane == ps.LANE_COMEDY and not _targets(entry):
             await query.answer("Chọn ít nhất 1 nơi đăng.", show_alert=True)
             return
@@ -880,14 +879,17 @@ async def _caption_then(query: Any, action: str, token: str, entry: dict[str, An
             await query.answer(f"Chưa có giờ đăng — vào {cmd} → ➕ Thêm giờ trước.", show_alert=True)
             return
     then = "đăng ngay" if action in {"pub", "pubk"} else "mở bảng chọn giờ đăng"
-    await query.answer(f"🎙 Chưa có caption → 🤖 Antigravity viết trước, xong bot tự {then}…")
+    is_kids = target_lane == ps.LANE_KIDS
+    await query.answer(
+        f"🎙 Chưa có caption {'Kids (YT)' if is_kids else ''} → 🤖 Antigravity viết trước, xong bot tự {then}…"
+    )
     _busy.add(token)
-    _spawn(_ag_captions(query.message, token, then=action))
+    _spawn(_ag_captions(query.message, token, then=action, kids=is_kids))
 
 
 CARRY_FIELDS = (
-    "social_posts", "title", "targets", "transcript", "hook_at", "hook_reason",
-    "caption_by", "made_for_kids", "crop_veo",
+    "social_posts", "title", "kids_posts", "kids_title", "targets", "transcript",
+    "hook_at", "hook_reason", "caption_by", "crop_veo",
 )
 
 
@@ -1031,9 +1033,9 @@ async def _remake_with_antigravity(
         _busy.discard(token)
 
 
-async def _ag_captions(message: Any, token: str, then: str | None = None) -> None:
-    """🎙 Tách giọng (Whisper) → 🤖 Antigravity viết caption 4 nơi đăng → preview + 🚀 Đăng ngay.
-    then="pub": post right after; then="sch": send the slot picker right after."""
+async def _ag_captions(message: Any, token: str, then: str | None = None, *, kids: bool = False) -> None:
+    """🎙 Tách giọng (Whisper) → 🤖 Antigravity viết caption → preview + 🚀 Đăng ngay / 🗓 Lên lịch.
+    kids=True writes a dedicated YouTube Made-for-Kids caption (separate from multi-platform comedy)."""
     from core import upload_captions as uc
 
     status = None
@@ -1057,21 +1059,30 @@ async def _ag_captions(message: Any, token: str, then: str | None = None) -> Non
         await _edit(
             status,
             f"{html.escape(note)}🎙 Đã tách giọng: <b>{count}</b> câu thoại.\n"
-            "🤖 Antigravity đang viết caption cho YouTube · TikTok · 👤 FB cá nhân · 📄 Page…",
+            + (
+                "🤖 Antigravity đang viết caption riêng cho 🧒 YouTube thiếu nhi (Made for kids)…"
+                if kids
+                else "🤖 Antigravity đang viết caption cho YouTube · TikTok · 👤 FB cá nhân · 📄 Page…"
+            ),
         )
         try:
             result = await asyncio.to_thread(
-                uc.captions_with_antigravity, video, transcript, str(entry.get("title") or "")
+                uc.captions_with_antigravity, video, transcript, str(entry.get("title") or ""), kids=kids
             )
         except uc.UploadCaptionError as exc:
             await _edit(status, f"❌ Antigravity chưa viết được caption: {html.escape(str(exc)[:400])}",
                         _retry_markup(token))
             return
-        entry = _update(
-            token, social_posts=result["social_posts"], title=result["title"], hook_at=result["hook_at"],
-            hook_reason=result["hook_reason"], caption_by="antigravity",
-        ) or entry
-        await asyncio.to_thread(save_video_social_metadata, entry["video"], entry["social_posts"], entry["title"])
+        if kids:
+            entry = _update(
+                token, kids_posts=result["social_posts"], kids_title=result["title"], caption_by="antigravity",
+            ) or entry
+        else:
+            entry = _update(
+                token, social_posts=result["social_posts"], title=result["title"], hook_at=result["hook_at"],
+                hook_reason=result["hook_reason"], caption_by="antigravity",
+            ) or entry
+            await asyncio.to_thread(save_video_social_metadata, entry["video"], entry["social_posts"], entry["title"])
         await _edit(status, preview_text({**entry, '_token': token}), preview_markup(token, entry))
         if then in {"pub", "pubk"}:
             await _publish(message, token, lane=ps.LANE_KIDS if then == "pubk" else ps.LANE_COMEDY)

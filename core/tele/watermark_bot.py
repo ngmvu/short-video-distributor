@@ -25,23 +25,24 @@ from telegram.error import BadRequest
 
 from core.config import DOWNLOADS_DIR, STORAGE_DIR
 from core.tele.notifier import send_video_file
-from core.watermark import WatermarkError, cover_logo_with_sticker, remove_gemini_watermark
+from core.watermark import WatermarkError, cover_logo_with_sticker, crop_veo_logo, remove_gemini_watermark
 
 LOGGER = logging.getLogger("short_video_distributor.watermark_bot")
 COMMANDS = ["xoalogo", "xoa_logo", "watermark"]
 STICKER_COMMANDS = ["chelogo", "che_logo", "nhandan"]
-MODES = ("remove", "sticker")
+MODES = ("remove", "veo", "sticker")
 CALLBACK_PREFIX = "xoalogo:"
 UPLOAD_DIR = STORAGE_DIR / "watermark"
 MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024  # 50 MB limit
 MAX_SEND_BYTES = 50 * 1024 * 1024  # Bot API upload limit
-_waiting: dict[str, str] = {}  # chat_id -> "remove" | "sticker"
+_waiting: dict[str, str] = {}  # chat_id -> "remove" | "veo" | "sticker"
 _job_lock = asyncio.Lock()
 _background_tasks: set[asyncio.Task[None]] = set()
 
 PROMPTS = {
-    "remove": "🧽 <b>Xóa logo ✦ Gemini/Veo</b> (không cắt khung, giữ nguyên độ phân giải)\n",
-    "sticker": "🐒 <b>Che logo ✦ bằng nhãn dán khỉ & chú</b> (nhãn vừa đủ che kín logo, giữ nguyên khung)\n",
+    "remove": "🧽 <b>Xóa logo ✦ Gemini</b> (không cắt khung, giữ nguyên độ phân giải)\n",
+    "veo": "✂️ <b>Xóa logo Veo</b> (cắt bỏ phần đáy có logo Veo, giữ đúng tỉ lệ 9:16 &amp; độ phân giải)\n",
+    "sticker": "🐒 <b>Che logo ✦ bằng nhãn dán khỉ &amp; chú</b> (nhãn vừa đủ che kín logo, giữ nguyên khung)\n",
 }
 PROMPT_TAIL = (
     "📎 Gửi video vào đây (dạng video hoặc file, tối đa 50 MB),\n"
@@ -64,12 +65,18 @@ def mode_of(chat_id: str | int) -> str:
 
 
 def _done_markup(mode: str | None = None) -> InlineKeyboardMarkup:
-    row = [InlineKeyboardButton("✅ Xong", callback_data=f"{CALLBACK_PREFIX}done")]
-    if mode == "remove":
-        row.insert(0, InlineKeyboardButton("🐒 Đổi sang che bằng nhãn dán", callback_data=f"{CALLBACK_PREFIX}mode:sticker"))
-    elif mode == "sticker":
-        row.insert(0, InlineKeyboardButton("🧽 Đổi sang xóa logo", callback_data=f"{CALLBACK_PREFIX}mode:remove"))
-    return InlineKeyboardMarkup([row])
+    switches = []
+    if mode != "remove":
+        switches.append(InlineKeyboardButton("🧽 Xóa logo ✦", callback_data=f"{CALLBACK_PREFIX}mode:remove"))
+    if mode != "veo":
+        switches.append(InlineKeyboardButton("✂️ Xóa logo Veo", callback_data=f"{CALLBACK_PREFIX}mode:veo"))
+    if mode != "sticker":
+        switches.append(InlineKeyboardButton("🐒 Che logo", callback_data=f"{CALLBACK_PREFIX}mode:sticker"))
+    rows = []
+    if switches:
+        rows.append(switches)
+    rows.append([InlineKeyboardButton("✅ Xong", callback_data=f"{CALLBACK_PREFIX}done")])
+    return InlineKeyboardMarkup(rows)
 
 
 async def start_mode(message: Any, mode: str = "remove") -> None:
@@ -189,7 +196,8 @@ async def _run_and_reply(
     mode: str = "remove",
 ) -> None:
     sticker = mode == "sticker"
-    verb = "che logo ✦ bằng nhãn dán" if sticker else "xóa logo ✦"
+    veo = mode == "veo"
+    verb = "che logo ✦ bằng nhãn dán" if sticker else ("xóa logo Veo (cắt đáy)" if veo else "xóa logo ✦")
     queued = " (đang có video khác, chạy ngay sau)" if _job_lock.locked() else ""
     status = await message.reply_text(f"⏳ Đang {verb}…{queued}")
     async with _job_lock:
@@ -224,8 +232,13 @@ async def _run_and_reply(
                             local_path = by_size
                         else:
                             raise
-            work = cover_logo_with_sticker if sticker else remove_gemini_watermark
-            result = await asyncio.to_thread(work, local_path)
+            if veo:
+                output = await asyncio.to_thread(crop_veo_logo, local_path)
+                result = None
+            else:
+                work = cover_logo_with_sticker if sticker else remove_gemini_watermark
+                result = await asyncio.to_thread(work, local_path)
+                output = result.output
         except WatermarkError as exc:
             await _edit(status, f"❌ {html.escape(str(exc))}")
             return
@@ -234,9 +247,10 @@ async def _run_and_reply(
             await _edit(status, f"❌ Không {verb} được: {html.escape(str(exc)[:400])}")
             return
 
-    output = result.output
     rel = output.relative_to(STORAGE_DIR.parent) if output.is_relative_to(STORAGE_DIR.parent) else output
-    if sticker:
+    if veo:
+        summary = f"✅ Đã xóa logo Veo ở đáy (giữ đúng khung 9:16).\n📁 <code>{html.escape(str(rel))}</code>"
+    elif sticker:
         summary = (
             f"✅ Đã che logo ✦ bằng nhãn dán {result.sticker_width}×{result.sticker_height}px "
             f"({result.width}×{result.height}, độ khớp logo {result.score:.2f}).\n"
@@ -254,7 +268,7 @@ async def _run_and_reply(
     markup = markup_for(output) if markup_for else None
     if markup is None and is_waiting(message.chat_id):
         markup = _done_markup(mode_of(message.chat_id))
-    icon = "🐒" if sticker else "🧽"
+    icon = "🐒" if sticker else ("✂️" if veo else "🧽")
     try:
         await send_video_file(
             output, f"{icon} {html.escape(output.name)}", message.get_bot(), message.chat_id, markup

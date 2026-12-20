@@ -481,7 +481,6 @@ def _publish_picker_markup(draft_id: str, mask: int) -> InlineKeyboardMarkup:
             callback_data=f"pubt:{draft_id}:{mask ^ ps.TARGET_BITS[target]}",
         )
 
-    mfk = bool(mask & MADE_FOR_KIDS_BIT)
     crop_veo = not bool(mask & NO_CROP_VEO_BIT)
     count = len(ps.mask_targets(mask))
     return InlineKeyboardMarkup([
@@ -489,11 +488,7 @@ def _publish_picker_markup(draft_id: str, mask: int) -> InlineKeyboardMarkup:
         [toggle("facebook"), toggle("facebook_page")],
         [
             InlineKeyboardButton(
-                f"{'✅' if mfk else '⬜'} 👶 YT For Kids",
-                callback_data=f"pubt:{draft_id}:{mask ^ MADE_FOR_KIDS_BIT}",
-            ),
-            InlineKeyboardButton(
-                f"{'✅' if crop_veo else '⬜'} ✂️ Cắt logo Veo",
+                f"{'✅' if crop_veo else '⬜'} ✂️ Xóa logo Veo (cắt đáy)",
                 callback_data=f"pubt:{draft_id}:{mask ^ NO_CROP_VEO_BIT}",
             ),
         ],

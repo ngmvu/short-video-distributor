@@ -331,9 +331,9 @@ class ImportBotTests(unittest.TestCase):
         (self.downloads / "x-full.mp4").write_bytes(b"v")
         scene = _buttons(import_bot.flow_video_markup(self.downloads / "x-scene1.mp4"))
         full = _buttons(import_bot.flow_video_markup(self.downloads / "x-full.mp4", with_publish=True))
-        self.assertEqual([b.split(":")[1] for b in scene], ["logo", "stk"])
+        self.assertEqual([b.split(":")[1] for b in scene], ["logo", "veo", "stk"])
         self.assertTrue(scene[0].startswith("imp:logo:"))
-        self.assertEqual([b.split(":")[1] for b in full], ["logo", "stk", "agc", "cap", "pub", "sch", "pubk", "schk"])
+        self.assertEqual([b.split(":")[1] for b in full], ["logo", "veo", "stk", "agc", "cap", "pub", "sch", "pubk", "schk"])
         self.assertEqual(import_bot._get(scene[0].split(":")[-1])["video"], "x-scene1.mp4")
         self.assertIsNone(import_bot.flow_video_markup(self.outside / "missing.mp4"))
 
@@ -355,7 +355,7 @@ class ImportBotTests(unittest.TestCase):
         ):
             _run(notifier.send_video_to_telegram(str(full), "Khỉ", MagicMock(), scene_clips=clips))
         markups = [call.args[5] for call in send.await_args_list]
-        self.assertEqual([len(_buttons(m)) for m in markups], [2, 2, 8])  # full: + 🎙 Antigravity / ✨ Gemini + 🚀 / 🗓 (comedy & kids)
+        self.assertEqual([len(_buttons(m)) for m in markups], [3, 3, 9])  # scene: logo/veo/stk; full: + caption + comedy/kids post
         self.assertTrue(all(_buttons(m)[0].startswith("imp:logo:") for m in markups))
 
     def _fake_download(self, name: str = "link_Facebook_123.mp4", title: str = "Khỉ đòi nợ chú"):
@@ -499,6 +499,35 @@ class ImportBotTests(unittest.TestCase):
             _run(import_bot.handle_callback(self._query(f"imp:atk_203001010700:{token}")))
         self.assertEqual(import_bot.assigned_slot(token, lane=ps.LANE_KIDS), slot)
         self.assertIsNone(import_bot.assigned_slot(token, lane=ps.LANE_COMEDY))
+
+    def test_veo_logo_button_runs_veo_mode_and_kids_caption_is_separate(self) -> None:
+        from core import upload_captions as uc
+
+        token = self._imported()
+        veo_query = self._query(f"imp:veo:{token}")
+        with patch.object(import_bot.watermark_bot, "start_job") as start_job:
+            _run(import_bot.handle_callback(veo_query))
+        self.assertEqual(start_job.call_args.kwargs["mode"], "veo")
+
+        # Kids publish without caption writes a dedicated Kids YouTube-only caption
+        kids_result = {
+            "title": "Baby Brush Teeth", "summary": "", "hook_at": None, "hook_reason": "",
+            "social_posts": {"youtube": {"title": "Baby Brush Teeth #Shorts", "caption": "Parent tip", "hashtags": "#Shorts #kidsstories"}},
+        }
+        pubk = self._query(f"imp:pubk:{token}")
+        with patch.object(uc, "transcribe_video", return_value={"text": "Brush brush", "segments": []}), \
+                patch.object(uc, "captions_with_antigravity", return_value=kids_result) as write, \
+                patch.object(import_bot.ps, "publish_scheduled", return_value={"success": True}) as pub:
+            async def go() -> None:
+                await import_bot.handle_callback(pubk)
+                await asyncio.gather(*import_bot._background_tasks)
+            _run(go())
+        self.assertTrue(write.call_args.kwargs["kids"])
+        self.assertEqual(import_bot._get(token)["kids_title"], "Baby Brush Teeth")
+        self.assertIsNone(import_bot._get(token)["social_posts"])  # multi-platform caption untouched
+        item = pub.call_args.args[0]
+        self.assertTrue(item["idea"]["made_for_kids"])
+        self.assertEqual(item["schedule"]["platforms"], ["youtube"])
 
 
 if __name__ == "__main__":

@@ -176,10 +176,41 @@ def _read_output(out_file: Path) -> Any | None:
         return None  # still being written
 
 
+def build_kids_caption_prompt(video: Path, transcript: dict[str, Any], out_file: Path, title: str = "") -> str:
+    """File-only instruction for a YouTube Made-for-Kids video (YouTube ONLY, parent-friendly)."""
+    from core.config import ROOT_DIR
+
+    timed = transcript_text(transcript.get("segments") or []) or "(video không có lời thoại rõ ràng)"
+    duration = float(transcript.get("duration") or 0)
+    return (
+        f"Bạn là người viết tiêu đề & mô tả YouTube Shorts THIẾU NHI (Made for Kids) cho dự án tại `{ROOT_DIR}`.\n"
+        f"Chủ kênh vừa import 1 video thiếu nhi (tên file: `{Path(video).name}`"
+        + (f", tiêu đề tạm: {title}" if title else "")
+        + (f", dài {duration:.1f} giây" if duration else "")
+        + ").\n"
+        "Lời thoại tách giọng từ video:\n"
+        f"{timed}\n\n"
+        f"(Nếu cần xem hình, có thể `read_file` video tại `{Path(video).resolve()}` — không bắt buộc.)\n\n"
+        "1. Nếu lời thoại/nội dung bằng tiếng Anh thì viết hoàn toàn bằng tiếng Anh đơn giản; nếu tiếng Việt thì viết tiếng Việt.\n"
+        "2. Nội dung an toàn tuyệt đối cho trẻ em, ấm áp, hướng tới PHỤ HUYNH (không kêu gọi trẻ em bấm đăng ký/bình luận).\n"
+        "3. Video thiếu nhi CHỈ đăng YouTube (Made for Kids) — KHÔNG viết cho Facebook hay TikTok.\n"
+        f"4. CHỈ dùng `write_file` (Overwrite=true) ghi 1 JSON object hợp lệ vào `{out_file}`:\n"
+        "   {\n"
+        '     "title": "<tiêu đề Shorts thiếu nhi ngắn gọn, dễ thương <= 85 ký tự>",\n'
+        '     "summary": "<1 câu tóm tắt bài học / câu chuyện>",\n'
+        '     "social_posts": {\n'
+        '       "youtube": {"title": "<tiêu đề Shorts <= 90 ký tự, có #Shorts>", "caption": "<1-2 câu ấm áp dành cho phụ huynh + emoji>", "hashtags": "#Shorts #kidsstories #toddler #goodhabits (hoặc #Shorts #thieunhi #chobe nếu tiếng Việt)"}\n'
+        "     }\n"
+        "   }\n"
+        "5. QUAN TRỌNG: KHÔNG chạy lệnh terminal (`run_command`). Bot Telegram đang chờ file JSON đó."
+    )
+
+
 def captions_with_antigravity(
-    video: Path, transcript: dict[str, Any], title: str = "", timeout_seconds: int = AG_TIMEOUT_SECONDS
+    video: Path, transcript: dict[str, Any], title: str = "", timeout_seconds: int = AG_TIMEOUT_SECONDS,
+    *, kids: bool = False,
 ) -> dict[str, Any]:
-    """Blocking: ask local Antigravity for the 4 captions and wait for its JSON file."""
+    """Blocking: ask local Antigravity for captions (4 comedy targets or YouTube-only Kids) and wait."""
     from core import antigravity_bridge as ag
 
     if not ag.is_bridge_configured():
@@ -190,11 +221,16 @@ def captions_with_antigravity(
     req_id = uuid.uuid4().hex[:10]
     out_file = output_file_for(req_id)
     out_file.unlink(missing_ok=True)
+    prompt_text = (
+        build_kids_caption_prompt(video, transcript, out_file, title)
+        if kids
+        else build_caption_prompt(video, transcript, out_file, title)
+    )
     try:
         ag._post_create_conversation(
-            title=f"Caption video: {(title or Path(video).stem)[:45]}",
-            prompt_text=build_caption_prompt(video, transcript, out_file, title),
-            tags=["telegram-upload-caption", "automation"],
+            title=f"{'Caption Kids YT' if kids else 'Caption video'}: {(title or Path(video).stem)[:45]}",
+            prompt_text=prompt_text,
+            tags=["telegram-upload-caption", "kids" if kids else "comedy", "automation"],
         )
         deadline = time.monotonic() + max(30, int(timeout_seconds))
         last_error = ""
@@ -235,7 +271,7 @@ def publish_item(item_id: str, entry: dict[str, Any], targets: list[str],
             if publish_at is not None
             else ps.now_schedule(effective_targets)
         )
-        made_for_kids = True if is_kids else bool(entry.get("made_for_kids", False))
+        made_for_kids = True if is_kids else False
         crop_veo = bool(entry.get("crop_veo", False))
         schedule.update(
             keep_video=True,  # your own video: no ✦ logo search, no meme
@@ -246,8 +282,12 @@ def publish_item(item_id: str, entry: dict[str, Any], targets: list[str],
         if not is_kids and entry.get("hook_at"):
             schedule["hook_at"] = float(entry["hook_at"])
             schedule["hook_reason"] = str(entry.get("hook_reason") or "")
-        title = str(entry.get("title") or Path(str(entry.get("video") or "video")).stem)
-        posts = entry.get("social_posts") or {}
+        posts = (entry.get("kids_posts") or entry.get("social_posts") or {}) if is_kids else (entry.get("social_posts") or {})
+        title = str(
+            (entry.get("kids_title") if is_kids else None)
+            or entry.get("title")
+            or Path(str(entry.get("video") or "video")).stem
+        )
         fb = posts.get("facebook") or {}
         idea: dict[str, Any] = {
             "title": title,
