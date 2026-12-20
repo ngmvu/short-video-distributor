@@ -333,7 +333,7 @@ class ImportBotTests(unittest.TestCase):
         full = _buttons(import_bot.flow_video_markup(self.downloads / "x-full.mp4", with_publish=True))
         self.assertEqual([b.split(":")[1] for b in scene], ["logo", "stk"])
         self.assertTrue(scene[0].startswith("imp:logo:"))
-        self.assertEqual([b.split(":")[1] for b in full], ["logo", "stk", "agc", "cap", "pub", "sch"])
+        self.assertEqual([b.split(":")[1] for b in full], ["logo", "stk", "agc", "cap", "pub", "sch", "pubk", "schk"])
         self.assertEqual(import_bot._get(scene[0].split(":")[-1])["video"], "x-scene1.mp4")
         self.assertIsNone(import_bot.flow_video_markup(self.outside / "missing.mp4"))
 
@@ -355,7 +355,7 @@ class ImportBotTests(unittest.TestCase):
         ):
             _run(notifier.send_video_to_telegram(str(full), "Khỉ", MagicMock(), scene_clips=clips))
         markups = [call.args[5] for call in send.await_args_list]
-        self.assertEqual([len(_buttons(m)) for m in markups], [2, 2, 6])  # full: + 🎙 Antigravity / ✨ Gemini + 🚀 / 🗓
+        self.assertEqual([len(_buttons(m)) for m in markups], [2, 2, 8])  # full: + 🎙 Antigravity / ✨ Gemini + 🚀 / 🗓 (comedy & kids)
         self.assertTrue(all(_buttons(m)[0].startswith("imp:logo:") for m in markups))
 
     def _fake_download(self, name: str = "link_Facebook_123.mp4", title: str = "Khỉ đòi nợ chú"):
@@ -455,6 +455,50 @@ class ImportBotTests(unittest.TestCase):
         self.assertEqual(message.reply_text.await_count, 2)
         self.assertIn("Solo @khi scene 1", message.reply_text.await_args_list[1].args[0])
         send_drafts.assert_awaited_once_with([idea], bot="bot", send_prompts=False)
+
+    def test_kids_publish_now_and_schedule_are_youtube_only_and_independent(self) -> None:
+        from datetime import datetime
+        from core import publish_schedule as ps
+
+        token = self._imported()
+        import_bot._update(
+            token,
+            social_posts={"youtube": {"title": "Baby YT", "caption": "Cap", "hashtags": "#Shorts"}},
+            title="Baby clip",
+            targets=["tiktok", "facebook", "facebook_page"],  # comedy picks must NOT affect kids!
+        )
+        # Immediate kids publish → YouTube only, Made for kids, lane="kids"
+        pubk = self._query(f"imp:pubk:{token}")
+        with patch.object(ps, "publish_scheduled", return_value={"success": True, "url": "https://youtu.be/k"}) as pub:
+            async def go() -> None:
+                await import_bot.handle_callback(pubk)
+                await asyncio.gather(*import_bot._background_tasks)
+            _run(go())
+        item = pub.call_args.args[0]
+        self.assertEqual(item["schedule"]["lane"], ps.LANE_KIDS)
+        self.assertTrue(item["schedule"]["kids"])
+        self.assertEqual(item["schedule"]["platforms"], ["youtube"])
+        self.assertEqual(ps_targets(item["schedule"]), ["youtube"])
+        self.assertTrue(item["idea"]["made_for_kids"])
+        self.assertTrue(item["idea"]["no_outro"])
+
+        # Schedule kids → uses publish_schedule_kids.json only, comedy schedule untouched
+        with ps.lane(ps.LANE_COMEDY):
+            ps.update_config(enabled=True, slots=["19:00"])
+        with ps.lane(ps.LANE_KIDS):
+            ps.update_config(enabled=True, slots=["07:00"])
+        slot = datetime(2030, 1, 1, 7, 0)
+        schk = self._query(f"imp:schk:{token}")
+        with patch.object(ps, "slot_times", return_value=[slot]), \
+                patch.object(ps, "slot_occupants", return_value={}):
+            _run(import_bot.handle_callback(schk))
+        btns = _buttons(schk.message.edit_text.await_args.kwargs["reply_markup"])
+        self.assertIn(f"imp:atk_203001010700:{token}", btns)
+        with patch.object(ps, "slot_occupants", return_value={}), \
+                patch.object(ps, "next_free_slot", return_value=None):
+            _run(import_bot.handle_callback(self._query(f"imp:atk_203001010700:{token}")))
+        self.assertEqual(import_bot.assigned_slot(token, lane=ps.LANE_KIDS), slot)
+        self.assertIsNone(import_bot.assigned_slot(token, lane=ps.LANE_COMEDY))
 
 
 if __name__ == "__main__":

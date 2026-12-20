@@ -91,8 +91,19 @@ DEFAULTS: dict[str, Any] = {
     # Flow videos moved to another slot (or to 📨 Tele) while queued/rendering: {item_id: schedule block}
     "moves": {},
 }
-# 🧒 Kids lane: no monkey subscribe outro, no comedy meme (logo is always erased, never the sticker)
-KIDS_DEFAULTS: dict[str, Any] = {"youtube_outro": False, "append_outro": False, "meme": "off"}
+# 🧒 Kids lane: YouTube only (Made for kids), no monkey subscribe outro, no comedy meme, logo erased only.
+KIDS_DEFAULTS: dict[str, Any] = {
+    "youtube_enabled": True,
+    "facebook_enabled": False,
+    "tiktok_enabled": False,
+    "facebook_accounts": [],
+    "youtube_outro": False,
+    "facebook_outro": False,
+    "tiktok_outro": False,
+    "append_outro": False,
+    "meme": "off",
+    "scan_targets": ["youtube"],
+}
 LANE_COMEDY, LANE_KIDS = "comedy", "kids"
 LANES = (LANE_COMEDY, LANE_KIDS)
 LANE_LABELS = {LANE_COMEDY: "🗓 Lịch khỉ & người", LANE_KIDS: "🧒 Lịch thiếu nhi"}
@@ -291,6 +302,11 @@ def load_config() -> dict[str, Any]:
     data = read_json(config_file(), {})
     defaults = {**DEFAULTS, **KIDS_DEFAULTS} if is_kids_lane() else DEFAULTS
     config = {**defaults, **(data if isinstance(data, dict) else {})}
+    if is_kids_lane():
+        # Kids schedule is strictly YouTube-only and independent of comedy options.
+        config.update(KIDS_DEFAULTS)
+        raw_offsets = config.get("post_offsets") if isinstance(config.get("post_offsets"), dict) else {}
+        config["post_offsets"] = {"youtube": raw_offsets["youtube"]} if "youtube" in raw_offsets else {}
     config["slots"] = sorted({s for s in config.get("slots", []) if parse_slot(s)})
     for key in ("generated", "batches", "uploads", "moves"):
         if not isinstance(config.get(key), dict):
@@ -680,24 +696,25 @@ def pick_best(drafts: list[dict[str, Any]]) -> dict[str, Any] | None:
 def schedule_for(publish_at: datetime, config: dict[str, Any] | None = None) -> dict[str, Any]:
     """The "schedule" block stored on a draft / queue item."""
     config = config or load_config()
-    platforms = [p for p in PLATFORMS if platform_enabled(config, p)] or ["youtube"]
     kids_video = is_kids_lane()
-    # 🧒 kids slot: no monkey subscribe outro, no comedy meme, logo erased (never the monkey sticker)
+    platforms = ["youtube"] if kids_video else ([p for p in PLATFORMS if platform_enabled(config, p)] or ["youtube"])
+    accounts = [] if kids_video else facebook_accounts(config)
+    # 🧒 kids slot: YouTube only (Made for kids), no monkey subscribe outro, no comedy meme, logo erased only
     outro = {p: platform_outro(config, p) and not kids_video for p in platforms}
     return {
         **({"lane": LANE_KIDS, "kids": True} if kids_video else {}),
         "publish_at": publish_at.astimezone().isoformat(timespec="seconds"),
         "platforms": platforms,
-        "facebook_delivery": "telegram" if "personal" in facebook_accounts(config) else "api",
-        "facebook_accounts": facebook_accounts(config),
+        "facebook_delivery": "telegram" if "personal" in accounts else "api",
+        "facebook_accounts": accounts,
         "remove_logo": True,
-        "logo_mode": logo_mode(config),
+        "logo_mode": "remove" if kids_video else logo_mode(config),
         "outro": outro,
         "append_outro": any(outro.values()),  # read by older code / reports
         "meme": "off" if kids_video else meme_choice(config),
         "post_at": {
             target: (publish_at + timedelta(minutes=post_offset(config, target))).astimezone().isoformat(timespec="seconds")
-            for target in schedule_targets({**config, "platforms": platforms})
+            for target in schedule_targets({**config, "platforms": platforms, "facebook_accounts": accounts})
         },
     }
 
@@ -727,12 +744,15 @@ def mask_targets(mask: int) -> list[str]:
 
 def targets_schedule(targets: list[str], publish_at: datetime, config: dict[str, Any] | None = None,
                      offsets: bool = True) -> dict[str, Any]:
-    """Schedule block posting to exactly `targets` at `publish_at` (+ each target's ⏰ offset)."""
+    """Schedule block posting to exactly `targets` at `publish_at` (+ each target's ⏰ offset).
+    In the kids lane, targets are always restricted to YouTube only."""
     config = dict(config or load_config())
+    if is_kids_lane():
+        targets = ["youtube"]
     platforms = [p for p in PLATFORMS if p in targets or (p == "facebook" and "facebook_page" in targets)]
-    accounts = [a for t, a in (("facebook", "personal"), ("facebook_page", "page")) if t in targets]
+    accounts = [] if is_kids_lane() else [a for t, a in (("facebook", "personal"), ("facebook_page", "page")) if t in targets]
     config.update({f"{p}_enabled": p in platforms for p in PLATFORMS})
-    config.update(facebook_accounts=accounts or ["personal"])
+    config.update(facebook_accounts=accounts if is_kids_lane() else (accounts or ["personal"]))
     if not offsets:
         config["post_offsets"] = {}
     block = schedule_for(publish_at, config)
@@ -919,6 +939,50 @@ def assign_upload(record: dict[str, Any], publish_at: datetime, now: datetime | 
     return {"bumped": occupant, "bumped_to": bumped_to, "manual": manual}
 
 
+def assign_flow_to_slot(draft_id: str, publish_at: datetime, now: datetime | None = None) -> dict[str, Any]:
+    """Put a Flow draft into a slot of the active lane (bumping any movable video already there
+    to the next free slot that day, or out to Telegram). Enqueues the draft for rendering."""
+    from core import storage
+
+    now = now or datetime.now()
+    publish_at = publish_at.replace(second=0, microsecond=0)
+    if publish_at <= now:
+        raise SlotError("Giờ đó đã qua.")
+    config = load_config()
+    occupants = slot_occupants(config, now)
+    occupant = occupants.get(publish_at)
+    if occupant and occupant.get("id") != draft_id and not occupant["movable"]:
+        raise SlotError(f"Khung {describe_time(publish_at.astimezone().isoformat())} đã đăng / đang đăng video "
+                        f"“{occupant['title']}” — không đổi được nữa.")
+    schedule = schedule_for(publish_at, config)
+    pos = storage.enqueue_draft_with_options(draft_id, publish=False, notify_progress=True, schedule=schedule)
+    if pos <= 0:
+        raise SlotError("Kịch bản không còn khả dụng.")
+    bumped_to, manual = None, []
+    if occupant and occupant.get("id") != draft_id:
+        bumped_to = next_free_slot(publish_at, occupants, config, now)
+        manual = _relocate([(occupant, bumped_to)], now)
+    key = _slot_key(publish_at)
+    with _lock():
+        config = load_config()
+        batch = config["batches"].setdefault(key, {"sent_at": now.isoformat(timespec="seconds")})
+        batch["publish_at"] = schedule["publish_at"]
+        batch["draft_ids"] = list(dict.fromkeys([*batch.get("draft_ids", []), draft_id]))
+        batch["approved"] = "manual"
+        config["generated"][key] = now.isoformat(timespec="seconds")
+        cutoff = _slot_key(now - timedelta(days=14))
+        config["batches"] = {k: v for k, v in config["batches"].items() if k >= cutoff}
+        config["generated"] = {k: v for k, v in config["generated"].items() if k >= cutoff}
+        write_json_atomic(config_file(), config)
+    return {
+        "pos": pos,
+        "schedule": schedule,
+        "bumped": occupant if (occupant and occupant.get("id") != draft_id) else None,
+        "bumped_to": bumped_to,
+        "manual": manual,
+    }
+
+
 def swap_slots(a: datetime, b: datetime, now: datetime | None = None) -> dict[str, Any]:
     """🔁 Exchange the videos of two slots (one may be empty: the video just moves)."""
     now = now or datetime.now()
@@ -1051,13 +1115,20 @@ def prepare_video(
     and the clean clips are merged — every clip gets its own logo search. Raises
     LogoNotRemovedError when a clip (or the single video) can't be cleaned: the slot is then
     reported as failed instead of posting the logo."""
-    from core.watermark import LogoNotRemovedError, ensure_logo_free, is_logo_free
+    from core.watermark import LogoNotRemovedError, crop_veo_logo, ensure_logo_free, is_logo_free
 
     # 🧒 kids: erase only — the fallback sticker is the monkey & man one
     prefer = "remove_only" if schedule.get("kids") else logo_mode(schedule)
+    crop_veo = bool(schedule.get("crop_veo"))
     clips = [Path(c) for c in (scene_clips or []) if Path(c).is_file()]
     if len(clips) < 2 or is_logo_free(video_path):
-        return ensure_logo_free(video_path, prefer=prefer)
+        try:
+            cleaned = ensure_logo_free(video_path, prefer=prefer)
+        except LogoNotRemovedError:
+            if not crop_veo:
+                raise
+            return crop_veo_logo(video_path)
+        return crop_veo_logo(cleaned) if crop_veo else cleaned
     from core.flow_runner import merge_clips
 
     clean_clips = []
@@ -1065,14 +1136,16 @@ def prepare_video(
         try:
             clean_clips.append(ensure_logo_free(clip, prefer=prefer))
         except LogoNotRemovedError as exc:
-            raise LogoNotRemovedError(f"Cảnh {index} ({clip.name}): {exc}") from exc
+            if not crop_veo:
+                raise LogoNotRemovedError(f"Cảnh {index} ({clip.name}): {exc}") from exc
+            clean_clips.append(crop_veo_logo(clip))
     merged = merge_clips(clean_clips, clean_merged_path(video_path))
     if merged is None:
         raise LogoNotRemovedError(
             "Đã xóa logo từng cảnh nhưng ffmpeg không ghép lại được các cảnh nên CHƯA ĐĂNG."
         )
     LOGGER.info("Đã xóa logo %d cảnh rồi ghép: %s", len(clean_clips), merged.name)
-    return merged
+    return crop_veo_logo(merged) if crop_veo else merged
 
 
 def add_meme(
@@ -1228,16 +1301,24 @@ def publish_scheduled(
     schedule = item.get("schedule") or {}
     idea = item.get("idea") or {}
     yt_post = (idea.get("social_posts") or {}).get("youtube") or {}
-    platforms = [str(p).lower() for p in (schedule.get("platforms") or ["youtube"])]
-    targets = schedule_targets({**schedule, "platforms": platforms})
-    times = target_times({**schedule, "platforms": platforms})
-    # 🧒 Kids video (@baby): YouTube "made for kids", no comedy meme, no monkey subscribe outro.
+    # 🧒 Kids video (@baby / kids lane): YouTube ONLY ("made for kids"), no comedy meme, no monkey subscribe outro.
     is_kids = is_kids_schedule(schedule, idea)
-    if schedule.get("keep_video"):  # 📥 a video you sent (core.upload_captions): post it as is
+    platforms = ["youtube"] if is_kids else [str(p).lower() for p in (schedule.get("platforms") or ["youtube"])]
+    targets = ["youtube"] if is_kids else schedule_targets({**schedule, "platforms": platforms})
+    times = target_times({**schedule, "platforms": platforms})
+    if schedule.get("keep_video"):  # 📥 a video you sent (core.upload_captions): keep it, optional Veo bottom crop
         clean_path, meme_info = Path(video_path), None
+        if schedule.get("crop_veo"):
+            from core.watermark import crop_veo_logo
+
+            clean_path = crop_veo_logo(clean_path)
     else:
         clean_path = prepare_video(Path(video_path), {**schedule, **({"kids": True} if is_kids else {})},
                                    scene_clips)
+        if schedule.get("crop_veo"):
+            from core.watermark import crop_veo_logo
+
+            clean_path = crop_veo_logo(clean_path)
         clean_path, meme_info = (clean_path, None) if is_kids else add_meme(clean_path, schedule, idea)
     # One outro render shared by every platform that wants it; the others get the clean video.
     outro_path: tuple[Path, bool] | None = None
@@ -1259,6 +1340,11 @@ def publish_scheduled(
 
     if "youtube" in targets:
         publish_at = youtube_publish_at({**schedule, "platforms": platforms})
+        yt_for_kids: dict[str, Any] = {}
+        if is_kids or schedule.get("made_for_kids") is True or idea.get("made_for_kids") is True:
+            yt_for_kids["made_for_kids"] = True
+        elif schedule.get("made_for_kids") is False or idea.get("made_for_kids") is False:
+            yt_for_kids["made_for_kids"] = False
         status = dict(publish_to_social(
             str(paths["youtube"][0]),
             title=str(idea.get("title") or ""),
@@ -1269,7 +1355,7 @@ def publish_scheduled(
                     "caption": str(yt_post.get("caption") or ""),
                     "hashtags": parse_hashtags(str(yt_post.get("hashtags") or "")),
                     "publish_at": publish_at,
-                    **({"made_for_kids": True} if is_kids or idea.get("made_for_kids") is True else {}),
+                    **yt_for_kids,
                 },
                 "tiktok": {"enabled": False},
                 "facebook": {"enabled": False},

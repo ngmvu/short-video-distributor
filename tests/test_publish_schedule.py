@@ -1072,5 +1072,186 @@ class SkillIdeaGeneratorTests(unittest.TestCase):
         self.assertIn("@nguoi speaks first, then @khi answers", prompt)
 
 
+class KidsAndComedyIsolationTests(StorageIsolation):
+    """2 schedules (comedy vs kids) + all options are independent; kids is strictly YouTube-only."""
+
+    def test_kids_lane_forces_youtube_only_and_rejects_comedy_options(self) -> None:
+        ps.update_config(
+            enabled=True, slots=["19:00"],
+            facebook_enabled=True, tiktok_enabled=True,
+            facebook_accounts=["personal", "page"],
+            youtube_outro=True, meme="auto",
+            post_offsets={"youtube": 0, "facebook": 30, "tiktok": 60},
+        )
+        with ps.lane(ps.LANE_KIDS):
+            # Even if legacy values were written, load_config enforces YouTube-only.
+            ps.update_config(
+                enabled=True, slots=["07:00"],
+                facebook_enabled=True, tiktok_enabled=True,
+                facebook_accounts=["personal", "page"],
+                youtube_outro=True, meme="auto",
+                post_offsets={"youtube": 15, "facebook": 30, "tiktok": 60},
+            )
+            kcfg = ps.load_config()
+            self.assertTrue(kcfg["youtube_enabled"])
+            self.assertFalse(kcfg["facebook_enabled"])
+            self.assertFalse(kcfg["tiktok_enabled"])
+            self.assertEqual(kcfg["facebook_accounts"], [])
+            self.assertEqual(kcfg["meme"], "off")
+            self.assertEqual(kcfg["post_offsets"], {"youtube": 15})
+            self.assertEqual(ps.schedule_targets(kcfg), ["youtube"])
+            data = [b.callback_data for row in schedule_bot.config_markup(kcfg).inline_keyboard for b in row]
+            self.assertIn("lichk:off_youtube", data)
+            for forbidden in ("on_facebook", "on_tiktok", "on_youtube", "fbacc_personal", "fbacc_page", "outro_youtube", "off_tiktok"):
+                self.assertNotIn(f"lichk:{forbidden}", data)
+            # Legacy callback on lichk: is rejected with alert.
+            query = MagicMock(data="lichk:on_facebook", answer=AsyncMock(), edit_message_text=AsyncMock())
+            query.message.chat_id = 42
+            _run(schedule_bot.handle_callback(query))
+            self.assertTrue(query.answer.await_args.kwargs.get("show_alert"))
+            # Comedy config is completely untouched.
+        ccfg = ps.load_config()
+        self.assertTrue(ccfg["facebook_enabled"])
+        self.assertTrue(ccfg["tiktok_enabled"])
+        self.assertEqual(ccfg["meme"], "auto")
+        self.assertEqual(ccfg["slots"], ["19:00"])
+
+    def test_kids_publish_scheduled_never_posts_to_facebook_or_tiktok(self) -> None:
+        item = {
+            "id": "k99",
+            "idea": {"title": "Bé rửa tay", "remake_mode": "kids_baby"},
+            "schedule": {
+                "lane": ps.LANE_KIDS,
+                "kids": True,
+                "platforms": ["youtube", "facebook", "tiktok"],
+                "facebook_accounts": ["personal", "page"],
+                "publish_at": _at(19).astimezone().isoformat(),
+            },
+        }
+        with patch.object(ps, "prepare_video", return_value=Path("clean.mp4")), \
+                patch.object(ps, "youtube_publish_at", return_value=None), \
+                patch("core.social_uploader.publish_to_social", return_value={"youtube": {"success": True}}) as pub, \
+                patch.object(ps, "build_post_job") as other_job:
+            status = ps.publish_scheduled(item, Path("raw.mp4"))
+        self.assertTrue(status["success"])
+        self.assertTrue(pub.call_args.kwargs["platform_configs"]["youtube"]["made_for_kids"])
+        other_job.assert_not_called()
+        self.assertNotIn("facebook", status)
+        self.assertNotIn("tiktok", status)
+
+    def test_created_drafts_schedule_and_publish_independently_per_lane(self) -> None:
+        from core import storage
+
+        ps.update_config(enabled=True, slots=["19:00"], facebook_enabled=True, tiktok_enabled=True)
+        with ps.lane(ps.LANE_KIDS):
+            ps.update_config(enabled=True, slots=["19:00"])
+
+        comedy_idea = _idea("Khỉ sửa xe", 8)
+        kids_idea = {**_idea("Bé đánh răng", 8), "remake_mode": "kids_baby", "made_for_kids": True}
+        storage.append_pending_draft("d_com", comedy_idea, source="test")
+        storage.append_pending_draft("d_kid", kids_idea, source="test")
+        storage.append_pending_draft("d_kid_now", kids_idea, source="test")
+
+        # Markup checks
+        com_btns = [b.callback_data for row in approval_bot._draft_action_markup("d_com", comedy_idea).inline_keyboard for b in row]
+        kid_btns = [b.callback_data for row in approval_bot._draft_action_markup("d_kid", kids_idea).inline_keyboard for b in row]
+        self.assertIn("prod_pub:d_com", com_btns)
+        self.assertIn("prod_schc:d_com", com_btns)
+        self.assertIn("prod_schk:d_com", com_btns)
+        self.assertIn("prod_pubk:d_kid", kid_btns)
+        self.assertIn("prod_schk:d_kid", kid_btns)
+        self.assertNotIn("prod_pub:d_kid", kid_btns)
+        self.assertNotIn("prod_schc:d_kid", kid_btns)
+
+        # Assign comedy draft to 19:00 in comedy lane, and kids draft to 19:00 in kids lane (same clock time, no collision!)
+        slot = datetime.now().replace(hour=19, minute=0, second=0, microsecond=0) + timedelta(days=1)
+        with ps.lane(ps.LANE_COMEDY):
+            res_c = ps.assign_flow_to_slot("d_com", slot)
+        with ps.lane(ps.LANE_KIDS):
+            res_k = ps.assign_flow_to_slot("d_kid", slot)
+        self.assertIsNone(res_c["bumped"])
+        self.assertIsNone(res_k["bumped"])
+        self.assertEqual(res_k["schedule"]["lane"], ps.LANE_KIDS)
+        self.assertEqual(res_k["schedule"]["platforms"], ["youtube"])
+        self.assertIn("facebook", res_c["schedule"]["platforms"])
+        self.assertIn("tiktok", res_c["schedule"]["platforms"])
+
+        # Immediate kids publish callback (prod_pubk) queues with YouTube-only kids schedule
+        query = MagicMock(data="prod_pubk:d_kid_now", answer=AsyncMock(), edit_message_text=AsyncMock())
+        query.message = MagicMock(chat_id=42)
+        update = MagicMock(callback_query=query)
+        with patch.object(approval_bot, "get_setting", return_value="42"), \
+                patch.object(approval_bot, "_auto_start_video_worker_if_needed") as start:
+            _run(approval_bot.handle_approval_callback(update, MagicMock()))
+        start.assert_called_once_with(publish=False)
+        queue = json.loads(self.queue.read_text(encoding="utf-8"))
+        queued_now = next(q for q in queue if q["id"] == "d_kid_now")
+        self.assertEqual(queued_now["schedule"]["lane"], ps.LANE_KIDS)
+        self.assertTrue(queued_now["schedule"]["now"])
+        self.assertEqual(queued_now["schedule"]["platforms"], ["youtube"])
+        self.assertTrue(queued_now["schedule"]["made_for_kids"])
+        self.assertTrue(queued_now["schedule"]["crop_veo"])
+
+    def test_publish_now_for_kids_and_crop_veo_options(self) -> None:
+        from core import storage, watermark
+
+        # 1. crop_veo_logo builds bottom-crop + scale-back ffmpeg filter and skips already-cropped files
+        src = Path(self.tmp.name) / "clip.mp4"
+        src.write_bytes(b"video")
+        captured_cmd = []
+
+        def fake_run(cmd, **_kwargs):
+            captured_cmd.append(cmd)
+            Path(cmd[-1]).write_bytes(b"cropped")
+            return MagicMock(returncode=0, stderr=b"")
+
+        with patch.object(watermark, "_probe", return_value=watermark._VideoInfo(1080, 1920, "24/1")), \
+                patch.object(watermark.subprocess, "run", side_effect=fake_run):
+            out = watermark.crop_veo_logo(src, crop_pct=6.0)
+        self.assertEqual(out.name, "clip-noveo.mp4")
+        self.assertTrue(out.is_file())
+        vf = captured_cmd[0][captured_cmd[0].index("-vf") + 1]
+        self.assertIn("crop=1014:1804:32:0", vf)
+        self.assertIn("scale=1080:1920", vf)
+        # Idempotent: already-cropped file is returned as is
+        self.assertEqual(watermark.crop_veo_logo(out, crop_pct=6.0), out)
+
+        # 2. publish_scheduled passes made_for_kids=True and crops Veo logo before YouTube upload
+        cropped = Path(self.tmp.name) / "clip-noveo.mp4"
+        item = {
+            "id": "now_mfk",
+            "idea": {"title": "Video thử"},
+            "schedule": {
+                "platforms": ["youtube"],
+                "keep_video": True,
+                "now": True,
+                "made_for_kids": True,
+                "crop_veo": True,
+            },
+        }
+        with patch("core.watermark.crop_veo_logo", return_value=cropped) as crop, \
+                patch.object(ps, "youtube_publish_at", return_value=None), \
+                patch("core.social_uploader.publish_to_social", return_value={"youtube": {"success": True}}) as pub:
+            status = ps.publish_scheduled(item, src)
+        crop.assert_called_once_with(src)
+        self.assertTrue(status["success"])
+        self.assertEqual(pub.call_args.args[0], str(cropped))
+        self.assertTrue(pub.call_args.kwargs["platform_configs"]["youtube"]["made_for_kids"])
+
+        # 3. approval_bot pubgo with MADE_FOR_KIDS_BIT sets made_for_kids=True and crop_veo=True (default on)
+        storage.append_pending_draft("d_now_opt", _idea("Khỉ vui", 8), source="test")
+        mask = ps.TARGET_BITS["youtube"] | approval_bot.MADE_FOR_KIDS_BIT
+        query = MagicMock(data=f"pubgo:d_now_opt:{mask}", answer=AsyncMock(), edit_message_text=AsyncMock())
+        query.message = MagicMock(chat_id=42)
+        update = MagicMock(callback_query=query)
+        with patch.object(approval_bot, "get_setting", return_value="42"), \
+                patch.object(approval_bot, "_auto_start_video_worker_if_needed"):
+            _run(approval_bot.handle_approval_callback(update, MagicMock()))
+        queue = json.loads(self.queue.read_text(encoding="utf-8"))
+        queued = next(q for q in queue if q["id"] == "d_now_opt")
+        self.assertTrue(queued["schedule"]["made_for_kids"])
+        self.assertTrue(queued["schedule"]["crop_veo"])
+
+
 if __name__ == "__main__":
     unittest.main()

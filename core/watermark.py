@@ -406,6 +406,72 @@ def cover_logo_with_sticker(
     return StickerResult(dst, x, y, w, h, logo.x, logo.y, logo.score, info.width, info.height)
 
 
+# ---------------------------------------------------------------------------------------------
+# Crop the bottom Veo watermark strip (preserving exact W×H aspect ratio)
+# ---------------------------------------------------------------------------------------------
+
+CROP_SUFFIX = "-noveo"
+DEFAULT_VEO_CROP_PCT = 6.0  # cut 6% from the bottom (~115px on 1080×1920, ~76px on 720×1280)
+
+
+def veo_crop_pct() -> float:
+    raw = os.getenv("VEO_LOGO_CROP_PCT", "").strip()
+    if not raw:
+        return DEFAULT_VEO_CROP_PCT
+    try:
+        return max(0.0, min(20.0, float(raw)))
+    except ValueError:
+        return DEFAULT_VEO_CROP_PCT
+
+
+def veo_crop_output(src: Path) -> Path:
+    return src.with_name(f"{src.stem}{CROP_SUFFIX}{src.suffix or '.mp4'}")
+
+
+def is_veo_cropped(path: str | Path) -> bool:
+    return CROP_SUFFIX in Path(path).stem
+
+
+def crop_veo_logo(
+    src: str | Path, dst: str | Path | None = None, *, crop_pct: float | None = None
+) -> Path:
+    """Cut the bottom Veo watermark off `src` and scale back to exact original W×H (no black bars,
+    audio copied). Already-cropped files (`-noveo`) or crop_pct <= 0 are returned unchanged."""
+    src = Path(src)
+    pct = veo_crop_pct() if crop_pct is None else max(0.0, min(20.0, float(crop_pct)))
+    if pct <= 0 or is_veo_cropped(src):
+        return src
+    if not src.is_file():
+        raise WatermarkError(f"Không tìm thấy file: {src}")
+    info = _probe(src)
+    crop_h = max(2, int(round(info.height * (1.0 - pct / 100.0))) & ~1)
+    crop_w = max(2, min(info.width, int(round(crop_h * info.width / info.height)) & ~1))
+    crop_x = max(0, ((info.width - crop_w) // 2) & ~1)
+    dst = Path(dst) if dst else veo_crop_output(src)
+    crf = os.getenv("WATERMARK_CRF", "16")
+    tmp = dst.with_name(dst.stem + ".part" + dst.suffix)
+    vf = f"crop={crop_w}:{crop_h}:{crop_x}:0,scale={info.width}:{info.height}:flags=lanczos"
+    cmd = [
+        "ffmpeg", "-v", "error", "-y", "-i", str(src),
+        "-vf", vf,
+        "-map", "0:v:0", "-map", "0:a?",
+        "-c:v", "libx264", "-crf", crf, "-preset", "medium",
+        "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", str(tmp),
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True)
+        if proc.returncode != 0:
+            raise WatermarkError(f"ffmpeg cắt logo Veo lỗi: {proc.stderr.decode(errors='replace')[-300:]}")
+        tmp.replace(dst)
+    finally:
+        tmp.unlink(missing_ok=True)
+    LOGGER.info(
+        "Đã cắt %.1f%% đáy bỏ logo Veo (%dx%d → crop %dx%d → %dx%d): %s",
+        pct, info.width, info.height, crop_w, crop_h, info.width, info.height, dst.name,
+    )
+    return dst
+
+
 # ---------------------------------------------------------------- mandatory before publishing
 
 class LogoNotRemovedError(WatermarkError):
@@ -413,9 +479,9 @@ class LogoNotRemovedError(WatermarkError):
 
 
 def is_logo_free(path: str | Path) -> bool:
-    """A file this module produced (…-nologo / …-sticker, also with an outro appended after)."""
+    """A file this module produced (…-nologo / …-sticker / …-noveo, also with an outro appended after)."""
     stem = Path(path).stem
-    return NOLOGO_SUFFIX in stem or STICKER_SUFFIX in stem
+    return NOLOGO_SUFFIX in stem or STICKER_SUFFIX in stem or CROP_SUFFIX in stem
 
 
 def ensure_logo_free(src: str | Path, prefer: str = "remove") -> Path:

@@ -110,6 +110,8 @@ def register(video: Path) -> str:
             "social_posts": None,
             "title": video.stem,
             "published": False,
+            "made_for_kids": False,
+            "crop_veo": True,
         }
         _save(state)
     return token
@@ -208,16 +210,22 @@ def _remake_buttons(token: str) -> list[InlineKeyboardButton]:
     ]
 
 
-def _post_buttons(token: str) -> list[InlineKeyboardButton]:
-    """🚀 / 🗓 straight from the imported video: captions get written first when missing."""
+def _post_button_rows(token: str) -> list[list[InlineKeyboardButton]]:
+    """🚀 / 🗓 straight from the imported video: separate Khỉ & người vs Thiếu nhi (YouTube only)."""
     return [
-        InlineKeyboardButton("🚀 Đăng ngay", callback_data=f"{CALLBACK_PREFIX}pub:{token}"),
-        InlineKeyboardButton("🗓 Lên lịch đăng", callback_data=f"{CALLBACK_PREFIX}sch:{token}"),
+        [
+            InlineKeyboardButton("🚀 Đăng ngay (Khỉ & người)", callback_data=f"{CALLBACK_PREFIX}pub:{token}"),
+            InlineKeyboardButton("🗓 Lịch khỉ & người", callback_data=f"{CALLBACK_PREFIX}sch:{token}"),
+        ],
+        [
+            InlineKeyboardButton("🧒 Đăng ngay Kids (YT)", callback_data=f"{CALLBACK_PREFIX}pubk:{token}"),
+            InlineKeyboardButton("🧒 Lịch thiếu nhi (YT)", callback_data=f"{CALLBACK_PREFIX}schk:{token}"),
+        ],
     ]
 
 
 def actions_markup(token: str, include_remake: bool = True) -> InlineKeyboardMarkup:
-    rows = [_logo_buttons(token), _caption_buttons(token), _post_buttons(token)]
+    rows = [_logo_buttons(token), _caption_buttons(token), *_post_button_rows(token)]
     if include_remake:
         rows.append(_remake_buttons(token))
     return InlineKeyboardMarkup(rows)
@@ -277,18 +285,37 @@ def preview_text(entry: dict[str, Any]) -> str:
         if target == "facebook_page" and entry.get("hook_at"):
             lines.append(f"🪝 Page mở đầu bằng đoạn trước giây {float(entry['hook_at']):.1f}")
         lines.append("")
-    slot = assigned_slot(entry.get("_token", ""))
-    if slot:
-        lines.append(f"🗓 Đã xếp lịch: <b>{html.escape(ps.describe_time(slot.astimezone().isoformat()))}</b> — bot tự đăng.")
+    comedy_slot = assigned_slot(entry.get("_token", ""), lane=ps.LANE_COMEDY)
+    if comedy_slot:
+        lines.append(
+            f"🗓 Đã xếp lịch (<b>Lịch khỉ &amp; người</b>): "
+            f"<b>{html.escape(ps.describe_time(comedy_slot.astimezone().isoformat()))}</b> — bot tự đăng."
+        )
+    kids_slot = assigned_slot(entry.get("_token", ""), lane=ps.LANE_KIDS)
+    if kids_slot:
+        lines.append(
+            f"🧒 Đã xếp lịch (<b>Lịch thiếu nhi · chỉ YouTube</b>): "
+            f"<b>{html.escape(ps.describe_time(kids_slot.astimezone().isoformat()))}</b> — bot tự đăng."
+        )
     if entry.get("published"):
         lines.append("ℹ️ Video này đã được đăng từ Telegram rồi.")
-    lines.append("Bấm nơi đăng để bật/tắt, rồi 🚀 Đăng ngay hoặc 🗓 Thêm vào lịch đăng "
-                 "(video giữ nguyên, không ghép meme; outro mời đăng ký theo cài đặt 🗓 Lịch đăng — mặc định chỉ YouTube).")
+    mfk = bool(entry.get("made_for_kids", False))
+    crop_veo = bool(entry.get("crop_veo", True))
+    lines.append(
+        f"👶 YouTube For Kids (API): <b>{'Bật' if mfk else 'Tắt'}</b> · "
+        f"✂️ Cắt logo Veo đáy trước khi đăng: <b>{'Bật' if crop_veo else 'Tắt'}</b>"
+    )
+    lines.append(
+        "• <b>Khỉ &amp; người</b>: bấm nơi đăng ở trên để bật/tắt rồi chọn 🚀 Đăng ngay hoặc 🗓 Lịch khỉ &amp; người.\n"
+        "• <b>Thiếu nhi (Kids)</b>: tách riêng hoàn toàn — <b>chỉ đăng YouTube</b> (Made for kids, không outro)."
+    )
     return "\n".join(lines)
 
 
 def preview_markup(token: str, entry: dict[str, Any]) -> InlineKeyboardMarkup:
     chosen = _targets(entry)
+    mfk = bool(entry.get("made_for_kids", False))
+    crop_veo = bool(entry.get("crop_veo", True))
     icons = {"youtube": "▶️ YT", "facebook": "👤 FB", "facebook_page": "📄 Page", "tiktok": "🎵 TikTok"}
     toggles = [
         InlineKeyboardButton(
@@ -302,14 +329,21 @@ def preview_markup(token: str, entry: dict[str, Any]) -> InlineKeyboardMarkup:
             toggles[:2],
             toggles[2:],
             [
+                InlineKeyboardButton(
+                    f"{'✅' if mfk else '⬜'} 👶 YT For Kids",
+                    callback_data=f"{CALLBACK_PREFIX}mfk:{token}",
+                ),
+                InlineKeyboardButton(
+                    f"{'✅' if crop_veo else '⬜'} ✂️ Cắt logo Veo",
+                    callback_data=f"{CALLBACK_PREFIX}cveo:{token}",
+                ),
+            ],
+            [
                 InlineKeyboardButton("🔄 Viết lại (🤖)", callback_data=f"{CALLBACK_PREFIX}agc:{token}"),
                 InlineKeyboardButton("✨ Gemini viết", callback_data=f"{CALLBACK_PREFIX}cap:{token}"),
                 InlineKeyboardButton("🧽 Xóa logo ✦", callback_data=f"{CALLBACK_PREFIX}logo:{token}"),
             ],
-            [
-                InlineKeyboardButton("🚀 Đăng ngay", callback_data=f"{CALLBACK_PREFIX}pub:{token}"),
-                InlineKeyboardButton("🗓 Thêm vào lịch đăng", callback_data=f"{CALLBACK_PREFIX}sch:{token}"),
-            ],
+            *_post_button_rows(token),
             _remake_buttons(token),
             [InlineKeyboardButton("✖️ Đóng", callback_data=f"{CALLBACK_PREFIX}close:{token}")],
         ]
@@ -322,13 +356,14 @@ def item_id(token: str) -> str:
     return f"imp_{token}"
 
 
-def assigned_slot(token: str) -> datetime | None:
-    """The slot this video waits for (None: not in the schedule)."""
+def assigned_slot(token: str, lane: str | None = None) -> datetime | None:
+    """The slot this video waits for in `lane` (None: not in that schedule)."""
     if not token:
         return None
-    for key, upload in ps.load_config()["uploads"].items():
-        if upload.get("id") == item_id(token) and upload.get("state") == "waiting":
-            return datetime.strptime(key, "%Y-%m-%d %H:%M")
+    with ps.lane(lane or ps.current_lane()):
+        for key, upload in ps.load_config()["uploads"].items():
+            if upload.get("id") == item_id(token) and upload.get("state") == "waiting":
+                return datetime.strptime(key, "%Y-%m-%d %H:%M")
     return None
 
 
@@ -343,10 +378,12 @@ def ready_uploads(limit: int = 6) -> list[tuple[str, dict[str, Any]]]:
     return entries[:limit]
 
 
-def schedule_record(token: str, entry: dict[str, Any], publish_at: datetime) -> dict[str, Any]:
+def schedule_record(token: str, entry: dict[str, Any], publish_at: datetime, lane: str | None = None) -> dict[str, Any]:
     from core import upload_captions as uc
 
-    item = uc.publish_item(item_id(token), entry, _targets(entry), publish_at=publish_at.astimezone())
+    active_lane = lane or ps.current_lane()
+    targets = ["youtube"] if active_lane == ps.LANE_KIDS else _targets(entry)
+    item = uc.publish_item(item_id(token), entry, targets, publish_at=publish_at.astimezone(), lane=active_lane)
     return {"id": item_id(token), "token": token, "video": entry["video"], "title": item["idea"]["title"],
             "item": item}
 
@@ -376,24 +413,36 @@ async def send_upload_pack(bot: Any, chat_id: str, upload: dict[str, Any]) -> No
     )
 
 
-async def place_upload(bot: Any, chat_id: str, token: str, publish_at: datetime) -> str:
-    """Put this 📥 video in `publish_at` (a video already there moves on). Returns the HTML note.
-    Raises ps.SlotError / ValueError when it can't."""
+async def place_upload(
+    bot: Any, chat_id: str, token: str, publish_at: datetime, lane: str | None = None
+) -> str:
+    """Put this 📥 video in `publish_at` of `lane` (a video already there moves on in that lane only).
+    Returns the HTML note. Raises ps.SlotError / ValueError when it can't."""
     entry = _get(token)
     if entry is None or _video_path(entry) is None:
         raise ValueError("Video này không còn trong storage/downloads.")
     if not entry.get("social_posts"):
         raise ValueError("Video chưa có caption — bấm 🎙 Tách giọng → 🤖 Antigravity caption trước.")
-    if not _targets(entry):
+    active_lane = lane or ps.current_lane()
+    targets = ["youtube"] if active_lane == ps.LANE_KIDS else _targets(entry)
+    if not targets:
         raise ValueError("Chọn ít nhất 1 nơi đăng trước.")
-    record = schedule_record(token, entry, publish_at)
-    result = await asyncio.to_thread(ps.assign_upload, record, publish_at)
+
+    def _assign() -> tuple[dict[str, Any], dict[str, Any]]:
+        with ps.lane(active_lane):
+            record = schedule_record(token, entry, publish_at, lane=active_lane)
+            return record, ps.assign_upload(record, publish_at)
+
+    record, result = await asyncio.to_thread(_assign)
     for upload in result["manual"]:
         await send_upload_pack(bot, chat_id, upload)
     when = ps.describe_time(publish_at.astimezone().isoformat())
-    where = ", ".join(ps.target_label(t) for t in _targets(entry))
-    return (f"🗓 Đã xếp “{html.escape(_cut(record['title'], 80))}” vào khung <b>{when}</b> → {html.escape(where)}. "
-            f"Bot tự tải lên trước {ps.UPLOAD_LEAD_MINUTES} phút, đăng đúng giờ.") + _bump_note(result)
+    where = "▶️ YouTube (Made for kids)" if active_lane == ps.LANE_KIDS else ", ".join(ps.target_label(t) for t in targets)
+    lane_label = ps.LANE_LABELS[active_lane]
+    return (
+        f"{lane_label} · Đã xếp “{html.escape(_cut(record['title'], 80))}” vào khung <b>{when}</b> → "
+        f"{html.escape(where)}. Bot tự tải lên trước {ps.UPLOAD_LEAD_MINUTES} phút, đăng đúng giờ."
+    ) + _bump_note(result)
 
 
 def _slot_label(when: datetime, occupant: dict[str, Any] | None, own_id: str) -> str:
@@ -405,21 +454,31 @@ def _slot_label(when: datetime, occupant: dict[str, Any] | None, own_id: str) ->
     return f"⚠️ {text} · có video" if occupant["movable"] else f"🔒 {text} · đã đăng"
 
 
-def slot_picker(token: str, now: datetime | None = None) -> tuple[str, InlineKeyboardMarkup] | None:
-    """🗓 Which slot this video goes to (None: no post times set up)."""
-    times = ps.slot_times(now=now)
-    if not times:
-        return None
-    occupants = ps.slot_occupants(now=now)
+def slot_picker(token: str, now: datetime | None = None, lane: str | None = None) -> tuple[str, InlineKeyboardMarkup] | None:
+    """🗓 Which slot this video goes to in `lane` (None: no post times set up in that lane)."""
+    active_lane = lane or ps.current_lane()
+    with ps.lane(active_lane):
+        times = ps.slot_times(now=now)
+        if not times:
+            return None
+        occupants = ps.slot_occupants(now=now)
+    at_prefix = "atk_" if active_lane == ps.LANE_KIDS else "at_"
     buttons = [
         InlineKeyboardButton(_slot_label(when, occupants.get(when), item_id(token)),
-                             callback_data=f"{CALLBACK_PREFIX}at_{when:%Y%m%d%H%M}:{token}")
+                             callback_data=f"{CALLBACK_PREFIX}{at_prefix}{when:%Y%m%d%H%M}:{token}")
         for when in times
     ]
     rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
     rows.append([InlineKeyboardButton("↩️ Quay lại caption", callback_data=f"{CALLBACK_PREFIX}pv:{token}")])
-    text = ("🗓 <b>Chọn giờ đăng</b> (hôm nay &amp; ngày mai):\n"
-            "🟢 trống · ⚠️ đã có video (vẫn đổi được, video cũ chuyển sang giờ trống kế tiếp) · 🔒 đã đăng")
+    header = (
+        "🧒 <b>Chọn giờ đăng — Lịch thiếu nhi (chỉ YouTube)</b> (hôm nay &amp; ngày mai):"
+        if active_lane == ps.LANE_KIDS
+        else "🗓 <b>Chọn giờ đăng — Lịch khỉ &amp; người</b> (hôm nay &amp; ngày mai):"
+    )
+    text = (
+        f"{header}\n"
+        "🟢 trống · ⚠️ đã có video (vẫn đổi được, video cũ chuyển sang giờ trống kế tiếp) · 🔒 đã đăng"
+    )
     return text, InlineKeyboardMarkup(rows)
 
 
@@ -432,25 +491,37 @@ async def _slot_callback(query: Any, action: str, token: str, entry: dict[str, A
     if not entry.get("social_posts"):
         await query.answer("Chưa có caption — bấm 🎙 Tách giọng → 🤖 Antigravity caption trước.", show_alert=True)
         return
-    if action == "sch":
-        picker = await asyncio.to_thread(slot_picker, token)
+    if action in {"sch", "schk"}:
+        target_lane = ps.LANE_KIDS if action == "schk" else ps.LANE_COMEDY
+        picker = await asyncio.to_thread(slot_picker, token, None, target_lane)
         if picker is None:
-            await query.answer("Chưa có giờ đăng — vào /lich → ➕ Thêm giờ trước.", show_alert=True)
+            cmd = "/lich_kids" if target_lane == ps.LANE_KIDS else "/lich"
+            await query.answer(f"Chưa có giờ đăng — vào {cmd} → ➕ Thêm giờ trước.", show_alert=True)
             return
         await query.answer()
         await _edit(query.message, *picker)
         return
+    is_kids = action.startswith(("atk_", "okk_"))
+    target_lane = ps.LANE_KIDS if is_kids else ps.LANE_COMEDY
+    sch_action = "schk" if is_kids else "sch"
+    ok_prefix = "okk_" if is_kids else "ok_"
+    raw_time = action[4:] if is_kids else action[3:]
     try:
-        when = datetime.strptime(action[3:], "%Y%m%d%H%M")
+        when = datetime.strptime(raw_time, "%Y%m%d%H%M")
     except ValueError:
         await query.answer()
         return
     back = InlineKeyboardMarkup([[
-        InlineKeyboardButton("🗓 Đổi giờ khác", callback_data=f"{CALLBACK_PREFIX}sch:{token}"),
+        InlineKeyboardButton("🗓 Đổi giờ khác", callback_data=f"{CALLBACK_PREFIX}{sch_action}:{token}"),
         InlineKeyboardButton("↩️ Xem caption", callback_data=f"{CALLBACK_PREFIX}pv:{token}"),
     ]])
-    if action.startswith("at_"):
-        occupants = await asyncio.to_thread(ps.slot_occupants)
+    if action.startswith(("at_", "atk_")):
+        def _inspect() -> tuple[dict[Any, Any], Any]:
+            with ps.lane(target_lane):
+                occs = ps.slot_occupants()
+                return occs, ps.next_free_slot(when, occs)
+
+        occupants, nxt = await asyncio.to_thread(_inspect)
         occupant = occupants.get(when)
         if occupant and occupant.get("id") == item_id(token):
             await query.answer("Video này đã ở giờ đó rồi.")
@@ -459,22 +530,21 @@ async def _slot_callback(query: Any, action: str, token: str, entry: dict[str, A
             await query.answer("Giờ đó đã đăng / đang đăng video khác — không đổi được, chọn giờ khác.", show_alert=True)
             return
         if occupant:
-            nxt = ps.next_free_slot(when, occupants)
             where = (f"chuyển sang khung <b>{ps.describe_time(nxt.astimezone().isoformat())}</b>" if nxt
                      else "gửi lên đây (video + caption từng nền tảng) để bạn tự đăng — hôm đó hết giờ trống")
             await query.answer()
             await _edit(
                 query.message,
-                f"⚠️ Khung <b>{ps.describe_time(when.astimezone().isoformat())}</b> ĐÃ CÓ video "
-                f"“{html.escape(_cut(occupant['title'], 80))}”.\nVẫn đổi thì video đó sẽ {where}.",
+                f"⚠️ Khung <b>{ps.describe_time(when.astimezone().isoformat())}</b> ({ps.LANE_LABELS[target_lane]}) "
+                f"ĐÃ CÓ video “{html.escape(_cut(occupant['title'], 80))}”.\nVẫn đổi thì video đó sẽ {where}.",
                 InlineKeyboardMarkup([[
-                    InlineKeyboardButton("✅ Vẫn đổi", callback_data=f"{CALLBACK_PREFIX}ok_{action[3:]}:{token}"),
-                    InlineKeyboardButton("↩️ Chọn giờ khác", callback_data=f"{CALLBACK_PREFIX}sch:{token}"),
+                    InlineKeyboardButton("✅ Vẫn đổi", callback_data=f"{CALLBACK_PREFIX}{ok_prefix}{raw_time}:{token}"),
+                    InlineKeyboardButton("↩️ Chọn giờ khác", callback_data=f"{CALLBACK_PREFIX}{sch_action}:{token}"),
                 ]]),
             )
             return
     try:
-        note = await place_upload(query.get_bot(), str(query.message.chat_id), token, when)
+        note = await place_upload(query.get_bot(), str(query.message.chat_id), token, when, lane=target_lane)
     except (ps.SlotError, ValueError) as exc:
         await query.answer(str(exc)[:190], show_alert=True)
         return
@@ -705,7 +775,7 @@ async def handle_callback(query: Any) -> None:
     if entry is None or (action != "close" and _video_path(entry) is None):
         await query.answer("Video này không còn trong storage/downloads, hãy import lại.", show_alert=True)
         return
-    if action in {"cap", "agc", "pub", "rmk", "rmks"} and token in _busy:
+    if action in {"cap", "agc", "pub", "pubk", "rmk", "rmks"} and token in _busy:
         await query.answer("⏳ Đang xử lý, chờ chút…")
         return
 
@@ -725,6 +795,18 @@ async def handle_callback(query: Any) -> None:
             mode="sticker" if sticker else "remove",
         )
         return
+    if action == "mfk":
+        new_val = not bool(entry.get("made_for_kids", False))
+        entry = _update(token, made_for_kids=new_val) or entry
+        await query.answer(f"👶 YouTube For Kids: {'Bật' if new_val else 'Tắt'}")
+        await _edit(query.message, preview_text({**entry, '_token': token}), preview_markup(token, entry))
+        return
+    if action == "cveo":
+        new_val = not bool(entry.get("crop_veo", True))
+        entry = _update(token, crop_veo=new_val) or entry
+        await query.answer(f"✂️ Cắt logo Veo đáy: {'Bật' if new_val else 'Tắt'}")
+        await _edit(query.message, preview_text({**entry, '_token': token}), preview_markup(token, entry))
+        return
     if action.startswith("t_"):
         target = action[2:]
         if target not in ps.TARGETS:
@@ -736,10 +818,10 @@ async def handle_callback(query: Any) -> None:
         await query.answer()
         await _edit(query.message, preview_text({**entry, '_token': token}), preview_markup(token, entry))
         return
-    if action in {"pub", "sch"} and not entry.get("social_posts"):
+    if action in {"pub", "pubk", "sch", "schk"} and not entry.get("social_posts"):
         await _caption_then(query, action, token, entry)
         return
-    if action in {"sch", "pv"} or action.startswith(("at_", "ok_")):
+    if action in {"sch", "schk", "pv"} or action.startswith(("at_", "ok_", "atk_", "okk_")):
         await _slot_callback(query, action, token, entry)
         return
     if action in {"rmk", "rmks"}:
@@ -764,16 +846,17 @@ async def handle_callback(query: Any) -> None:
         _busy.add(token)
         _spawn(_generate_captions(query.message, token))
         return
-    if action == "pub":
+    if action in {"pub", "pubk"}:
         if not entry.get("social_posts"):
             await query.answer("Chưa có caption — bấm 🎙 Tách giọng → 🤖 Antigravity caption trước.", show_alert=True)
             return
-        if not _targets(entry):
+        target_lane = ps.LANE_KIDS if action == "pubk" else ps.LANE_COMEDY
+        if target_lane == ps.LANE_COMEDY and not _targets(entry):
             await query.answer("Chọn ít nhất 1 nơi đăng.", show_alert=True)
             return
-        await query.answer("🚀 Đang đăng…")
+        await query.answer("🧒 Đang đăng YouTube (Kids)…" if target_lane == ps.LANE_KIDS else "🚀 Đang đăng…")
         _busy.add(token)
-        _spawn(_publish(query.message, token))
+        _spawn(_publish(query.message, token, lane=target_lane))
         return
     await query.answer()
 
@@ -783,19 +866,29 @@ async def _caption_then(query: Any, action: str, token: str, entry: dict[str, An
     if token in _busy:
         await query.answer("⏳ Đang xử lý, chờ chút…")
         return
-    if not _targets(entry):
+    target_lane = ps.LANE_KIDS if action in {"pubk", "schk"} else ps.LANE_COMEDY
+    if target_lane == ps.LANE_COMEDY and not _targets(entry):
         await query.answer("Chọn ít nhất 1 nơi đăng.", show_alert=True)
         return
-    if action == "sch" and not await asyncio.to_thread(ps.slot_times):
-        await query.answer("Chưa có giờ đăng — vào /lich → ➕ Thêm giờ trước.", show_alert=True)
-        return
-    then = "đăng ngay" if action == "pub" else "mở bảng chọn giờ đăng"
+    if action in {"sch", "schk"}:
+        def _has_slots() -> bool:
+            with ps.lane(target_lane):
+                return bool(ps.slot_times())
+
+        if not await asyncio.to_thread(_has_slots):
+            cmd = "/lich_kids" if target_lane == ps.LANE_KIDS else "/lich"
+            await query.answer(f"Chưa có giờ đăng — vào {cmd} → ➕ Thêm giờ trước.", show_alert=True)
+            return
+    then = "đăng ngay" if action in {"pub", "pubk"} else "mở bảng chọn giờ đăng"
     await query.answer(f"🎙 Chưa có caption → 🤖 Antigravity viết trước, xong bot tự {then}…")
     _busy.add(token)
     _spawn(_ag_captions(query.message, token, then=action))
 
 
-CARRY_FIELDS = ("social_posts", "title", "targets", "transcript", "hook_at", "hook_reason", "caption_by")
+CARRY_FIELDS = (
+    "social_posts", "title", "targets", "transcript", "hook_at", "hook_reason",
+    "caption_by", "made_for_kids", "crop_veo",
+)
 
 
 def _markup_for_cleaned(output: Path, source_token: str | None = None) -> InlineKeyboardMarkup | None:
@@ -980,12 +1073,14 @@ async def _ag_captions(message: Any, token: str, then: str | None = None) -> Non
         ) or entry
         await asyncio.to_thread(save_video_social_metadata, entry["video"], entry["social_posts"], entry["title"])
         await _edit(status, preview_text({**entry, '_token': token}), preview_markup(token, entry))
-        if then == "pub":
-            await _publish(message, token)
-        elif then == "sch":
-            picker = await asyncio.to_thread(slot_picker, token)
+        if then in {"pub", "pubk"}:
+            await _publish(message, token, lane=ps.LANE_KIDS if then == "pubk" else ps.LANE_COMEDY)
+        elif then in {"sch", "schk"}:
+            target_lane = ps.LANE_KIDS if then == "schk" else ps.LANE_COMEDY
+            picker = await asyncio.to_thread(slot_picker, token, None, target_lane)
             if picker is None:
-                await message.reply_text("⚠️ Chưa có giờ đăng — vào /lich → ➕ Thêm giờ rồi bấm 🗓 lại.")
+                cmd = "/lich_kids" if target_lane == ps.LANE_KIDS else "/lich"
+                await message.reply_text(f"⚠️ Chưa có giờ đăng — vào {cmd} → ➕ Thêm giờ rồi bấm lại.")
             else:
                 await message.reply_text(picker[0], parse_mode=ParseMode.HTML, reply_markup=picker[1])
     except Exception as exc:  # noqa: BLE001
@@ -1031,8 +1126,9 @@ def result_text(title: str, status: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-async def _publish(message: Any, token: str) -> None:
-    """Same posting path as 🗓 Lịch đăng / 🚀 Đăng ngay, with the video kept as is."""
+async def _publish(message: Any, token: str, lane: str = ps.LANE_COMEDY) -> None:
+    """Same posting path as 🗓 Lịch đăng / 🚀 Đăng ngay, with the video kept as is.
+    In `kids` lane, posts ONLY to YouTube (Made for kids, no outro) and never touches comedy slots."""
     from core import upload_captions as uc
     from core.tele.notifier import send_facebook_manual_pack
 
@@ -1042,13 +1138,18 @@ async def _publish(message: Any, token: str) -> None:
         if video is None:
             await message.reply_text("❌ Không còn file video để đăng.")
             return
-        targets = _targets(entry)
-        await asyncio.to_thread(ps.unassign_upload, item_id(token))  # posting now instead of at its slot
-        item = uc.publish_item(item_id(token), entry, targets)
+        is_kids = lane == ps.LANE_KIDS
+        targets = ["youtube"] if is_kids else _targets(entry)
+
+        def _unassign() -> None:
+            with ps.lane(lane):
+                ps.unassign_upload(item_id(token))
+
+        await asyncio.to_thread(_unassign)  # posting now instead of at its slot in this lane
+        item = uc.publish_item(item_id(token), entry, targets, lane=lane)
         title = item["idea"]["title"]
-        status_msg = await message.reply_text(
-            "⏳ Đang đăng lên " + ", ".join(ps.target_label(t) for t in targets) + "…"
-        )
+        where = "▶️ YouTube (Made for kids)" if is_kids else ", ".join(ps.target_label(t) for t in targets)
+        status_msg = await message.reply_text(f"⏳ Đang đăng lên {where}…")
         try:
             status = await asyncio.to_thread(ps.publish_scheduled, item, video)
         except Exception as exc:  # noqa: BLE001
@@ -1067,7 +1168,7 @@ async def _publish(message: Any, token: str) -> None:
                 "video_path": str(video),
                 "video_name": video.name,
                 "published_at": datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S"),
-                "source": "telegram_upload",
+                "source": "telegram_upload_kids" if is_kids else "telegram_upload",
                 "schedule": item["schedule"],
                 "statuses": statuses,
             },

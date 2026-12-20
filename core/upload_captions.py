@@ -220,30 +220,46 @@ def captions_with_antigravity(
 # ---------------------------------------------------------------- 🚀 publish
 
 def publish_item(item_id: str, entry: dict[str, Any], targets: list[str],
-                 publish_at: Any = None) -> dict[str, Any]:
+                 publish_at: Any = None, lane: str | None = None) -> dict[str, Any]:
     """Queue-item shape core.publish_schedule.publish_scheduled expects, posting the video as is —
-    right away, or at a 🗓 slot `publish_at` (each target keeps its ⏰ offset). The subscribe outro
-    follows 🗓 Lịch đăng per platform (youtube_outro…), same as a 🔍 Quét video."""
+    right away, or at a 🗓 slot `publish_at` (each target keeps its ⏰ offset). In the kids lane,
+    only YouTube (Made for kids, no outro) is allowed and comedy options are ignored."""
     from core import publish_schedule as ps
 
-    schedule = ps.targets_schedule(targets, publish_at) if publish_at is not None else ps.now_schedule(targets)
-    schedule.update(
-        keep_video=True,  # your own video: no ✦ logo search, no meme
-        meme="off",
-    )
-    if entry.get("hook_at"):
-        schedule["hook_at"] = float(entry["hook_at"])
-        schedule["hook_reason"] = str(entry.get("hook_reason") or "")
-    title = str(entry.get("title") or Path(str(entry.get("video") or "video")).stem)
-    posts = entry.get("social_posts") or {}
-    fb = posts.get("facebook") or {}
-    return {
-        "id": item_id,
-        "idea": {
+    active_lane = lane or ps.current_lane()
+    with ps.lane(active_lane):
+        is_kids = ps.is_kids_lane()
+        effective_targets = ["youtube"] if is_kids else list(targets)
+        schedule = (
+            ps.targets_schedule(effective_targets, publish_at)
+            if publish_at is not None
+            else ps.now_schedule(effective_targets)
+        )
+        made_for_kids = True if is_kids else bool(entry.get("made_for_kids", False))
+        crop_veo = bool(entry.get("crop_veo", False))
+        schedule.update(
+            keep_video=True,  # your own video: no ✦ logo search, no meme
+            meme="off",
+            crop_veo=crop_veo,
+            made_for_kids=made_for_kids,
+        )
+        if not is_kids and entry.get("hook_at"):
+            schedule["hook_at"] = float(entry["hook_at"])
+            schedule["hook_reason"] = str(entry.get("hook_reason") or "")
+        title = str(entry.get("title") or Path(str(entry.get("video") or "video")).stem)
+        posts = entry.get("social_posts") or {}
+        fb = posts.get("facebook") or {}
+        idea: dict[str, Any] = {
             "title": title,
             "social_posts": posts,
             "caption": str(fb.get("caption") or ""),
             "hashtags": str(fb.get("hashtags") or ""),
-        },
-        "schedule": schedule,
-    }
+            "made_for_kids": made_for_kids,
+        }
+        if is_kids:
+            idea["no_outro"] = True
+        return {
+            "id": item_id,
+            "idea": idea,
+            "schedule": schedule,
+        }

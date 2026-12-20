@@ -177,10 +177,8 @@ def _kids_config_text(config: dict[str, Any], now: datetime | None = None) -> st
         f"<code>video-kids-baby-creator/SKILL.md</code>, không lặp {len(kids.load_history())} video đã làm",
         "🎬 Tạo bằng Google Flow (project thiếu nhi riêng) — không dùng Gemini API key",
         "🧽 Logo ✦: chỉ xóa (không dán nhãn khỉ &amp; chú) — không xóa được thì không đăng",
-        "▶️ YouTube tự bật <b>Made for kids</b> · không outro mời đăng ký · không meme",
-        _platform_line(config, "youtube"),
-        _platform_line(config, "facebook"),
-        _platform_line(config, "tiktok"),
+        f"▶️ Nơi đăng: <b>Chỉ YouTube</b> (API, hẹn đúng giờ · tự bật <b>Made for kids</b> · không outro · không meme) "
+        f"· ⏰ {ps.offset_label(ps.post_offset(config, 'youtube'))}",
         f"🤖 Tự duyệt: bạn có <b>{_auto_label(config.get('auto_approve_minutes'))}</b> để chọn; tới giờ chốt chưa bấm → "
         "tự duyệt kịch bản điểm cao nhất"
         if ps.auto_minutes(config) > 0
@@ -464,7 +462,9 @@ async def _swap_callback(query: Any, action: str, arg: str) -> None:
             await asyncio.to_thread(ps.swap_slots, slot, other)
             note = f"🔁 Đã đổi video khung {slot:%H:%M %d/%m} ⇄ {other:%H:%M %d/%m}."
         else:  # swu: a 📥 video you sent goes into the slot
-            note = await import_bot.place_upload(query.get_bot(), str(query.message.chat_id), second, slot)
+            note = await import_bot.place_upload(
+                query.get_bot(), str(query.message.chat_id), second, slot, lane=ps.current_lane()
+            )
     except (ps.SlotError, ValueError) as exc:
         await query.answer(str(exc)[:190], show_alert=True)
         return
@@ -504,7 +504,7 @@ def _target_rows(config: dict[str, Any], with_outro: bool) -> list[list[InlineKe
 
 
 def _kids_config_markup(config: dict[str, Any], rows: list[list[InlineKeyboardButton]]) -> InlineKeyboardMarkup:
-    """🧒 Kids lane: slots + language + targets (no outro / meme / topic / scan — they don't apply)."""
+    """🧒 Kids lane: slots + language + YouTube-only offset (completely independent of comedy options)."""
     p = _p()
     rows += [
         [
@@ -519,10 +519,15 @@ def _kids_config_markup(config: dict[str, Any], rows: list[list[InlineKeyboardBu
                 InlineKeyboardButton(f"⏱ Gửi ý trước {config.get('lead_hours')}h", callback_data=f"{p}lead")
             ]),
         ],
-        *_target_rows(config, with_outro=False),
+        [
+            InlineKeyboardButton(
+                f"⏰▶️ YouTube (chỉ YT): {_offset_short(ps.post_offset(config, 'youtube'))}",
+                callback_data=f"{p}off_youtube",
+            ),
+        ],
         [InlineKeyboardButton("🧒 Viết kịch bản thiếu nhi ngay", callback_data=f"{p}know")],
         [
-            InlineKeyboardButton("🔌 Kiểm tra API FB/YT", callback_data="sys:chk_api_new"),
+            InlineKeyboardButton("🔌 Kiểm tra API YT", callback_data="sys:chk_api_new"),
             InlineKeyboardButton("✅ Xong", callback_data=f"{p}close"),
         ],
     ]
@@ -675,6 +680,19 @@ async def _handle_callback(query: Any, data: str) -> None:
     action, _, arg = data.partition(":")
     chat_id = str(query.message.chat_id)
     config = ps.load_config()
+
+    if ps.is_kids_lane() and (
+        action in {
+            "on_youtube", "on_facebook", "on_tiktok", "fb",
+            "fbacc_personal", "fbacc_page",
+            "outro_youtube", "outro_facebook", "outro_tiktok", "outro",
+            "logo", "topic", "isrc", "scan", "now", "selfidea", "mode",
+        }
+        or (action.startswith("off_") and action != "off_youtube")
+    ):
+        await query.answer("🧒 Lịch thiếu nhi chỉ đăng YouTube — không dùng tùy chọn này.", show_alert=True)
+        await _refresh(query)
+        return
 
     if action == "toggle":
         enabled = not config.get("enabled")
@@ -1027,9 +1045,10 @@ async def generate_for_slot(
     from core.tele.notifier import send_raw_prompts
 
     key = _key(publish_at)
-    if key in _running:
+    run_key = f"{ps.current_lane()}:{key}"
+    if run_key in _running:
         return 0
-    _running.add(key)
+    _running.add(run_key)
     chat_id = get_setting("TELEGRAM_CHAT_ID")
     config = ps.load_config()
     count = count or int(config.get("ideas_per_slot") or 1)
@@ -1081,7 +1100,7 @@ async def generate_for_slot(
         LOGGER.info("Đã gửi %d ý tưởng (%s) cho lịch đăng %s.", len(ideas), ideas[0].get("skill", "SKILL"), when)
         return len(ideas)
     finally:
-        _running.discard(key)
+        _running.discard(run_key)
 
 
 async def auto_approve_overdue(bot: Any, now: datetime | None = None) -> int:
@@ -1175,8 +1194,9 @@ async def run_due_uploads(bot: Any, now: datetime | None = None) -> int:
         })
         chat_id = get_setting("TELEGRAM_CHAT_ID")
         when = ps.describe_time(datetime.strptime(key, "%Y-%m-%d %H:%M").astimezone().isoformat())
+        lane_badge = "🧒 📥 Lịch thiếu nhi" if ps.is_kids_lane() else "🗓 📥 Lịch khỉ &amp; người"
         try:
-            await bot.send_message(chat_id=chat_id, text=f"🗓 📥 Khung <b>{when}</b>\n{text}",
+            await bot.send_message(chat_id=chat_id, text=f"{lane_badge} · Khung <b>{when}</b>\n{text}",
                                    parse_mode=ParseMode.HTML, disable_web_page_preview=True)
         except Exception:  # noqa: BLE001
             LOGGER.warning("Không gửi được kết quả đăng video bạn gửi lên Telegram.", exc_info=True)

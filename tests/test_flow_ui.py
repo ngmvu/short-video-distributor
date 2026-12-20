@@ -141,7 +141,7 @@ class FlowCreditsTests(unittest.TestCase):
 
         from core import flow_runner as fr
 
-        for raw, expected in (("45", 45), ("60", 60), ("abc", 45), ("9999", 300)):
+        for raw, expected in (("5", 5), ("60", 60), ("abc", 5), ("9999", 300)):
             with patch.object(flow_ui, "flow_setting", return_value=raw), \
                     patch.object(fr.asyncio, "sleep") as sleep:
                 asyncio.run(fr._wait_before_prompt("d"))

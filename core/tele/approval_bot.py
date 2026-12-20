@@ -451,6 +451,10 @@ async def send_existing_drafts(bot: Bot | None = None) -> int:
 
 
 
+MADE_FOR_KIDS_BIT = 16
+NO_CROP_VEO_BIT = 32  # bit 0 = crop bottom Veo logo ON by default; bit 1 = skip crop
+
+
 def _default_publish_mask() -> int:
     """🚀 Đăng ngay starts from the 🔍 Quét targets (by default the ones on in 🗓 Lịch đăng)."""
     from core import publish_schedule as ps
@@ -459,7 +463,7 @@ def _default_publish_mask() -> int:
 
 
 def _publish_picker_markup(draft_id: str, mask: int) -> InlineKeyboardMarkup:
-    """Toggle each platform / Facebook account, then 🚀 Đăng ngay."""
+    """Toggle each platform / Facebook account, YouTube For Kids, and Veo bottom crop, then 🚀 Đăng ngay."""
     from core import fb_captions
     from core import publish_schedule as ps
 
@@ -477,10 +481,22 @@ def _publish_picker_markup(draft_id: str, mask: int) -> InlineKeyboardMarkup:
             callback_data=f"pubt:{draft_id}:{mask ^ ps.TARGET_BITS[target]}",
         )
 
+    mfk = bool(mask & MADE_FOR_KIDS_BIT)
+    crop_veo = not bool(mask & NO_CROP_VEO_BIT)
     count = len(ps.mask_targets(mask))
     return InlineKeyboardMarkup([
         [toggle("youtube"), toggle("tiktok")],
         [toggle("facebook"), toggle("facebook_page")],
+        [
+            InlineKeyboardButton(
+                f"{'✅' if mfk else '⬜'} 👶 YT For Kids",
+                callback_data=f"pubt:{draft_id}:{mask ^ MADE_FOR_KIDS_BIT}",
+            ),
+            InlineKeyboardButton(
+                f"{'✅' if crop_veo else '⬜'} ✂️ Cắt logo Veo",
+                callback_data=f"pubt:{draft_id}:{mask ^ NO_CROP_VEO_BIT}",
+            ),
+        ],
         [InlineKeyboardButton(
             f"🚀 Đăng ngay → {count} nơi" if count else "🚀 Chọn ít nhất 1 nơi",
             callback_data=f"pubgo:{draft_id}:{mask}",
@@ -489,23 +505,65 @@ def _publish_picker_markup(draft_id: str, mask: int) -> InlineKeyboardMarkup:
     ])
 
 
+def _draft_slot_picker_markup(draft_id: str, target_lane: str) -> InlineKeyboardMarkup | None:
+    """Slot picker for adding a created draft to 🗓 Lịch khỉ & người or 🧒 Lịch thiếu nhi (YouTube only)."""
+    from core import publish_schedule as ps
+
+    with ps.lane(target_lane):
+        times = ps.slot_times()
+        if not times:
+            return None
+        occupants = ps.slot_occupants()
+    lane_code = "k" if target_lane == ps.LANE_KIDS else "c"
+    buttons = []
+    for when in times:
+        occ = occupants.get(when)
+        if not occ:
+            label = f"🟢 {when:%H:%M %d/%m}"
+        elif occ["movable"]:
+            label = f"⚠️ {when:%H:%M %d/%m} · có video"
+        else:
+            label = f"🔒 {when:%H:%M %d/%m} · đã đăng"
+        buttons.append(
+            InlineKeyboardButton(label, callback_data=f"psat:{lane_code}:{when:%Y%m%d%H%M}:{draft_id}")
+        )
+    rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+    rows.append([InlineKeyboardButton("↩️ Quay lại", callback_data=f"pubback:{draft_id}")])
+    return InlineKeyboardMarkup(rows)
+
+
 def _draft_action_markup(
     draft_id: str,
     idea: dict[str, Any] | None = None,
     regen_label: str = "🔄 Đổi twist khác",
 ) -> InlineKeyboardMarkup:
+    from core import kids
     from core.antigravity_bridge import is_antigravity_idea
+
+    is_kids = kids.is_kids_idea(idea)
+    if is_kids:
+        return InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton("🎬 Duyệt → Gửi Tele", callback_data=f"prod_tele:{draft_id}"),
+                InlineKeyboardButton("🧒 Đăng ngay YouTube", callback_data=f"prod_pubk:{draft_id}"),
+            ],
+            [
+                InlineKeyboardButton("🧒 Thêm vào Lịch thiếu nhi (YT)", callback_data=f"prod_schk:{draft_id}"),
+            ],
+            [InlineKeyboardButton("❌ Bỏ qua", callback_data=f"skip:{draft_id}")],
+        ])
 
     rows: list[list[InlineKeyboardButton]] = [
         [
             InlineKeyboardButton("🎬 Duyệt → Gửi Tele", callback_data=f"prod_tele:{draft_id}"),
-            InlineKeyboardButton("🚀 Duyệt → Đăng MXH", callback_data=f"prod_pub:{draft_id}"),
+            InlineKeyboardButton("🚀 Đăng ngay (Khỉ & người)", callback_data=f"prod_pub:{draft_id}"),
+        ],
+        [
+            InlineKeyboardButton("🗓 Lịch khỉ & người", callback_data=f"prod_schc:{draft_id}"),
+            InlineKeyboardButton("🧒 Lịch thiếu nhi (YT)", callback_data=f"prod_schk:{draft_id}"),
         ],
     ]
-    from core import kids
-
-    is_kids = kids.is_kids_idea(idea)
-    if isinstance(idea, dict) and not is_kids and (is_antigravity_idea(idea) or idea.get("auto_meme")):
+    if isinstance(idea, dict) and (is_antigravity_idea(idea) or idea.get("auto_meme")):
         from core import meme_library
 
         choice = str(idea.get("meme_choice") or "auto")
@@ -518,10 +576,10 @@ def _draft_action_markup(
                 callback_data=f"meme:a:{draft_id}",
             )
         ])
-    last_row = [InlineKeyboardButton("❌ Bỏ qua", callback_data=f"skip:{draft_id}")]
-    if not is_kids:  # "đổi twist" rewrites with the monkey-comedy skill
-        last_row.insert(0, InlineKeyboardButton(regen_label, callback_data=f"regen_twist:{draft_id}"))
-    rows.append(last_row)
+    rows.append([
+        InlineKeyboardButton(regen_label, callback_data=f"regen_twist:{draft_id}"),
+        InlineKeyboardButton("❌ Bỏ qua", callback_data=f"skip:{draft_id}"),
+    ])
     return InlineKeyboardMarkup(rows)
 
 
@@ -686,7 +744,15 @@ async def _run_background_refine_script(
                         "🎬 Tạo video → gửi Tele", callback_data=f"prod_tele:{draft_id}"
                     ),
                     InlineKeyboardButton(
-                        "🚀 Tạo + Đăng MXH", callback_data=f"prod_pub:{draft_id}"
+                        "🚀 Đăng ngay (Khỉ & người)", callback_data=f"prod_pub:{draft_id}"
+                    ),
+                ],
+                [
+                    InlineKeyboardButton(
+                        "🗓 Lịch khỉ & người", callback_data=f"prod_schc:{draft_id}"
+                    ),
+                    InlineKeyboardButton(
+                        "🧒 Lịch thiếu nhi (YT)", callback_data=f"prod_schk:{draft_id}"
                     ),
                 ],
                 [
@@ -1036,10 +1102,141 @@ async def handle_approval_callback(
             )
         return
 
-    if action == "prod_pub":  # 🚀 → first pick where it goes (defaults: 🗓 Lịch đăng)
-        await query.answer("Chọn nơi đăng rồi bấm 🚀 Đăng ngay.")
+    if action == "prod_pub":  # 🚀 → comedy target picker (kids drafts always post YouTube-only)
+        from core import kids
+
+        draft, _index = _find_draft_and_index(draft_id)
+        if draft and kids.is_kids_idea(draft.get("idea")):
+            action = "prod_pubk"
+        else:
+            await query.answer("Chọn nơi đăng rồi bấm 🚀 Đăng ngay.")
+            if query.message:
+                await query.edit_message_reply_markup(
+                    reply_markup=_publish_picker_markup(draft_id, _default_publish_mask())
+                )
+            return
+
+    if action == "prod_pubk":  # 🧒 Kids immediate publish: YouTube ONLY (Made for kids, no outro, no meme)
+        from core import publish_schedule as ps
+
+        with ps.lane(ps.LANE_KIDS):
+            schedule = ps.now_schedule(["youtube"])
+        schedule["made_for_kids"] = True
+        schedule["crop_veo"] = True
+        pos = enqueue_draft_with_options(
+            draft_id, publish=False, notify_progress=True, schedule=schedule
+        )
+        label_action = "Tạo video & Đăng ngay → ▶️ YouTube (Made for kids)"
+        message = (
+            f"✅ Đã đưa vào hàng đợi #{pos} ({label_action})!"
+            if pos > 0
+            else "Kịch bản không còn khả dụng."
+        )
+        await query.answer(message)
+        if query.message and pos > 0:
+            draft, index = _find_draft_and_index(draft_id)
+            if draft and isinstance(draft.get("idea"), dict):
+                badge = f"🧒 ĐÃ DUYỆT (Hàng đợi #{pos}) — {label_action}"
+                updated_keyboard = InlineKeyboardMarkup(
+                    [[InlineKeyboardButton(f"🧒 Đang trong hàng đợi #{pos}", callback_data=f"approved_info:{draft_id}")]]
+                )
+                await query.edit_message_text(
+                    text=_format_idea(draft["idea"], index, status_label=badge),
+                    parse_mode=ParseMode.MARKDOWN_V2,
+                    reply_markup=updated_keyboard,
+                )
+            _auto_start_video_worker_if_needed(publish=False)
+        return
+
+    if action in {"prod_schc", "prod_schk"}:
+        from core import publish_schedule as ps
+
+        target_lane = ps.LANE_KIDS if action == "prod_schk" else ps.LANE_COMEDY
+        picker = await asyncio.to_thread(_draft_slot_picker_markup, draft_id, target_lane)
+        if picker is None:
+            cmd = "/lich_kids" if target_lane == ps.LANE_KIDS else "/lich"
+            await query.answer(f"Chưa có giờ đăng — vào {cmd} → ➕ Thêm giờ trước.", show_alert=True)
+            return
+        lane_hint = "🧒 Lịch thiếu nhi (chỉ YouTube)" if target_lane == ps.LANE_KIDS else "🗓 Lịch khỉ & người"
+        await query.answer(f"Chọn khung giờ trong {lane_hint}.")
         if query.message:
-            await query.edit_message_reply_markup(reply_markup=_publish_picker_markup(draft_id, _default_publish_mask()))
+            await query.edit_message_reply_markup(reply_markup=picker)
+        return
+
+    if action in {"psat", "psok"}:
+        from datetime import datetime
+        from core import publish_schedule as ps
+
+        parts = draft_id.split(":", 2)
+        if len(parts) != 3:
+            await query.answer()
+            return
+        lane_code, raw_time, target_draft_id = parts
+        target_lane = ps.LANE_KIDS if lane_code == "k" else ps.LANE_COMEDY
+        try:
+            when = datetime.strptime(raw_time, "%Y%m%d%H%M")
+        except ValueError:
+            await query.answer()
+            return
+        if action == "psat":
+            def _check_slot() -> Any:
+                with ps.lane(target_lane):
+                    return ps.slot_occupants().get(when)
+
+            occupant = await asyncio.to_thread(_check_slot)
+            if occupant and occupant.get("id") != target_draft_id:
+                if not occupant["movable"]:
+                    await query.answer(
+                        "Giờ đó đã đăng / đang đăng video khác — không đổi được, chọn giờ khác.",
+                        show_alert=True,
+                    )
+                    return
+                await query.answer(f"Khung {when:%H:%M} đã có video — bấm xác nhận để đổi.")
+                if query.message:
+                    confirm_markup = InlineKeyboardMarkup([
+                        [InlineKeyboardButton(
+                            f"✅ Vẫn xếp {when:%H:%M %d/%m} (đẩy video cũ)",
+                            callback_data=f"psok:{lane_code}:{raw_time}:{target_draft_id}",
+                        )],
+                        [InlineKeyboardButton(
+                            "↩️ Chọn giờ khác",
+                            callback_data=f"prod_sch{lane_code}:{target_draft_id}",
+                        )],
+                    ])
+                    await query.edit_message_reply_markup(reply_markup=confirm_markup)
+                return
+
+        def _assign() -> dict[str, Any]:
+            with ps.lane(target_lane):
+                return ps.assign_flow_to_slot(target_draft_id, when)
+
+        try:
+            result = await asyncio.to_thread(_assign)
+        except ps.SlotError as exc:
+            await query.answer(str(exc)[:190], show_alert=True)
+            return
+        for upload in result["manual"]:
+            await import_bot.send_upload_pack(query.get_bot(), str(query.message.chat_id), upload)
+        pos = result["pos"]
+        schedule = result["schedule"]
+        when_desc = ps.describe_time(schedule["publish_at"])
+        where = "YouTube (Made for kids)" if target_lane == ps.LANE_KIDS else ps.platforms_label(schedule)
+        lane_label = ps.LANE_LABELS[target_lane]
+        await query.answer(f"✅ Đã xếp vào {lane_label} ({when_desc})")
+        if query.message:
+            draft, index = _find_draft_and_index(target_draft_id)
+            if draft and isinstance(draft.get("idea"), dict):
+                badge = f"🗓 ĐÃ XẾP LỊCH ({lane_label} · Hàng đợi #{pos}) — đăng {where} {when_desc}"
+                updated_keyboard = InlineKeyboardMarkup(
+                    [[InlineKeyboardButton(f"🗓 Đã xếp {when:%H:%M %d/%m} (#{pos})",
+                                           callback_data=f"approved_info:{target_draft_id}")]]
+                )
+                await query.edit_message_text(
+                    text=_format_idea(draft["idea"], index, status_label=badge),
+                    parse_mode=ParseMode.MARKDOWN_V2,
+                    reply_markup=updated_keyboard,
+                )
+            _auto_start_video_worker_if_needed(publish=False)
         return
 
     if action in {"pubt", "pubback"}:
@@ -1060,16 +1257,27 @@ async def handle_approval_callback(
             from core import publish_schedule as ps
 
             draft_id, _, raw_mask = draft_id.partition(":")
-            targets = ps.mask_targets(int(raw_mask) if raw_mask.isdigit() else 0)
+            mask_val = int(raw_mask) if raw_mask.isdigit() else 0
+            targets = ps.mask_targets(mask_val)
             if not targets:
                 await query.answer("Chọn ít nhất 1 nơi để đăng.", show_alert=True)
                 return
-            # Rendered like a 🗓 slot that is due now: logo off → meme → outro → each chosen target
-            # (📄 Page: hook-first + its own caption), reported back to Telegram.
+            made_for_kids = bool(mask_val & MADE_FOR_KIDS_BIT)
+            crop_veo = not bool(mask_val & NO_CROP_VEO_BIT)
+            # Rendered like a 🗓 slot that is due now: logo off (+ optional Veo bottom crop) → meme → outro → targets
+            schedule = ps.now_schedule(targets)
+            schedule["made_for_kids"] = made_for_kids
+            schedule["crop_veo"] = crop_veo
             pos = enqueue_draft_with_options(
-                draft_id, publish=False, notify_progress=True, schedule=ps.now_schedule(targets)
+                draft_id, publish=False, notify_progress=True, schedule=schedule
             )
-            label_action = "Tạo video & Đăng ngay → " + ", ".join(ps.target_label(t) for t in targets)
+            extras = []
+            if made_for_kids:
+                extras.append("For Kids")
+            if crop_veo:
+                extras.append("cắt logo Veo")
+            suffix = f" ({', '.join(extras)})" if extras else ""
+            label_action = "Tạo video & Đăng ngay → " + ", ".join(ps.target_label(t) for t in targets) + suffix
         else:
             pos = enqueue_draft_with_options(draft_id, publish=False, notify_progress=True)
             label_action = "Tạo video & gửi Telegram"
@@ -1602,18 +1810,51 @@ async def _send_script_draft_preview(
 ) -> None:
     draft_id = uuid.uuid4().hex[:16]
     append_pending_draft(draft_id, idea, source=source)
-    buttons = [
-        [
-            InlineKeyboardButton(
-                "🎬 Tạo video → gửi Tele",
-                callback_data=f"prod_tele:{draft_id}",
-            ),
-            InlineKeyboardButton(
-                "🚀 Tạo + Đăng MXH",
-                callback_data=f"prod_pub:{draft_id}",
-            ),
+    from core import kids
+
+    is_kids = kids.is_kids_idea(idea)
+    if is_kids:
+        buttons = [
+            [
+                InlineKeyboardButton(
+                    "🎬 Tạo video → gửi Tele",
+                    callback_data=f"prod_tele:{draft_id}",
+                ),
+                InlineKeyboardButton(
+                    "🧒 Đăng ngay YouTube",
+                    callback_data=f"prod_pubk:{draft_id}",
+                ),
+            ],
+            [
+                InlineKeyboardButton(
+                    "🧒 Thêm vào Lịch thiếu nhi (YT)",
+                    callback_data=f"prod_schk:{draft_id}",
+                ),
+            ],
         ]
-    ]
+    else:
+        buttons = [
+            [
+                InlineKeyboardButton(
+                    "🎬 Tạo video → gửi Tele",
+                    callback_data=f"prod_tele:{draft_id}",
+                ),
+                InlineKeyboardButton(
+                    "🚀 Đăng ngay (Khỉ & người)",
+                    callback_data=f"prod_pub:{draft_id}",
+                ),
+            ],
+            [
+                InlineKeyboardButton(
+                    "🗓 Lịch khỉ & người",
+                    callback_data=f"prod_schc:{draft_id}",
+                ),
+                InlineKeyboardButton(
+                    "🧒 Lịch thiếu nhi (YT)",
+                    callback_data=f"prod_schk:{draft_id}",
+                ),
+            ],
+        ]
     if allow_refine:
         buttons.append(
             [

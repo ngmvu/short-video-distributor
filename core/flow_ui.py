@@ -44,7 +44,7 @@ FLOW_SETTING_DEFAULTS: dict[str, str] = {
     "FLOW_DISABLED_PROFILES": "",         # disabled account profiles skipped when running Flow (comma separated)
     "FLOW_MIN_CREDITS": "20",             # switch to the next profile when credits drop below this (0 = off)
     "FLOW_FREE_MAX_CREDITS": "50",        # accounts with 0 < credits <= 50 count as free and run first (0 = off)
-    "FLOW_PROMPT_WAIT": "45",             # seconds to wait after opening the project, before typing the prompt
+    "FLOW_PROMPT_WAIT": "5",              # seconds to wait after opening the project, before typing the prompt
 }
 
 FLOW_SETTING_CHOICES: dict[str, list[str]] = {
@@ -64,7 +64,7 @@ FLOW_SETTING_CHOICES: dict[str, list[str]] = {
     "FLOW_ATTACH_VOICE": ["true", "false"],
     "FLOW_MIN_CREDITS": ["20", "30", "50", "100", "0"],
     "FLOW_FREE_MAX_CREDITS": ["50", "60", "100", "200", "0"],
-    "FLOW_PROMPT_WAIT": ["45", "60", "30", "0"],
+    "FLOW_PROMPT_WAIT": ["5", "0", "10", "15", "30", "45"],
 }
 
 # (key, label, help, {value: display label}) — shared by the dashboard page and Telegram /flow.
@@ -116,7 +116,7 @@ FLOW_SETTINGS_FORM: tuple[tuple[str, str, str, dict[str, str]], ...] = (
      {"50": "50 credit", "60": "60 credit", "100": "100 credit", "200": "200 credit", "0": "Tắt (chỉ theo hồi hằng ngày)"}),
     ("FLOW_PROMPT_WAIT", "Chờ trước khi gõ prompt",
      "Mở project Flow xong, chờ chừng này rồi mới chỉnh cài đặt và gõ prompt (áp dụng cho mỗi cảnh).",
-     {"45": "45 giây", "60": "60 giây", "30": "30 giây", "0": "Không chờ"}),
+     {"5": "5 giây", "0": "Không chờ", "10": "10 giây", "15": "15 giây", "30": "30 giây", "45": "45 giây"}),
 )
 
 
@@ -324,7 +324,7 @@ async def close_overlays(page: Any, attempts: int = 4) -> None:
             return
         try:
             await page.keyboard.press("Escape")
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(0.2)
             if not await backdrop.count():
                 return
             close_button = page.locator(
@@ -333,14 +333,14 @@ async def close_overlays(page: Any, attempts: int = 4) -> None:
             ).first
             if await close_button.count():
                 await close_button.click(timeout=2_000)
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(0.2)
                 if not await backdrop.count():
                     return
             # Clicking the backdrop itself dismisses CDK overlays.
             await backdrop.first.click(position={"x": 5, "y": 5}, timeout=2_000, force=True)
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(0.2)
         except Exception:
-            await asyncio.sleep(0.3)
+            await asyncio.sleep(0.15)
     if await page.locator(OVERLAY_BACKDROP).count():
         LOGGER.warning("Vẫn còn lớp phủ (menu/hộp thoại) trên Flow sau khi thử đóng.")
 
@@ -364,11 +364,11 @@ async def ensure_agent_off(page: Any) -> None:
         )
         if closed:
             LOGGER.info("Đã đóng khung Agent bên phải của Flow.")
-            await asyncio.sleep(2.0)
+            await asyncio.sleep(0.8)
         await chip.wait_for(state="visible", timeout=15_000)
     if await chip.get_attribute("aria-pressed") == "true":
         await chip.click(timeout=8_000)
-        await asyncio.sleep(1.2)
+        await asyncio.sleep(0.4)
         LOGGER.info("Đã TẮT chế độ Agent (Tác nhân) trên khung nhập Flow.")
     if await chip.get_attribute("aria-pressed") == "true":
         raise RuntimeError("Không tắt được chế độ Agent trên Google Flow.")
@@ -385,7 +385,7 @@ async def _click_radio(page: Any, text_regex: str, label: str, required: bool = 
         return False
     if await radio.get_attribute("aria-checked") != "true":
         await radio.click(timeout=5_000)
-        await asyncio.sleep(0.6)
+        await asyncio.sleep(0.2)
     return True
 
 
@@ -404,7 +404,7 @@ async def _select_model(page: Any, model_name: str) -> None:
     if current.lower() == model_name.lower():
         return
     await trigger.click(timeout=5_000)
-    await asyncio.sleep(0.8)
+    await asyncio.sleep(0.3)
     items = page.locator('[role="menuitem"]:visible')
     try:
         await items.first.wait_for(state="visible", timeout=6_000)
@@ -414,7 +414,7 @@ async def _select_model(page: Any, model_name: str) -> None:
     choice = pick_model(model_name, names)
     if choice is None:
         await page.keyboard.press("Escape")
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(0.2)
         if current:
             # The menu didn't open / is empty: keep what Flow has selected rather than failing.
             LOGGER.warning("Không mở được menu mô hình Flow; giữ mô hình hiện tại: %s", current)
@@ -427,10 +427,10 @@ async def _select_model(page: Any, model_name: str) -> None:
         )
     if choice.lower() == current.lower():
         await page.keyboard.press("Escape")
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(0.2)
         return
     await items.nth(names.index(choice)).click(timeout=5_000)
-    await asyncio.sleep(1.0)
+    await asyncio.sleep(0.4)
     LOGGER.info("Đã chọn mô hình video Flow: %s", choice)
 
 
@@ -498,7 +498,7 @@ async def _set_duration_slider(page: Any, seconds: int) -> int | None:
         return None
     await slider.focus(timeout=5_000)
     await page.keyboard.press("Home")
-    await asyncio.sleep(0.4)
+    await asyncio.sleep(0.15)
     chosen: int | None = None
     for _ in range(20):
         current = await _slider_seconds(slider)
@@ -509,13 +509,13 @@ async def _set_duration_slider(page: Any, seconds: int) -> int | None:
             break
         before = await slider.evaluate("el => el.value")
         await page.keyboard.press("ArrowRight")
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(0.1)
         if await slider.evaluate("el => el.value") == before:
             break  # already at the longest length
     if chosen is None:
         LOGGER.warning("Không đọc được số giây trên thanh Độ dài của Flow; giữ nguyên.")
         await page.keyboard.press("End")
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(0.15)
         return None
     if chosen != seconds:
         LOGGER.info("Flow không có đúng %ds; dùng %ds.", seconds, chosen)
@@ -531,7 +531,7 @@ async def configure_composer(page: Any, settings: FlowSettings, duration_seconds
     trigger = page.locator(SETTINGS_TRIGGER).first
     await trigger.wait_for(state="visible", timeout=15_000)
     await trigger.click(timeout=8_000)
-    await asyncio.sleep(1.2)
+    await asyncio.sleep(0.4)
     try:
         await _apply_settings(page, settings, duration_seconds)
     except Exception:
@@ -539,7 +539,7 @@ async def configure_composer(page: Any, settings: FlowSettings, duration_seconds
         raise
     finally:
         await page.keyboard.press("Escape")
-        await asyncio.sleep(0.8)
+        await asyncio.sleep(0.3)
         await close_overlays(page)
     summary = re.sub(r"\s+", " ", (await trigger.inner_text()).strip())
     LOGGER.info("Cài đặt Flow hiện tại: %s", summary)
@@ -594,11 +594,11 @@ async def attach_ingredients(page: Any, tags: list[str]) -> None:
         tab_icon = "voice_selection" if is_voice else "accessibility_new"
         await close_overlays(page)
         await page.locator(ADD_INGREDIENT_BUTTON).first.click(timeout=8_000)
-        await asyncio.sleep(1.2)
+        await asyncio.sleep(0.4)
         tab = page.locator(f'{OVERLAY} [role="tab"]:has-text("{tab_icon}")').first
         if await tab.count():
             await tab.click(timeout=5_000)
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(0.3)
         option = page.locator(f'{OVERLAY} [role="option"]').filter(
             has_text=re.compile(rf"^\s*{re.escape(tag)}(\s|$)", re.IGNORECASE)
         ).first
@@ -606,22 +606,22 @@ async def attach_ingredients(page: Any, tags: list[str]) -> None:
             await option.wait_for(state="visible", timeout=8_000)
         except Exception:
             await page.keyboard.press("Escape")
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(0.2)
             if is_voice:
                 LOGGER.warning("Không thấy Voice asset %s trong Flow; bỏ qua.", tag)
                 continue
             raise RuntimeError(f"Không thấy Character asset {tag} trong project Flow.")
         await option.click(timeout=5_000)
-        await asyncio.sleep(1.0)
+        await asyncio.sleep(0.35)
         confirm = page.get_by_role(
             "button", name=re.compile(r"^(Add to prompt|Thêm vào câu lệnh|Thêm)$", re.IGNORECASE)
         )
         if await confirm.count() and await confirm.first.is_visible():
             await confirm.first.click(timeout=5_000)
-            await asyncio.sleep(0.8)
+            await asyncio.sleep(0.3)
         if await page.locator(f'{OVERLAY} [role="option"]').count():
             await page.keyboard.press("Escape")
-            await asyncio.sleep(0.6)
+            await asyncio.sleep(0.2)
         LOGGER.info("Đã gắn thành phần %s vào prompt Flow.", tag)
 
 
@@ -632,7 +632,7 @@ async def fill_prompt_and_submit(page: Any, prompt_text: str, ingredient_tags: l
     await page.keyboard.press("Control+A")
     await page.keyboard.press("Backspace")
     await page.keyboard.insert_text(prompt_text)
-    await asyncio.sleep(1.5)
+    await asyncio.sleep(0.4)
     if ingredient_tags:
         await attach_ingredients(page, ingredient_tags)
     await close_overlays(page)
@@ -662,7 +662,7 @@ def min_credits() -> int:
 
 def prompt_wait_seconds() -> int:
     raw = flow_setting("FLOW_PROMPT_WAIT")
-    return min(int(raw), 300) if raw.isdigit() else 45
+    return min(int(raw), 300) if raw.isdigit() else 5
 
 
 def free_max_credits() -> int:
@@ -775,7 +775,7 @@ async def read_account_menu(page: Any) -> AccountMenuInfo:
         if not await button.count():
             return AccountMenuInfo(None)
         await button.click(timeout=5_000)
-        await asyncio.sleep(1.5)
+        await asyncio.sleep(0.6)
         text = await page.evaluate(
             "() => { const o = document.querySelector('.cdk-overlay-container'); return o ? o.innerText : ''; }"
         )
@@ -786,7 +786,7 @@ async def read_account_menu(page: Any) -> AccountMenuInfo:
     finally:
         try:
             await page.keyboard.press("Escape")
-            await asyncio.sleep(0.6)
+            await asyncio.sleep(0.25)
         except Exception:
             pass
         await close_overlays(page)
