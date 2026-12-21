@@ -419,7 +419,7 @@ class TelegramInteractiveBotTests(unittest.TestCase):
             [command.command for command in TELEGRAM_BOT_COMMANDS],
             [
                 "gemini", "choice", "new", "direct", "hang_doi", "quality", "flow", "flowcheck",
-                "thoai", "meme", "lich", "lich_kids", "y", "quet", "kids", "agent", "skill", "import", "xoalogo", "chelogo", "log", "account", "check_api", "don_dep", "code", "server",
+                "thoai", "meme", "lich", "lich_kids", "y", "quet", "kids", "agent", "skill", "import", "ghep", "xoalogo", "chelogo", "log", "account", "check_api", "don_dep", "code", "server",
             ],
         )
 
@@ -534,7 +534,7 @@ class TelegramInteractiveBotTests(unittest.TestCase):
             labels,
             ["🧒 Video thiếu nhi", "🎭 Kho meme", "⚡ Prompt Flow", "🤖 Agent", "Quét idea from social",
              "📋 Hàng đợi", "🗓 Lịch khỉ & người", "🧒 Lịch thiếu nhi", "⚙️ Cấu hình", "👤 Tài khoản Flow", "🖥 Server",
-             "🧽 Xóa logo ✦", "🎵 Bóc thoại TikTok", "📜 Log", "❌ Hủy"],
+             "🧽 Xóa logo ✦", "🎞 Ghép video", "🎵 Bóc thoại TikTok", "📜 Log", "❌ Hủy"],
         )
         self.assertNotIn("Đăng nhập Flow", args[0])
 

@@ -41,6 +41,7 @@ from core.tele import (
     import_bot,
     log_bot,
     meme_bot,
+    merge_bot,
     schedule_bot,
     skill_bot,
     system_bot,
@@ -204,6 +205,7 @@ TELEGRAM_BOT_COMMANDS = [
     BotCommand("agent", "Flow Agent: dán lời thoại → 1 prompt tạo N đoạn, tải & ghép"),
     BotCommand("skill", "Skill viết kịch bản: xem phiên bản, import SKILL.md mới"),
     BotCommand("import", "Import video / link Reel FB·TikTok·Shorts → caption, đăng MXH"),
+    BotCommand("ghep", "Ghép nhiều video → tùy chọn bỏ meme đoạn hay nhất (Antigravity) & intro YouTube"),
     BotCommand("xoalogo", "Xóa logo ✦ Gemini/Veo khỏi video, không cắt khung"),
     BotCommand("chelogo", "Che logo ✦ bằng nhãn dán khỉ & chú (vừa đủ che logo)"),
     BotCommand("log", "Xem log: crawl thoại, lỗi, mới nhất"),
@@ -1580,7 +1582,7 @@ MENU_BUTTONS: tuple[tuple[tuple[str, str], ...], ...] = (
     (("⚡ Prompt Flow", "direct_prompt"), ("🤖 Agent", "agent_prompt"), ("Quét idea from social", "idea_bank")),
     (("📋 Hàng đợi", "view_queue"), ("🗓 Lịch khỉ & người", "publish_schedule"), ("🧒 Lịch thiếu nhi", "kids_schedule")),
     (("⚙️ Cấu hình", "flow_settings"), ("👤 Tài khoản Flow", "flow_accounts"), ("🖥 Server", "server_control")),
-    (("🧽 Xóa logo ✦", "remove_watermark"),),
+    (("🧽 Xóa logo ✦", "remove_watermark"), ("🎞 Ghép video", "merge_videos")),
     (("🎵 Bóc thoại TikTok", "tiktok_transcribe"), ("📜 Log", "view_logs"), ("❌ Hủy", "cancel")),
 )
 MENU_BUTTON_ACTIONS: dict[str, str] = {
@@ -1606,7 +1608,7 @@ def main_menu_keyboard() -> ReplyKeyboardMarkup:
 
 
 # Bump when MENU_BUTTONS changes so the new bottom keyboard is pushed once automatically.
-MENU_KEYBOARD_VERSION = "19"
+MENU_KEYBOARD_VERSION = "20"
 MENU_VERSION_FILE = STORAGE_DIR / "telegram_menu_version.txt"
 
 
@@ -1653,6 +1655,7 @@ async def _run_menu_action(message: Any, action: str) -> None:
     schedule_bot.cancel(chat_id)
     idea_bank_bot.cancel(chat_id)
     meme_bot.cancel(chat_id)
+    merge_bot.cancel(chat_id)
     agent_bot.cancel(chat_id)
     skill_bot.cancel(chat_id)
     session = _get_session(chat_id)
@@ -1729,6 +1732,9 @@ async def _run_menu_action(message: Any, action: str) -> None:
         return
     if action == "remove_watermark":
         await watermark_bot.start_mode(message)
+        return
+    if action == "merge_videos":
+        await merge_bot.start_mode(message)
         return
     if action == "view_logs":
         await log_bot.send_menu(message)
@@ -2036,6 +2042,7 @@ async def handle_cancel_command(
     schedule_bot.cancel(message.chat_id)
     idea_bank_bot.cancel(message.chat_id)
     meme_bot.cancel(message.chat_id)
+    merge_bot.cancel(message.chat_id)
     agent_bot.cancel(message.chat_id)
     skill_bot.cancel(message.chat_id)
     await message.reply_text(
@@ -2110,6 +2117,8 @@ async def handle_text_message(
         return
     # Kho ý tưởng first: in its add mode a pasted link is an idea, not a /thoai transcription.
     if text not in MENU_BUTTON_ACTIONS and await meme_bot.handle_text(message, text):
+        return
+    if text not in MENU_BUTTON_ACTIONS and await merge_bot.handle_text(message, text):
         return
     if text not in MENU_BUTTON_ACTIONS and await idea_bank_bot.handle_text(message, text):
         return
@@ -2298,6 +2307,7 @@ async def handle_watermark_command(update: Update, context: ContextTypes.DEFAULT
     _reset_session(message.chat_id)
     transcribe_bot.cancel(message.chat_id)
     import_bot.cancel(message.chat_id)
+    merge_bot.cancel(message.chat_id)
     await watermark_bot.handle_command(message, list(context.args or []))
 
 
@@ -2308,6 +2318,7 @@ async def handle_sticker_command(update: Update, context: ContextTypes.DEFAULT_T
     _reset_session(message.chat_id)
     transcribe_bot.cancel(message.chat_id)
     import_bot.cancel(message.chat_id)
+    merge_bot.cancel(message.chat_id)
     await watermark_bot.handle_command(message, list(context.args or []), mode="sticker")
 
 
@@ -2447,7 +2458,30 @@ async def handle_import_command(update: Update, context: ContextTypes.DEFAULT_TY
     _reset_session(message.chat_id)
     transcribe_bot.cancel(message.chat_id)
     watermark_bot.cancel(message.chat_id)
+    merge_bot.cancel(message.chat_id)
     await import_bot.handle_command(message, list(context.args or []))
+
+
+async def handle_merge_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.message
+    if message is None or not _is_authorized_chat(message.chat_id):
+        return
+    _reset_session(message.chat_id)
+    transcribe_bot.cancel(message.chat_id)
+    watermark_bot.cancel(message.chat_id)
+    import_bot.cancel(message.chat_id)
+    meme_bot.cancel(message.chat_id)
+    await merge_bot.handle_command(message, list(context.args or []))
+
+
+async def handle_merge_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if query is None or query.message is None:
+        return
+    if not _is_authorized_chat(query.message.chat_id):
+        await query.answer("Bạn không có quyền sử dụng nút này.", show_alert=True)
+        return
+    await merge_bot.handle_callback(query)
 
 
 async def handle_video_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -2456,6 +2490,8 @@ async def handle_video_message(update: Update, context: ContextTypes.DEFAULT_TYP
     if message is None or not _is_authorized_chat(message.chat_id):
         return
     if await meme_bot.handle_video(message):  # 🎭 add mode or captioned /meme
+        return
+    if await merge_bot.handle_video(message):  # 🎞 merge mode
         return
     if await watermark_bot.handle_video(message):
         return
@@ -2587,6 +2623,7 @@ def register_approval_handler(application: Any) -> None:
     application.add_handler(CommandHandler(watermark_bot.COMMANDS, handle_watermark_command))
     application.add_handler(CommandHandler(watermark_bot.STICKER_COMMANDS, handle_sticker_command))
     application.add_handler(CommandHandler(import_bot.COMMANDS, handle_import_command))
+    application.add_handler(CommandHandler(merge_bot.COMMANDS, handle_merge_command))
     application.add_handler(CommandHandler(schedule_bot.COMMANDS, handle_schedule_command))
     application.add_handler(CommandHandler(schedule_bot.KIDS_COMMANDS, handle_schedule_command))
     application.add_handler(CommandHandler(meme_bot.COMMANDS, handle_meme_command))
@@ -2619,6 +2656,9 @@ def register_approval_handler(application: Any) -> None:
     )
     application.add_handler(
         CallbackQueryHandler(handle_import_callback, pattern=rf"^{import_bot.CALLBACK_PREFIX}")
+    )
+    application.add_handler(
+        CallbackQueryHandler(handle_merge_callback, pattern=rf"^{merge_bot.CALLBACK_PREFIX}")
     )
     application.add_handler(
         CallbackQueryHandler(handle_watermark_callback, pattern=rf"^{watermark_bot.CALLBACK_PREFIX}")

@@ -1220,7 +1220,10 @@ def add_outro(video_path: Path, schedule: dict[str, Any]) -> tuple[Path, bool]:
     Videos shorter than MIN_YOUTUBE_OUTRO_SECONDS (15s) skip the YouTube subscribe outro."""
     if not schedule.get("append_outro", True):
         return video_path, False
-    from core.outro import MIN_YOUTUBE_OUTRO_SECONDS, append_outro, video_duration
+    from core.outro import MIN_YOUTUBE_OUTRO_SECONDS, OUTRO_SUFFIX, append_outro, video_duration
+
+    if OUTRO_SUFFIX in video_path.stem:
+        return video_path, True
 
     platform = str(schedule.get("platform") or "youtube").lower()
     if platform == "youtube":
