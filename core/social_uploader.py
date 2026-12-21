@@ -20,6 +20,21 @@ TIKTOK_INIT_URL = "https://open.tiktokapis.com/v2/post/publish/video/init.0"
 FACEBOOK_API_VERSION = "v27.0"
 REQUEST_TIMEOUT = 60
 
+# 🧒 Kids videos (@baby, 🧒 Lịch thiếu nhi) go to their own YouTube channel, never the comedy one.
+YOUTUBE_CHANNEL_MAIN, YOUTUBE_CHANNEL_KIDS = "main", "kids"
+
+
+def youtube_token_file(channel: str | None = None) -> Path:
+    """OAuth token of a YouTube channel: main → YOUTUBE_TOKEN_FILE (scripts/authorize_youtube.py),
+    kids → YOUTUBE_KIDS_TOKEN_FILE (scripts/authorize_youtube_kids.py)."""
+    if channel == YOUTUBE_CHANNEL_KIDS:
+        return setting_path("YOUTUBE_KIDS_TOKEN_FILE", "yt_token_kids.json")
+    return setting_path("YOUTUBE_TOKEN_FILE", "yt_token.json")
+
+
+def youtube_authorize_script(channel: str | None = None) -> str:
+    return "scripts/authorize_youtube_kids.py" if channel == YOUTUBE_CHANNEL_KIDS else "scripts/authorize_youtube.py"
+
 
 def parse_hashtags(raw: str | list[str] | None) -> list[str]:
     if not raw:
@@ -151,11 +166,19 @@ def _youtube_upload(
     tags: list[str],
     made_for_kids: bool | None = None,
     publish_at: Any = None,
+    channel: str | None = None,
 ) -> dict[str, Any]:
     """Upload a Short. With `publish_at` (aware datetime, future) the video stays private and
-    YouTube makes it public at that moment; otherwise it is public immediately."""
-    token_file = setting_path("YOUTUBE_TOKEN_FILE", "yt_token.json")
+    YouTube makes it public at that moment; otherwise it is public immediately.
+    `channel="kids"` uploads to the kids channel (its own token); there is no fallback to the main one."""
+    token_file = youtube_token_file(channel)
+    script = youtube_authorize_script(channel)
     if not token_file.is_file():
+        if channel == YOUTUBE_CHANNEL_KIDS:
+            raise FileNotFoundError(
+                f"Chưa có token kênh YouTube thiếu nhi ({token_file.name}). "
+                f"Chạy: python {script} rồi đăng nhập kênh thiếu nhi."
+            )
         raise FileNotFoundError(f"YouTube token file not found: {token_file}")
     credentials = Credentials.from_authorized_user_file(
         str(token_file), scopes=[YOUTUBE_SCOPE]
@@ -167,7 +190,7 @@ def _youtube_upload(
             if "invalid_grant" in str(exc):
                 raise GoogleAuthError(
                     f"Token YouTube ({token_file.name}) đã hết hạn hoặc bị thu hồi (invalid_grant). "
-                    "Chạy lại: python scripts/authorize_youtube.py trên máy này để đăng nhập kênh. "
+                    f"Chạy lại: python {script} trên máy này để đăng nhập kênh. "
                     "Nếu cứ ~7 ngày lại bị: vào Google Cloud Console → OAuth consent screen → "
                     "Publish app (chuyển từ Testing sang In production)."
                 ) from exc
@@ -214,6 +237,7 @@ def _youtube_upload(
         "success": True,
         "id": video_id,
         "url": f"https://www.youtube.com/shorts/{video_id}",
+        **({"channel": channel} if channel == YOUTUBE_CHANNEL_KIDS else {}),
         **({"scheduled_for": publish_at.isoformat()} if publish_at else {}),
     }
 
@@ -459,7 +483,7 @@ def publish_to_social(
         yt_made_for_kids = _resolve_youtube_made_for_kids(yt_cfg.get("made_for_kids"))
         results["youtube"] = _attempt_upload(
             _youtube_upload, path, yt_title, yt_caption, yt_tags, yt_made_for_kids,
-            yt_cfg.get("publish_at"),
+            yt_cfg.get("publish_at"), yt_cfg.get("channel"),
         )
     else:
         results["youtube"] = {
@@ -510,14 +534,15 @@ def publish_to_social(
     return results
 
 
-def check_youtube_api() -> dict[str, Any]:
+def check_youtube_api(channel: str | None = None) -> dict[str, Any]:
     """Verify YouTube OAuth token can refresh and is accepted by Google for uploads."""
-    token_file = setting_path("YOUTUBE_TOKEN_FILE", "yt_token.json")
+    token_file = youtube_token_file(channel)
+    script = youtube_authorize_script(channel)
     if not token_file.is_file():
         return {
             "ok": False,
             "platform": "youtube",
-            "error": f"Không thấy file token ({token_file.name}). Chạy: python scripts/authorize_youtube.py",
+            "error": f"Không thấy file token ({token_file.name}). Chạy: python {script}",
         }
     try:
         credentials = Credentials.from_authorized_user_file(str(token_file))
@@ -526,7 +551,7 @@ def check_youtube_api() -> dict[str, Any]:
                 return {
                     "ok": False,
                     "platform": "youtube",
-                    "error": f"Token {token_file.name} hết hạn và không có refresh_token. Chạy lại authorize_youtube.py.",
+                    "error": f"Token {token_file.name} hết hạn và không có refresh_token. Chạy lại {script}.",
                 }
             credentials.refresh(Request())
             token_file.write_text(credentials.to_json(), encoding="utf-8")
@@ -537,7 +562,7 @@ def check_youtube_api() -> dict[str, Any]:
                 "platform": "youtube",
                 "error": (
                     f"Token YouTube ({token_file.name}) đã hết hạn hoặc bị thu hồi (invalid_grant). "
-                    "Chạy lại: python scripts/authorize_youtube.py"
+                    f"Chạy lại: python {script}"
                 ),
             }
         return {"ok": False, "platform": "youtube", "error": f"Lỗi refresh token YouTube: {exc}"}
@@ -569,7 +594,7 @@ def check_youtube_api() -> dict[str, Any]:
         return {
             "ok": False,
             "platform": "youtube",
-            "error": "Token thiếu quyền youtube.upload. Chạy lại: python scripts/authorize_youtube.py",
+            "error": f"Token thiếu quyền youtube.upload. Chạy lại: python {script}",
         }
 
     expires_in = info.get("expires_in")
@@ -697,5 +722,6 @@ def check_social_apis() -> dict[str, dict[str, Any]]:
     """Run live API health checks for YouTube and Facebook before publishing."""
     return {
         "youtube": check_youtube_api(),
+        "youtube_kids": check_youtube_api(YOUTUBE_CHANNEL_KIDS),
         "facebook": check_facebook_api(),
     }

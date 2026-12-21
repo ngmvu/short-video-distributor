@@ -127,7 +127,7 @@ ENV_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "YouTube",
         "Đăng YouTube Shorts",
-        ("YOUTUBE_CLIENT_SECRETS_FILE", "YOUTUBE_TOKEN_FILE", "YOUTUBE_MADE_FOR_KIDS"),
+        ("YOUTUBE_CLIENT_SECRETS_FILE", "YOUTUBE_TOKEN_FILE", "YOUTUBE_KIDS_TOKEN_FILE", "YOUTUBE_MADE_FOR_KIDS"),
     ),
     (
         "TikTok",
@@ -173,6 +173,7 @@ FIELD_LABELS = {
     "FLOW_DOWNLOAD_TIMEOUT_MS": "Download timeout (ms)",
     "YOUTUBE_CLIENT_SECRETS_FILE": "YouTube OAuth client JSON",
     "YOUTUBE_TOKEN_FILE": "YouTube OAuth token",
+    "YOUTUBE_KIDS_TOKEN_FILE": "YouTube OAuth token — kênh thiếu nhi (authorize_youtube_kids.py)",
     "YOUTUBE_MADE_FOR_KIDS": "YouTube Audience: Yes, it's made for kids (true/false)",
     "TIKTOK_ACCESS_TOKEN": "TikTok access token",
     "TIKTOK_PRIVACY_LEVEL": "TikTok privacy level",

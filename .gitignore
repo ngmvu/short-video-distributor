@@ -2,6 +2,7 @@
 .env
 auth.json
 yt_token.json
+yt_token_kids.json
 client_secret.json
 
 # --- Thư mục lưu trữ & Dữ liệu cục bộ (Storage & Runtime data) ---

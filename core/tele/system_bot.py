@@ -752,6 +752,11 @@ def format_social_api_report(results: dict[str, dict[str, Any]]) -> str:
         lines.append(f"▶️ <b>YouTube API</b>: ✅ Hoạt động tốt\n    {html.escape(str(yt.get('detail') or ''))}")
     else:
         lines.append(f"▶️ <b>YouTube API</b>: ❌ Lỗi\n    {html.escape(str(yt.get('error') or 'Không rõ lỗi'))}")
+    kids_yt = results.get("youtube_kids")
+    if kids_yt is not None:
+        state = "✅ Hoạt động tốt" if kids_yt.get("ok") else "❌ Lỗi"
+        detail = kids_yt.get("detail") if kids_yt.get("ok") else (kids_yt.get("error") or "Không rõ lỗi")
+        lines.append(f"🧒 <b>YouTube kênh thiếu nhi</b>: {state}\n    {html.escape(str(detail))}")
     lines.append("")
     if fb.get("ok"):
         lines.append(f"📘 <b>Facebook Reels API</b>: ✅ Hoạt động tốt\n    {html.escape(str(fb.get('detail') or ''))}")

@@ -450,7 +450,7 @@ async def _configure_video_settings(page: Any, selectors: dict[str, str]) -> Non
 
 async def _ensure_agent_tab_open(page: Any, selectors: dict[str, str]) -> None:
     """Ensure the Google Flow Agent tab / side-panel is open and active."""
-    await asyncio.sleep(0.6)
+    await asyncio.sleep(2.0)
     agent_panel_marker = page.locator(
         'button[aria-label="Start new session"]:visible, '
         'button[aria-label="Open session history"]:visible, '
@@ -475,7 +475,7 @@ async def _ensure_agent_tab_open(page: Any, selectors: dict[str, str]) -> None:
             if await agent_toggle.count() and await agent_toggle.is_visible():
                 LOGGER.info("Đang bấm chọn tab Agent trên Google Flow...")
                 await agent_toggle.click(timeout=8_000)
-                await asyncio.sleep(0.8)
+                await asyncio.sleep(2.0)
         else:
             LOGGER.info("Tab Agent trên Google Flow đã được mở sẵn.")
     except Exception as exc:
@@ -485,7 +485,7 @@ async def _ensure_agent_tab_open(page: Any, selectors: dict[str, str]) -> None:
         new_session_btn = page.locator('button[aria-label="Start new session"]:visible').first
         if await new_session_btn.count() and await new_session_btn.is_visible():
             await new_session_btn.click(timeout=4_000)
-            await asyncio.sleep(0.4)
+            await asyncio.sleep(1.0)
     except Exception:
         pass
 
@@ -521,7 +521,7 @@ async def _paste_into_flow_prompt_and_submit(
         target_input = page.locator(selectors["prompt"]).first
 
     await target_input.click(timeout=10_000)
-    await asyncio.sleep(0.15)
+    await asyncio.sleep(0.3)
     try:
         await target_input.fill(prompt_text)
     except Exception:
@@ -529,8 +529,8 @@ async def _paste_into_flow_prompt_and_submit(
         await page.keyboard.press("Backspace")
         await page.keyboard.insert_text(prompt_text)
 
-    LOGGER.info("Đã dán prompt vào ô nhập Google Flow (đợi 0.5s trước khi gửi)...")
-    await asyncio.sleep(0.5)
+    LOGGER.info("Đã dán prompt vào ô nhập Google Flow (đợi 2s trước khi gửi)...")
+    await asyncio.sleep(2.0)
 
     if character_tags:
         await _add_character_assets_to_prompt(page, character_tags)
@@ -641,10 +641,10 @@ async def _add_character_assets_to_prompt(page: Any, character_tags: list[str]) 
 
 async def _wait_for_initial_grid_settle(page: Any, results: Any) -> None:
     """Wait for existing project tiles to finish loading before snapshotting."""
-    await asyncio.sleep(1.0)
+    await asyncio.sleep(2.5)
     last_count = await results.count()
     for _ in range(4):
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(1.2)
         current_count = await results.count()
         if current_count == last_count:
             break
@@ -826,7 +826,7 @@ async def _wait_for_new_video_tile_ready(
             if await approve_btn.count():
                 LOGGER.info("Phát hiện nút Approve của Flow Agent, đang tự động bấm Approve...")
                 await approve_btn.first.click(timeout=3_000)
-                await asyncio.sleep(0.8)
+                await asyncio.sleep(2.0)
                 # Reset start_time because Flow only begins rendering after Approve is clicked
                 start_time = time.monotonic()
                 deadline = start_time + (timeout_ms / 1000.0)
@@ -866,7 +866,7 @@ async def _wait_for_new_video_tile_ready(
                 if not candidate.get("hasVideo") and elapsed >= min_render_seconds:
                     try:
                         await results.nth(candidate_idx).hover(timeout=2_000)
-                        await asyncio.sleep(0.4)
+                        await asyncio.sleep(1.0)
                         refreshed = await _inspect_tiles(results)
                         if candidate_idx < len(refreshed):
                             candidate = refreshed[candidate_idx]
@@ -895,12 +895,12 @@ async def _wait_for_new_video_tile_ready(
                     and not candidate.get("percent")
                 ):
                     LOGGER.info(
-                        "Google Flow đã tạo xong video '%s' tại ô #%d (sau %ds). Đợi 1.5s để ổn định trước khi mở tải xuống...",
+                        "Google Flow đã tạo xong video '%s' tại ô #%d (sau %ds). Đợi 4s để ổn định trước khi mở tải xuống...",
                         candidate.get("label") or "",
                         candidate_idx,
                         elapsed,
                     )
-                    await asyncio.sleep(1.5)
+                    await asyncio.sleep(4.0)
                     return candidate_idx
 
             if time.monotonic() - last_log_time >= 10.0:
@@ -940,7 +940,7 @@ async def _wait_for_new_video_tile_ready(
                 )
                 last_log_time = time.monotonic()
 
-        await asyncio.sleep(1.5)
+        await asyncio.sleep(3.0)
 
     raise RuntimeError(
         f"Quá thời gian chờ Google Flow render xong video ({timeout_ms // 1000}s)."
@@ -1098,7 +1098,7 @@ async def _trigger_scene_builder_download(
                 timeout=_download_event_timeout_ms(download_timeout_ms)
             ) as download_info:
                 await header_download_btn.click(timeout=6_000)
-                await asyncio.sleep(0.35)
+                await asyncio.sleep(0.8)
                 quality_item = page.locator(selectors["download"]).first
                 fallback_quality = page.get_by_role("menuitem", name=quality_pattern).first
                 any_menuitem = page.locator('[role="menuitem"]:visible').first
@@ -1129,14 +1129,14 @@ async def _trigger_scene_builder_download(
     if await more_btn.count() > 0 and await more_btn.is_visible():
         try:
             await more_btn.click(timeout=5_000)
-            await asyncio.sleep(0.35)
+            await asyncio.sleep(0.8)
             download_media_item = page.get_by_role("menuitem", name=download_media_pattern).first
             if await download_media_item.count() > 0 and await download_media_item.is_visible():
                 async with page.expect_download(
                     timeout=_download_event_timeout_ms(download_timeout_ms)
                 ) as download_info:
                     await download_media_item.click(timeout=5_000)
-                    await asyncio.sleep(0.35)
+                    await asyncio.sleep(0.8)
                     quality_item = page.locator(selectors["download"]).first
                     fallback_quality = page.get_by_role("menuitem", name=quality_pattern).first
                     try:
@@ -1190,10 +1190,10 @@ async def _open_tile_and_download(
             ).first.wait_for(state="visible", timeout=10_000)
         except Exception:
             LOGGER.info("Đang đợi giao diện chi tiết Flow (Scene Builder) tải hoàn tất...")
-            await asyncio.sleep(1.5)
+            await asyncio.sleep(3.0)
             continue
 
-        await asyncio.sleep(0.6)
+        await asyncio.sleep(1.5)
 
         # Inspect prompt text on Scene Builder to ensure it is not an old clip
         rendered_prompt = await _read_scene_builder_prompt_text(page)
@@ -1232,7 +1232,7 @@ async def _open_tile_and_download(
         if isinstance(video_src, str) and video_src.startswith("https://"):
             return await _download_video_url_to_path(page, video_src, destination)
 
-        await asyncio.sleep(2.0)
+        await asyncio.sleep(4.0)
 
     raise RuntimeError(
         "Không tải được video từ trang chi tiết Google Flow sau khi đợi hoàn tất."
@@ -1600,7 +1600,7 @@ async def _open_flow_project_and_verify_session(
             "hãy đặt FLOW_PROJECT_URL_<TÊN> (vd FLOW_PROJECT_URL_B) hoặc chạy lại "
             "scripts/save_flow_auth.py --profile <tên> để lưu project của tài khoản đó."
         ) from last_goto_error
-    await asyncio.sleep(1.2)
+    await asyncio.sleep(3.0)
     current_url = (page.url or "").lower()
     if "accounts.google.com" in current_url or current_url.rstrip("/").endswith("/about"):
         if headless:
@@ -1813,7 +1813,7 @@ async def _generate_agent_multi_scene_clips(
                     LOGGER.info("Phát hiện nút Approve của Flow Agent, đang tự động bấm Approve...")
                     await btn.click(timeout=4_000)
                     last_agent_action_time = time.monotonic()
-                    await asyncio.sleep(1.0)
+                    await asyncio.sleep(2.5)
         except Exception:
             pass
 
@@ -1844,7 +1844,7 @@ async def _generate_agent_multi_scene_clips(
                 if not tile.get("hasVideo") and not tile.get("hasProgress") and not tile.get("percent"):
                     try:
                         await results.nth(idx).hover(timeout=1_500)
-                        await asyncio.sleep(0.25)
+                        await asyncio.sleep(0.5)
                     except Exception:
                         pass
             tiles = await _inspect_tiles(results)
@@ -1904,7 +1904,7 @@ async def _generate_agent_multi_scene_clips(
                 expected_count,
                 elapsed,
             )
-            await asyncio.sleep(1.2)
+            await asyncio.sleep(3.0)
             ready_new_tiles = [
                 {"index": idx, "src": str(t.get("src") or ""), "label": str(t.get("label") or "")}
                 for idx, t in ready_candidates[:expected_count]
@@ -1927,7 +1927,7 @@ async def _generate_agent_multi_scene_clips(
             ]
             break
 
-        await asyncio.sleep(1.5)
+        await asyncio.sleep(3.0)
 
     if not ready_new_tiles:
         if ready_candidates:
@@ -1967,7 +1967,7 @@ async def _generate_agent_multi_scene_clips(
         await page.locator(
             'canvas.video-canvas, button[aria-label="Download media"], flow-navigation-rail-thumbnail'
         ).first.wait_for(state="visible", timeout=20_000)
-        await asyncio.sleep(0.6)
+        await asyncio.sleep(1.5)
         entered_scene_builder = True
     except Exception as exc:
         LOGGER.warning("Không mở được giao diện Scene Builder (%s); sẽ tải trực tiếp từ danh sách...", exc)
@@ -1998,7 +1998,7 @@ async def _generate_agent_multi_scene_clips(
                 )
                 if not is_active:
                     await btn.click(timeout=6_000)
-                    await asyncio.sleep(0.7)
+                    await asyncio.sleep(1.8)
             except Exception:
                 pass
 

@@ -1341,7 +1341,9 @@ def publish_scheduled(
     if "youtube" in targets:
         publish_at = youtube_publish_at({**schedule, "platforms": platforms})
         yt_for_kids: dict[str, Any] = {}
-        if is_kids or schedule.get("made_for_kids") is True or idea.get("made_for_kids") is True:
+        if is_kids:  # 🧒 kids channel only (scripts/authorize_youtube_kids.py), never the comedy one
+            yt_for_kids.update(made_for_kids=True, channel="kids")
+        elif schedule.get("made_for_kids") is True or idea.get("made_for_kids") is True:
             yt_for_kids["made_for_kids"] = True
         elif schedule.get("made_for_kids") is False or idea.get("made_for_kids") is False:
             yt_for_kids["made_for_kids"] = False

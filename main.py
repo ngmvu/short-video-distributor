@@ -254,8 +254,10 @@ async def _process_one(
     from core import fb_captions, kids
 
     platform_configs["facebook"]["hashtags"] = fb_captions.facebook_hashtags("page")  # API = the Page
-    if kids.is_kids_idea(idea):  # 🧒 @baby video: YouTube must mark it "made for kids"
-        platform_configs["youtube"]["made_for_kids"] = True
+    if kids.is_kids_idea(idea):  # 🧒 @baby video: only the kids YouTube channel, "made for kids"
+        platform_configs["youtube"].update(made_for_kids=True, channel="kids")
+        platform_configs["tiktok"]["enabled"] = False
+        platform_configs["facebook"]["enabled"] = False
     statuses = await asyncio.to_thread(
         publish_to_social,
         str(video_path),
