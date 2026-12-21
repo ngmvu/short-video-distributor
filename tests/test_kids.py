@@ -244,8 +244,14 @@ class KidsFlowConfigTests(unittest.TestCase):
             self.assertEqual(flow_ui.flow_settings().video_model, "Omni 1.2 Flash")  # comedy untouched
             self.assertIn("Veo 3.1 - Fast", query.edit_message_text.await_args.args[0])
 
-            data = [b.callback_data for row in bot.menu_keyboard().inline_keyboard for b in row]
-            self.assertIn("flowcfg:kids:menu", data)
+            home = [b.callback_data for row in bot.home_keyboard().inline_keyboard for b in row]
+            self.assertEqual(home, ["flowcfg:menu", "flowcfg:kids:menu", "flowcfg:close"])
+            self.assertIn("Veo 3.1 - Fast", bot.home_text())
+            self.assertIn("Omni 1.2 Flash", bot.home_text())
+            message = MagicMock()
+            message.reply_text = AsyncMock()
+            asyncio.run(bot.send_menu(message))
+            self.assertIn("2 cấu hình riêng", message.reply_text.await_args.args[0])
 
     def test_kids_idea_runs_flow_with_kids_config(self) -> None:
         import asyncio
