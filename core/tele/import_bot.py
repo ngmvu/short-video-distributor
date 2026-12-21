@@ -12,6 +12,11 @@ and offers buttons:
   🚀 Đăng ngay / 🗓 Lên lịch — right on the imported video: with no caption yet, 🤖 Antigravity writes it
                       first, then the bot posts at once / opens the slot picker.
 
+Every imported video goes to 🤖 Antigravity right away (when the bridge is connected): it WATCHES the
+video, writes the captions and proposes the edits — 🧽 erase the ✦ logo / ✂️ cut the Veo logo if it saw
+one, 🎭 which meme to splice in and where (khỉ & người only). Each edit is a toggle on the preview; they
+are applied when posting. 🐒 Khỉ & người videos posted to ▶️ YouTube always get the subscribe outro.
+
 Videos sent outside any mode are imported too. Button state lives in storage/telegram_imports.json
 so buttons keep working after a bot restart.
 
@@ -256,7 +261,59 @@ def _cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-CAPTION_BY = {"antigravity": "🤖 Antigravity (từ lời thoại đã tách)", "gemini": "✨ Gemini (xem video)"}
+CAPTION_BY = {"antigravity": "🤖 Antigravity (xem video + lời thoại)", "gemini": "✨ Gemini (xem video)"}
+
+
+def _crop_veo(entry: dict[str, Any]) -> bool:
+    return bool(entry.get("crop_veo", False))
+
+
+def _edit_fields(edit: dict[str, Any] | None, kids: bool = False) -> dict[str, Any]:
+    """Entry fields from 🤖 Antigravity's "edit" (what it saw / would add) — the toggles' start values."""
+    edit = edit if isinstance(edit, dict) else {}
+    logo = str(edit.get("logo") or "none")
+    fields: dict[str, Any] = {"edit": edit, "erase_logo": logo == "gemini", "crop_veo": logo == "veo"}
+    if not kids:
+        plan = edit.get("meme") if isinstance(edit.get("meme"), dict) else None
+        fields.update(meme_plan=plan, use_meme=bool(plan))
+    return fields
+
+
+def _edit_lines(entry: dict[str, Any]) -> list[str]:
+    """🤖 What Antigravity saw + the edits switched on for posting."""
+    from core.upload_captions import LOGO_LABELS
+
+    lines: list[str] = []
+    edit = entry.get("edit") if isinstance(entry.get("edit"), dict) else None
+    if edit:
+        lines.append(f"👀 Antigravity xem video: <b>{html.escape(LOGO_LABELS.get(str(edit.get('logo')), 'không rõ logo'))}</b>")
+    lines.append(f"🧽 Xóa logo ✦ khi đăng: <b>{'Bật' if entry.get('erase_logo') else 'Tắt'}</b>")
+    lines.append(f"✂️ Cắt logo Veo (đáy) khi đăng: <b>{'Bật' if _crop_veo(entry) else 'Tắt'}</b>")
+    plan = entry.get("meme_plan") if isinstance(entry.get("meme_plan"), dict) else None
+    if plan:
+        state = "Bật" if entry.get("use_meme") else "Tắt"
+        reason = f" — {html.escape(_cut(plan.get('reason') or '', 120))}" if plan.get("reason") else ""
+        lines.append(
+            f"🎭 Meme <b>{html.escape(str(plan.get('name') or plan.get('meme_id')))}</b> ở giây "
+            f"{float(plan.get('at') or 0):.1f}: <b>{state}</b>{reason}"
+        )
+    elif edit:
+        lines.append("🎭 Antigravity không chèn meme cho video này.")
+    lines.append("▶️ YouTube (khỉ &amp; người): tự thêm đoạn mời đăng ký (subscribe) ở cuối video.")
+    return lines
+
+
+def _auto_analyse(message: Any, token: str) -> None:
+    """Imported video → 🤖 Antigravity watches it at once (captions + logo / meme edits)."""
+    from core import antigravity_bridge as ag
+
+    try:
+        if not ag.is_bridge_configured() or token in _busy:
+            return
+    except Exception:  # noqa: BLE001
+        return
+    _busy.add(token)
+    _spawn(_ag_captions(message, token))
 
 
 def preview_text(entry: dict[str, Any]) -> str:
@@ -299,10 +356,7 @@ def preview_text(entry: dict[str, Any]) -> str:
         )
     if entry.get("published"):
         lines.append("ℹ️ Video này đã được đăng từ Telegram rồi.")
-    crop_veo = bool(entry.get("crop_veo", True))
-    lines.append(
-        f"✂️ Tự xóa logo Veo (cắt đáy) trước khi đăng: <b>{'Bật' if crop_veo else 'Tắt'}</b>"
-    )
+    lines += _edit_lines(entry)
     lines.append(
         "• <b>Khỉ &amp; người / Đa nền tảng</b>: chọn nơi đăng ở trên (KHÔNG gắn For Kids) rồi bấm 🚀 Đăng ngay hoặc 🗓 Lịch khỉ &amp; người.\n"
         "• <b>Thiếu nhi (For Kids)</b>: luồng riêng hoàn toàn — <b>chỉ đăng YouTube (Made for kids)</b>, caption viết riêng cho Kids."
@@ -312,7 +366,7 @@ def preview_text(entry: dict[str, Any]) -> str:
 
 def preview_markup(token: str, entry: dict[str, Any]) -> InlineKeyboardMarkup:
     chosen = _targets(entry)
-    crop_veo = bool(entry.get("crop_veo", True))
+    crop_veo = _crop_veo(entry)
     icons = {"youtube": "▶️ YT", "facebook": "👤 FB", "facebook_page": "📄 Page", "tiktok": "🎵 TikTok"}
     toggles = [
         InlineKeyboardButton(
@@ -327,10 +381,22 @@ def preview_markup(token: str, entry: dict[str, Any]) -> InlineKeyboardMarkup:
             toggles[2:],
             [
                 InlineKeyboardButton(
-                    f"{'✅' if crop_veo else '⬜'} ✂️ Tự xóa logo Veo khi đăng",
+                    f"{'✅' if entry.get('erase_logo') else '⬜'} 🧽 Xóa logo ✦",
+                    callback_data=f"{CALLBACK_PREFIX}elogo:{token}",
+                ),
+                InlineKeyboardButton(
+                    f"{'✅' if crop_veo else '⬜'} ✂️ Cắt logo Veo",
                     callback_data=f"{CALLBACK_PREFIX}cveo:{token}",
                 ),
             ],
+            *(
+                [[InlineKeyboardButton(
+                    f"{'✅' if entry.get('use_meme') else '⬜'} 🎭 Chèn meme "
+                    f"{_cut(str(entry['meme_plan'].get('name') or ''), 20)} ở giây {float(entry['meme_plan'].get('at') or 0):.1f}",
+                    callback_data=f"{CALLBACK_PREFIX}mm:{token}",
+                )]]
+                if isinstance(entry.get("meme_plan"), dict) else []
+            ),
             [
                 InlineKeyboardButton("🔄 Viết lại (🤖)", callback_data=f"{CALLBACK_PREFIX}agc:{token}"),
                 InlineKeyboardButton("✨ Gemini viết", callback_data=f"{CALLBACK_PREFIX}cap:{token}"),
@@ -678,6 +744,7 @@ async def import_link(message: Any, url: str) -> str | None:
         await _edit(status, f"✅ Đã tải video {label}: <code>{html.escape(video.name)}</code>")
     else:
         await _edit(status, _imported_text(video), actions_markup(token))
+    _auto_analyse(message, token)
     return token
 
 
@@ -721,20 +788,25 @@ async def handle_video(message: Any) -> bool:
         return True
     token = register(video)
     await _edit(status, _imported_text(video), actions_markup(token))
+    _auto_analyse(message, token)
     return True
 
 
 async def _announce(message: Any, video: Path) -> None:
-    """Imported from a path on this machine: send the video itself, with the action buttons."""
+    """Imported from a path on this machine: send the video itself, with the action buttons,
+    then 🤖 Antigravity watches it."""
     token = register(video)
+    sent = False
     if video.stat().st_size <= watermark_bot.MAX_SEND_BYTES:
         try:
             await send_video_file(video, _imported_text(video), message.get_bot(), message.chat_id,
                                   actions_markup(token))
-            return
+            sent = True
         except Exception:  # noqa: BLE001
             LOGGER.exception("Không gửi được video vừa import lên Telegram.")
-    await message.reply_text(_imported_text(video), parse_mode=ParseMode.HTML, reply_markup=actions_markup(token))
+    if not sent:
+        await message.reply_text(_imported_text(video), parse_mode=ParseMode.HTML, reply_markup=actions_markup(token))
+    _auto_analyse(message, token)
 
 
 async def _edit(message: Any, text: str, markup: InlineKeyboardMarkup | None = None) -> None:
@@ -796,10 +868,18 @@ async def handle_callback(query: Any) -> None:
             mode=mode,
         )
         return
-    if action == "cveo":
-        new_val = not bool(entry.get("crop_veo", True))
-        entry = _update(token, crop_veo=new_val) or entry
-        await query.answer(f"✂️ Tự xóa logo Veo khi đăng: {'Bật' if new_val else 'Tắt'}")
+    if action in {"cveo", "elogo", "mm"}:
+        field, label = {
+            "cveo": ("crop_veo", "✂️ Cắt logo Veo khi đăng"),
+            "elogo": ("erase_logo", "🧽 Xóa logo ✦ khi đăng"),
+            "mm": ("use_meme", "🎭 Chèn meme khi đăng"),
+        }[action]
+        if action == "mm" and not isinstance(entry.get("meme_plan"), dict):
+            await query.answer("Antigravity chưa chọn meme cho video này.", show_alert=True)
+            return
+        new_val = not (_crop_veo(entry) if action == "cveo" else bool(entry.get(field)))
+        entry = _update(token, **{field: new_val}) or entry
+        await query.answer(f"{label}: {'Bật' if new_val else 'Tắt'}")
         await _edit(query.message, preview_text({**entry, '_token': token}), preview_markup(token, entry))
         return
     if action.startswith("t_"):
@@ -889,7 +969,7 @@ async def _caption_then(query: Any, action: str, token: str, entry: dict[str, An
 
 CARRY_FIELDS = (
     "social_posts", "title", "kids_posts", "kids_title", "targets", "transcript",
-    "hook_at", "hook_reason", "caption_by", "crop_veo",
+    "hook_at", "hook_reason", "caption_by", "crop_veo", "edit", "erase_logo", "meme_plan", "use_meme",
 )
 
 
@@ -1060,9 +1140,10 @@ async def _ag_captions(message: Any, token: str, then: str | None = None, *, kid
             status,
             f"{html.escape(note)}🎙 Đã tách giọng: <b>{count}</b> câu thoại.\n"
             + (
-                "🤖 Antigravity đang viết caption riêng cho 🧒 YouTube thiếu nhi (Made for kids)…"
+                "🤖 Antigravity đang xem video, viết caption riêng cho 🧒 YouTube thiếu nhi (Made for kids)…"
                 if kids
-                else "🤖 Antigravity đang viết caption cho YouTube · TikTok · 👤 FB cá nhân · 📄 Page…"
+                else "🤖 Antigravity đang xem video: caption YouTube · TikTok · 👤 FB cá nhân · 📄 Page "
+                     "+ xem có logo cần xóa / chỗ chèn 🎭 meme…"
             ),
         )
         try:
@@ -1073,14 +1154,17 @@ async def _ag_captions(message: Any, token: str, then: str | None = None, *, kid
             await _edit(status, f"❌ Antigravity chưa viết được caption: {html.escape(str(exc)[:400])}",
                         _retry_markup(token))
             return
+        edit_fields = _edit_fields(result.get("edit"), kids=kids) if result.get("edit") else {}
         if kids:
+            edit_fields.pop("edit", None)  # the comedy analysis (with its meme) stays the one shown
             entry = _update(
                 token, kids_posts=result["social_posts"], kids_title=result["title"], caption_by="antigravity",
+                **edit_fields,
             ) or entry
         else:
             entry = _update(
                 token, social_posts=result["social_posts"], title=result["title"], hook_at=result["hook_at"],
-                hook_reason=result["hook_reason"], caption_by="antigravity",
+                hook_reason=result["hook_reason"], caption_by="antigravity", **edit_fields,
             ) or entry
             await asyncio.to_thread(save_video_social_metadata, entry["video"], entry["social_posts"], entry["title"])
         await _edit(status, preview_text({**entry, '_token': token}), preview_markup(token, entry))

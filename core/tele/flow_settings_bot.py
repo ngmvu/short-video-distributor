@@ -1,8 +1,11 @@
 """Telegram /flow — view and change the Google Flow settings (same as dashboard "Cấu hình › Google Flow").
 
 Values are saved to storage/runtime_prefs.json and apply to the next video, no restart needed.
+Two video configs: 🐒 Khỉ & người (main menu) and 🧒 Thiếu nhi ("flowcfg:kids:…", saved as KIDS_<KEY>:
+model, mode, ratio… of @baby videos; accounts / credits / API stay shared).
 Callback data: "flowcfg:menu" | "flowcfg:edit:<KEY>" | "flowcfg:set:<KEY>:<choice index>"
                | "flowcfg:prof:<profile name>" | "flowcfg:toggleprof:<profile name>"
+               | "flowcfg:kids:menu" | "flowcfg:kids:edit:<KEY>" | "flowcfg:kids:set:<KEY>:<index>"
 """
 from __future__ import annotations
 
@@ -19,17 +22,51 @@ from core.gemini import omni_video
 from core.flow_ui import (
     FLOW_SETTING_CHOICES,
     FLOW_SETTINGS_FORM,
+    LANE_SETTING_KEYS,
+    SETTINGS_KIDS,
     disabled_flow_profiles,
     flow_setting,
     flow_setting_display,
     format_reset,
     load_profile_credits,
     set_disabled_flow_profiles,
+    set_flow_setting,
+    settings_lane,
     toggle_flow_profile_disabled,
 )
 
 CALLBACK_PREFIX = "flowcfg:"
+KIDS_PREFIX = f"{CALLBACK_PREFIX}kids:"
 _FORM = {key: (label, help_text, labels) for key, label, help_text, labels in FLOW_SETTINGS_FORM}
+KIDS_FORM = tuple(row for row in FLOW_SETTINGS_FORM if row[0] in LANE_SETTING_KEYS)
+
+
+def _short(value: str) -> str:
+    return value if len(value) <= 22 else value[:21] + "…"
+
+
+def kids_menu_text() -> str:
+    lines = ["🧒 <b>Cấu hình video thiếu nhi (@baby) — riêng</b>",
+             "<i>Chỉ áp dụng cho video thiếu nhi (luôn chạy Google Flow, project thiếu nhi). "
+             "Video khỉ &amp; người dùng cấu hình ở menu chính. Tài khoản Flow / credit dùng chung.</i>", ""]
+    with settings_lane(SETTINGS_KIDS):
+        for key, label, _help, _labels in KIDS_FORM:
+            lines.append(f"• {html.escape(label)}: <b>{html.escape(flow_setting_display(key, flow_setting(key)))}</b>")
+        if flow_setting("FLOW_GENERATION_MODE") == "agent":
+            lines += ["", "⚠️ <i>Chế độ agent: Flow Agent tự chọn mô hình — muốn đúng mô hình đã chọn thì dùng chế độ scene.</i>"]
+    lines += ["", "Bấm vào mục muốn đổi 👇"]
+    return "\n".join(lines)
+
+
+def kids_menu_keyboard() -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    with settings_lane(SETTINGS_KIDS):
+        for key, label, _help, _labels in KIDS_FORM:
+            value = _short(flow_setting_display(key, flow_setting(key)))
+            rows.append([InlineKeyboardButton(f"✏️ {label}: {value}", callback_data=f"{KIDS_PREFIX}edit:{key}")])
+    rows.append([InlineKeyboardButton("🐒 Cấu hình khỉ & người", callback_data=f"{CALLBACK_PREFIX}menu"),
+                 InlineKeyboardButton("✖️ Đóng", callback_data=f"{CALLBACK_PREFIX}close")])
+    return InlineKeyboardMarkup(rows)
 
 
 def _available_profiles() -> list[str]:
@@ -63,11 +100,15 @@ def _choices(key: str) -> list[str]:
 
 
 def menu_text() -> str:
-    lines = ["🎬 <b>Cấu hình tạo video (Gemini API &amp; Google Flow)</b>",
+    lines = ["🎬 <b>Cấu hình tạo video 🐒 Khỉ &amp; người (Gemini API &amp; Google Flow)</b>",
              "<i>Áp dụng cho video tiếp theo, không cần khởi động lại.</i>", ""]
     for key, label, _help, _labels in FLOW_SETTINGS_FORM:
         value = flow_setting(key)
         lines.append(f"• {html.escape(label)}: <b>{html.escape(flow_setting_display(key, value))}</b>")
+    with settings_lane(SETTINGS_KIDS):
+        kids_model = flow_setting("FLOW_VIDEO_MODEL")
+    lines += ["", f"🧒 <b>Video thiếu nhi</b> có cấu hình riêng (mô hình: <b>{html.escape(kids_model)}</b>) "
+                  "— bấm 🧒 bên dưới."]
     api_rows = omni_video.key_statuses()
     if api_rows:
         primary = flow_setting("OMNI_PRIMARY_KEY").upper()
@@ -106,8 +147,8 @@ def menu_keyboard() -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
     for key, label, _help, _labels in FLOW_SETTINGS_FORM:
         value = flow_setting_display(key, flow_setting(key))
-        short_value = value if len(value) <= 22 else value[:21] + "…"
-        rows.append([InlineKeyboardButton(f"✏️ {label}: {short_value}", callback_data=f"{CALLBACK_PREFIX}edit:{key}")])
+        rows.append([InlineKeyboardButton(f"✏️ {label}: {_short(value)}", callback_data=f"{CALLBACK_PREFIX}edit:{key}")])
+    rows.append([InlineKeyboardButton("🧒 Cấu hình video thiếu nhi (riêng)", callback_data=f"{KIDS_PREFIX}menu")])
     if any(r["status"] != "ok" for r in omni_video.key_statuses()):
         rows.append([InlineKeyboardButton("🔄 Làm mới trạng thái Gemini API key", callback_data=f"{CALLBACK_PREFIX}apireset")])
     rows.append([InlineKeyboardButton("✖️ Đóng", callback_data=f"{CALLBACK_PREFIX}close")])
@@ -132,7 +173,7 @@ def edit_text(key: str) -> str:
     return "\n".join(lines)
 
 
-def edit_keyboard(key: str) -> InlineKeyboardMarkup:
+def edit_keyboard(key: str, prefix: str = CALLBACK_PREFIX) -> InlineKeyboardMarkup:
     current = flow_setting(key)
     rows: list[list[InlineKeyboardButton]] = []
     if key == "FLOW_PROFILES":
@@ -167,13 +208,13 @@ def edit_keyboard(key: str) -> InlineKeyboardMarkup:
         buttons = [
             InlineKeyboardButton(
                 ("✅ " if choice == current else "") + flow_setting_display(key, choice),
-                callback_data=f"{CALLBACK_PREFIX}set:{key}:{index}",
+                callback_data=f"{prefix}set:{key}:{index}",
             )
             for index, choice in enumerate(_choices(key))
         ]
         per_row = 1 if any(len(b.text) > 18 for b in buttons) else 2
         rows = [buttons[i : i + per_row] for i in range(0, len(buttons), per_row)]
-    rows.append([InlineKeyboardButton("⬅️ Quay lại", callback_data=f"{CALLBACK_PREFIX}menu")])
+    rows.append([InlineKeyboardButton("⬅️ Quay lại", callback_data=f"{prefix}menu")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -189,8 +230,33 @@ async def _show(query: Any, text: str, keyboard: InlineKeyboardMarkup) -> None:
             raise
 
 
+async def _handle_kids(query: Any, data: str) -> None:
+    """🧒 kids config: only the per-video keys, saved as KIDS_<KEY>."""
+    action, _, rest = data.partition(":")
+    with settings_lane(SETTINGS_KIDS):
+        if action == "edit" and rest in LANE_SETTING_KEYS:
+            await query.answer()
+            await _show(query, "🧒 <b>Video thiếu nhi</b>\n" + edit_text(rest), edit_keyboard(rest, KIDS_PREFIX))
+            return
+        if action == "set":
+            key, _, index_text = rest.rpartition(":")
+            choices = _choices(key)
+            if key not in LANE_SETTING_KEYS or not index_text.isdigit() or int(index_text) >= len(choices):
+                await query.answer("Lựa chọn không hợp lệ.", show_alert=True)
+                return
+            value = choices[int(index_text)]
+            set_flow_setting(key, value)
+            await query.answer(f"🧒 Đã lưu: {_FORM[key][0]} = {flow_setting_display(key, value)}")
+        else:  # "menu" / unknown → the kids config
+            await query.answer()
+    await _show(query, kids_menu_text(), kids_menu_keyboard())
+
+
 async def handle_callback(query: Any) -> None:
     data = (query.data or "")[len(CALLBACK_PREFIX):]
+    if data.startswith("kids:"):
+        await _handle_kids(query, data[len("kids:"):])
+        return
     action, _, rest = data.partition(":")
 
     if action == "close":

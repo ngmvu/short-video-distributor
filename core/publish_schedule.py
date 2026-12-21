@@ -1172,6 +1172,40 @@ def add_meme(
     return output, {"name": plan["meme"]["name"], "at": plan["at"], "reason": plan.get("reason") or ""}
 
 
+def erase_logo_if_any(video_path: Path) -> Path:
+    """📥 imported video where 🤖 Antigravity saw the ✦ sparkle: erase it (never a sticker on your
+    own video); when it can't be found / erased the video goes out as it is."""
+    from core.watermark import LogoNotRemovedError, ensure_logo_free
+
+    try:
+        return ensure_logo_free(Path(video_path), prefer="remove_only")
+    except LogoNotRemovedError as exc:
+        LOGGER.warning("Không xóa được logo ✦ của video import %s (%s); đăng nguyên bản.", Path(video_path).name, exc)
+        return Path(video_path)
+
+
+def add_planned_meme(video_path: Path, plan: dict[str, Any]) -> tuple[Path, dict[str, Any] | None]:
+    """🎭 The meme 🤖 Antigravity picked for an imported video, spliced in at its second
+    (snapped to the nearest pause). Never blocks the post: on a problem → {"error"} and no meme."""
+    from core import meme_library
+
+    meme = meme_library.get_meme(str(plan.get("meme_id") or ""))
+    if meme is None:
+        return video_path, {"error": "meme đã bị xóa khỏi kho"}
+    try:
+        at = float(plan.get("at") or 0)
+        try:
+            at = meme_library.snap_to_pause(at, meme_library.pauses(Path(video_path)))
+        except Exception:  # noqa: BLE001 — keep Antigravity's second
+            pass
+        output = meme_library.insert_meme(Path(video_path), meme_library.meme_path(meme), at)
+        meme_library.mark_used(meme["id"])
+    except Exception as exc:  # noqa: BLE001 — a meme is a bonus: never block the post
+        LOGGER.warning("Không chèn được meme %s (%s); đăng không có meme.", meme.get("name"), exc)
+        return video_path, {"error": str(exc)[:200]}
+    return output, {"name": meme["name"], "at": round(at, 2), "reason": str(plan.get("reason") or "🤖 Antigravity chọn")}
+
+
 def wants_outro(schedule: dict[str, Any], platform: str) -> bool:
     """Per-platform outro of a schedule block; blocks queued before per-platform outros use
     their single append_outro flag for every platform (the old behaviour)."""
@@ -1306,12 +1340,16 @@ def publish_scheduled(
     platforms = ["youtube"] if is_kids else [str(p).lower() for p in (schedule.get("platforms") or ["youtube"])]
     targets = ["youtube"] if is_kids else schedule_targets({**schedule, "platforms": platforms})
     times = target_times({**schedule, "platforms": platforms})
-    if schedule.get("keep_video"):  # 📥 a video you sent (core.upload_captions): keep it, optional Veo bottom crop
+    if schedule.get("keep_video"):  # 📥 a video you sent (core.upload_captions): only the edits switched on
         clean_path, meme_info = Path(video_path), None
+        if schedule.get("erase_logo"):
+            clean_path = erase_logo_if_any(clean_path)
         if schedule.get("crop_veo"):
             from core.watermark import crop_veo_logo
 
             clean_path = crop_veo_logo(clean_path)
+        if not is_kids and isinstance(schedule.get("meme_plan"), dict):
+            clean_path, meme_info = add_planned_meme(clean_path, schedule["meme_plan"])
     else:
         clean_path = prepare_video(Path(video_path), {**schedule, **({"kids": True} if is_kids else {})},
                                    scene_clips)

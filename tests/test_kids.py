@@ -205,3 +205,64 @@ class KidsPublishTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class KidsFlowConfigTests(unittest.TestCase):
+    """🧒 kids videos have their own Flow config (Veo 3.1 - Lite), separate from khỉ & người."""
+
+    def test_kids_config_is_separate_and_saved_under_kids_keys(self) -> None:
+        import asyncio
+        from unittest.mock import AsyncMock, MagicMock
+
+        from core import flow_ui
+        from core.tele import flow_settings_bot as bot
+
+        prefs: dict[str, str] = {}
+
+        def get_pref(name: str, default: str = "") -> str:
+            return prefs.get(name, default)
+
+        def set_pref(name: str, value: str) -> None:
+            prefs[name] = value
+
+        with patch.object(flow_ui, "get_runtime_pref", side_effect=get_pref), \
+                patch.object(flow_ui, "set_runtime_pref", side_effect=set_pref), \
+                patch.object(bot, "set_runtime_pref", side_effect=set_pref):
+            self.assertEqual(flow_ui.flow_settings().video_model, "Omni 1.2 Flash")
+            with flow_ui.settings_lane(flow_ui.SETTINGS_KIDS):
+                self.assertEqual(flow_ui.flow_settings().video_model, "Veo 3.1 - Lite")
+                self.assertEqual(flow_ui.flow_settings().mode, "scene")
+                self.assertEqual(flow_ui.flow_setting("FLOW_MIN_CREDITS"), "20")  # shared keys stay shared
+
+            choices = flow_ui.FLOW_SETTING_CHOICES["FLOW_VIDEO_MODEL"]
+            query = MagicMock()
+            query.data = f"flowcfg:kids:set:FLOW_VIDEO_MODEL:{choices.index('Veo 3.1 - Fast')}"
+            query.answer = AsyncMock()
+            query.edit_message_text = AsyncMock()
+            asyncio.run(bot.handle_callback(query))
+            self.assertEqual(prefs, {"KIDS_FLOW_VIDEO_MODEL": "Veo 3.1 - Fast"})
+            self.assertEqual(flow_ui.flow_settings().video_model, "Omni 1.2 Flash")  # comedy untouched
+            self.assertIn("Veo 3.1 - Fast", query.edit_message_text.await_args.args[0])
+
+            data = [b.callback_data for row in bot.menu_keyboard().inline_keyboard for b in row]
+            self.assertIn("flowcfg:kids:menu", data)
+
+    def test_kids_idea_runs_flow_with_kids_config(self) -> None:
+        import asyncio
+
+        from core import flow_runner as fr
+        from core import flow_ui
+
+        seen: list[str] = []
+
+        async def fake_generate(item_id, idea):
+            seen.append(flow_ui.settings_lane_name())
+            return []
+
+        idea = {"title": "Bé rửa tay", "remake_mode": kids.KIDS_MODE,
+                "scenes": [{"narration": "Bé rửa tay", "prompt": "Baby washes hands"}]}
+        with patch.object(fr, "_generate_video_clips", side_effect=fake_generate):
+            asyncio.run(fr.generate_video_clips("k1", idea))
+            asyncio.run(fr.generate_video_clips("c1", {"title": "Khỉ", "scenes": []}))
+        self.assertEqual(seen, ["kids", "comedy"])
+        self.assertEqual(flow_ui.settings_lane_name(), "comedy")

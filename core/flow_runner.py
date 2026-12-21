@@ -1275,9 +1275,19 @@ def _generation_mode_for_idea(idea: dict[str, Any], configured_mode: str) -> str
     return configured_mode
 
 
+def _settings_lane_for(idea: dict[str, Any]) -> str:
+    """🧒 kids ideas use the kids Flow config (e.g. Veo 3.1 - Lite), the rest the 🐒 khỉ & người one."""
+    return flow_ui.SETTINGS_KIDS if kids.is_kids_idea(idea) else flow_ui.SETTINGS_COMEDY
+
+
 def manual_flow_prompts(idea: dict[str, Any]) -> list[dict[str, Any]]:
     """The prompts the bot itself would type into Google Flow, to paste by hand:
     [{"label", "prompt", "tags"}] — one per scene (a single one for combined / Agent ideas)."""
+    with flow_ui.settings_lane(_settings_lane_for(idea)):
+        return _manual_flow_prompts(idea)
+
+
+def _manual_flow_prompts(idea: dict[str, Any]) -> list[dict[str, Any]]:
     scenes = [s for s in idea.get("scenes", []) if isinstance(s, dict)]
     if str(idea.get("agent_prompt") or "").strip():
         return [{"label": "Tab Agent", "prompt": simple_agent_prompt(idea), "tags": _idea_character_tags(idea)}]
@@ -2178,7 +2188,13 @@ async def _api_first_clips(
 
 async def generate_video_clips(item_id: str, idea: dict[str, Any]) -> list[Path]:
     """Generate the video: 🎬 Gemini API first (core.gemini.omni_video, every GEMINI_API_KEY*), then
-    Google Flow across one or multiple account profiles with scene-level handover for what is left."""
+    Google Flow across one or multiple account profiles with scene-level handover for what is left.
+    🧒 Kids ideas run with the kids Flow config (/flow → 🧒), the others with the khỉ & người one."""
+    with flow_ui.settings_lane(_settings_lane_for(idea)):
+        return await _generate_video_clips(item_id, idea)
+
+
+async def _generate_video_clips(item_id: str, idea: dict[str, Any]) -> list[Path]:
     global _active_profile_name
     ensure_storage()
     _last_scene_failures[item_id] = []

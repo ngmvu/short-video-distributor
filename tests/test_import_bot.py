@@ -82,7 +82,10 @@ class ImportBotTests(unittest.TestCase):
         message = self._message()
         message.video = video
 
-        with patch.object(import_bot, "_ag_captions", AsyncMock()) as ag_captions:
+        from core import antigravity_bridge as ag
+
+        with patch.object(import_bot, "_ag_captions", AsyncMock()) as ag_captions, \
+                patch.object(ag, "is_bridge_configured", return_value=True):
             async def send() -> None:
                 self.assertTrue(await import_bot.handle_video(message))
                 await asyncio.gather(*import_bot._background_tasks)
@@ -94,9 +97,9 @@ class ImportBotTests(unittest.TestCase):
         markup = message.status.edit_text.await_args.kwargs["reply_markup"]
         token = _buttons(markup)[0].split(":")[-1]
         self.assertEqual(import_bot._get(token)["video"], "My clip.mp4")
-        # Importing a video only saves it and shows action buttons; captioning is on-demand.
-        ag_captions.assert_not_awaited()
-        self.assertNotIn(token, import_bot._busy)
+        # Imported → 🤖 Antigravity watches it right away (captions + logo / meme edits).
+        ag_captions.assert_awaited_once()
+        self.assertEqual(ag_captions.await_args.args[1], token)
 
     def test_text_message_is_not_a_video(self) -> None:
         message = self._message()
@@ -366,11 +369,14 @@ class ImportBotTests(unittest.TestCase):
 
         return download
 
-    def test_reel_link_is_downloaded_without_auto_captioning(self) -> None:
+    def test_reel_link_is_downloaded_without_auto_captioning_when_antigravity_is_off(self) -> None:
+        from core import antigravity_bridge as ag
+
         message = self._message()
         url = "https://www.facebook.com/reel/1234567890"
         with patch.object(import_bot, "download_link_video", side_effect=self._fake_download()) as download, \
-                patch.object(import_bot, "_ag_captions", AsyncMock()) as captions:
+                patch.object(import_bot, "_ag_captions", AsyncMock()) as captions, \
+                patch.object(ag, "is_bridge_configured", return_value=False):
             token = _run(import_bot.import_link(message, url))
         download.assert_called_once_with(url)
         entry = import_bot._get(token)
@@ -532,3 +538,66 @@ class ImportBotTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ImportEditTests(unittest.TestCase):
+    """🤖 Antigravity's edit plan (logo / meme) → toggles → applied when posting; YouTube subscribe outro."""
+
+    def test_edit_plan_becomes_toggles_and_publish_schedule(self) -> None:
+        from core import upload_captions as uc
+
+        with patch.object(uc, "meme_menu", return_value=[{"id": "m1", "name": "Cười đau bụng"}]):
+            out = uc.normalize_caption_output({
+                "title": "Khỉ", "social_posts": {"youtube": {"title": "t", "caption": "c", "hashtags": "#Shorts"}},
+                "edit": {"logo": "gemini", "meme": {"meme_id": "m1", "at": 6.2, "reason": "chỗ té"}},
+            })
+            ghost = uc.normalize_caption_output({
+                "title": "Khỉ", "social_posts": {"youtube": {"title": "t"}},
+                "edit": {"logo": "??", "meme": {"meme_id": "nope", "at": 3}},
+            })
+            kids_out = uc.normalize_caption_output({
+                "title": "Bé", "social_posts": {"youtube": {"title": "t"}},
+                "edit": {"logo": "veo", "meme": {"meme_id": "m1", "at": 3}},
+            }, kids=True)
+        self.assertEqual(out["edit"], {"logo": "gemini", "meme": {
+            "meme_id": "m1", "name": "Cười đau bụng", "at": 6.2, "reason": "chỗ té"}})
+        self.assertEqual(ghost["edit"], {"logo": "none", "meme": None})
+        self.assertEqual(kids_out["edit"], {"logo": "veo", "meme": None})
+
+        fields = import_bot._edit_fields(out["edit"])
+        self.assertTrue(fields["erase_logo"] and fields["use_meme"])
+        self.assertFalse(fields["crop_veo"])
+        entry = {"video": "clip.mp4", "title": "Khỉ", "social_posts": out["social_posts"], **fields}
+        text = import_bot.preview_text(entry)
+        self.assertIn("Cười đau bụng", text)
+        self.assertIn("subscribe", text)
+        data = [b.callback_data for row in import_bot.preview_markup("tok", entry).inline_keyboard for b in row]
+        self.assertIn("imp:elogo:tok", data)
+        self.assertIn("imp:mm:tok", data)
+
+        item = uc.publish_item("upload_tok", entry, ["youtube", "tiktok"])
+        schedule = item["schedule"]
+        self.assertTrue(schedule["erase_logo"])
+        self.assertEqual(schedule["meme_plan"]["meme_id"], "m1")
+        self.assertTrue(schedule["outro"]["youtube"])  # khỉ & người on YouTube: subscribe outro
+
+        kids_item = uc.publish_item("upload_tok", {**entry, "kids_posts": out["social_posts"]}, ["youtube"],
+                                    lane=import_bot.ps.LANE_KIDS)
+        self.assertNotIn("meme_plan", kids_item["schedule"])
+        self.assertFalse(any((kids_item["schedule"].get("outro") or {}).values()))
+
+    def test_publish_applies_logo_and_meme_edits(self) -> None:
+        from core import publish_schedule as ps
+
+        schedule = {"keep_video": True, "erase_logo": True, "meme_plan": {"meme_id": "m1", "at": 4.0},
+                    "platforms": ["youtube"], "outro": {"youtube": False}, "publish_at": None}
+        item = {"id": "x", "idea": {"title": "Khỉ"}, "schedule": schedule}
+        with patch.object(ps, "erase_logo_if_any", return_value=Path("v-nologo.mp4")) as erase, \
+                patch.object(ps, "add_planned_meme", return_value=(Path("v-nologo-meme.mp4"), {"name": "m"})) as meme, \
+                patch("core.social_uploader.publish_to_social", return_value={"youtube": {"success": True}}) as post:
+            status = ps.publish_scheduled(item, Path("v.mp4"))
+        erase.assert_called_once_with(Path("v.mp4"))
+        meme.assert_called_once_with(Path("v-nologo.mp4"), schedule["meme_plan"])
+        self.assertEqual(post.call_args.args[0], "v-nologo-meme.mp4")
+        self.assertEqual(status["meme"], {"name": "m"})
+

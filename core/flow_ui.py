@@ -13,6 +13,8 @@ import asyncio
 import logging
 import math
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Iterable
 
@@ -147,8 +149,59 @@ class FlowSettings:
     attach_voice: bool
 
 
+# ---------------------------------------------------------------------------
+# Two video configs: 🐒 Khỉ & người (the keys above) and 🧒 Thiếu nhi (prefs "KIDS_<KEY>")
+# ---------------------------------------------------------------------------
+
+SETTINGS_COMEDY, SETTINGS_KIDS = "comedy", "kids"
+# Per-video settings the kids videos keep their own copy of; accounts / credits / API stay shared.
+LANE_SETTING_KEYS: tuple[str, ...] = (
+    "FLOW_GENERATION_MODE", "FLOW_INPUT_MODE", "FLOW_ASPECT_RATIO", "FLOW_VIDEO_MODEL",
+    "FLOW_RESOLUTION", "FLOW_DURATION", "FLOW_OUTPUT_COUNT", "FLOW_DOWNLOAD_QUALITY", "FLOW_ATTACH_VOICE",
+)
+# 🧒 kids: Veo 3.1 - Lite, scene by scene (the bot picks the model only in scene mode).
+KIDS_SETTING_DEFAULTS: dict[str, str] = {
+    "FLOW_VIDEO_MODEL": "Veo 3.1 - Lite",
+    "FLOW_GENERATION_MODE": "scene",
+}
+_SETTINGS_LANE: ContextVar[str] = ContextVar("flow_settings_lane", default=SETTINGS_COMEDY)
+
+
+def settings_lane_name() -> str:
+    return _SETTINGS_LANE.get()
+
+
+@contextmanager
+def settings_lane(name: str):
+    """`with settings_lane("kids"):` — flow_setting() / flow_settings() read the 🧒 kids config."""
+    token = _SETTINGS_LANE.set(SETTINGS_KIDS if name == SETTINGS_KIDS else SETTINGS_COMEDY)
+    try:
+        yield
+    finally:
+        _SETTINGS_LANE.reset(token)
+
+
+def setting_pref_name(name: str) -> str:
+    """Runtime-pref key a setting is saved under in the active config."""
+    if _SETTINGS_LANE.get() == SETTINGS_KIDS and name in LANE_SETTING_KEYS:
+        return f"KIDS_{name}"
+    return name
+
+
+def setting_default(name: str) -> str:
+    if _SETTINGS_LANE.get() == SETTINGS_KIDS and name in KIDS_SETTING_DEFAULTS:
+        return KIDS_SETTING_DEFAULTS[name]
+    return FLOW_SETTING_DEFAULTS[name]
+
+
 def flow_setting(name: str) -> str:
-    return (get_runtime_pref(name, FLOW_SETTING_DEFAULTS[name]) or FLOW_SETTING_DEFAULTS[name]).strip()
+    default = setting_default(name)
+    return (get_runtime_pref(setting_pref_name(name), default) or default).strip()
+
+
+def set_flow_setting(name: str, value: str) -> None:
+    """Save a setting into the active config (🧒 kids keys get their own "KIDS_" pref)."""
+    set_runtime_pref(setting_pref_name(name), value)
 
 
 def normalize_profile_name(name: str) -> str:

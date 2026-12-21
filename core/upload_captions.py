@@ -2,12 +2,13 @@
 
   1. extract_voice: ffmpeg lấy riêng tiếng (16 kHz mono) — Whisper chạy nhanh hơn trên file nhỏ.
   2. transcribe_video: Whisper bóc lời thoại kèm mốc thời gian.
-  3. captions_with_antigravity: lời thoại (+ đường dẫn video nếu Antigravity muốn xem) → Antigravity ghi
-     JSON caption cho ▶️ YouTube / 🎵 TikTok / 👤 FB cá nhân / 📄 FB Page + giây "hook_at" (ngay sau câu
-     hay nhất — Page đăng bản hook-first cắt từ đó).
+  3. captions_with_antigravity: Antigravity XEM video (read_file) + đọc lời thoại → ghi JSON caption cho
+     ▶️ YouTube / 🎵 TikTok / 👤 FB cá nhân / 📄 FB Page + giây "hook_at" (ngay sau câu hay nhất — Page đăng
+     bản hook-first cắt từ đó) + "edit": logo thấy trong video (✦ Gemini / chữ Veo ở đáy / không có) và
+     🎭 meme nên chèn (meme nào trong kho, ở giây nào) — 🧒 video thiếu nhi: chỉ logo, không meme.
   4. publish_item: khối dữ liệu cho core.publish_schedule.publish_scheduled (cùng đường đăng với 🗓 Lịch
-     đăng / 🚀 Đăng ngay), với keep_video=True: video của bạn giữ nguyên — không xóa logo, không meme;
-     outro mời đăng ký theo cài đặt 🗓 Lịch đăng như video 🔍 Quét (mặc định: chỉ YouTube).
+     đăng / 🚀 Đăng ngay), với keep_video=True: video của bạn chỉ được sửa theo "edit" đã bật (xóa logo ✦,
+     cắt logo Veo, chèn meme); khỉ & người đăng ▶️ YouTube luôn có đoạn mời đăng ký (outro).
 """
 from __future__ import annotations
 
@@ -96,6 +97,66 @@ def transcribe_video(video: Path, language: str | None = "vi") -> dict[str, Any]
 
 # ---------------------------------------------------------------- 🤖 Antigravity
 
+LOGO_CHOICES = ("gemini", "veo", "none")
+LOGO_LABELS = {
+    "gemini": "logo ✦ Gemini (góc dưới phải)",
+    "veo": "chữ Veo ở đáy video",
+    "none": "không thấy logo",
+}
+
+
+def meme_menu(limit: int = 40) -> list[dict[str, str]]:
+    """Memes Antigravity may pick from: [{"id", "name"}] (🎭 Kho meme)."""
+    try:
+        from core import meme_library
+
+        return [{"id": str(m["id"]), "name": str(m.get("name") or "")} for m in meme_library.list_memes()[:limit]]
+    except Exception:  # noqa: BLE001 — no library → no meme
+        return []
+
+
+def _edit_instructions(kids: bool) -> str:
+    """The "edit" part of the JSON: what Antigravity saw (logo) and the 🎭 meme it would add."""
+    logo = (
+        '"logo": "gemini" nếu thấy logo ngôi sao ✦ Gemini (thường ở góc dưới bên phải), '
+        '"veo" nếu thấy chữ/watermark "Veo" ở mép dưới video, "none" nếu không thấy logo nào'
+    )
+    head = "Bạn PHẢI `read_file` video để XEM hình (không chỉ đọc lời thoại) rồi thêm vào JSON:\n"
+    if kids:
+        return head + f'   "edit": {{{logo}}}\n' + "   (video thiếu nhi KHÔNG chèn meme)\n"
+    memes = meme_menu()
+    if memes:
+        menu = "\n".join(f"     - {m['id']}: {m['name']}" for m in memes)
+        meme = (
+            '"meme": {"meme_id": "<id trong kho bên dưới>", "at": <giây chèn, ngay sau khoảnh khắc buồn cười nhất>, '
+            '"reason": "<vì sao>"} — hoặc "meme": null nếu video không hợp chèn meme\n'
+            f"   Kho meme (id: tên):\n{menu}\n"
+        )
+    else:
+        meme = '"meme": null   (kho meme đang trống)\n'
+    return head + f'   "edit": {{{logo},\n' + f"            {meme}" + "   }\n"
+
+
+def _normalize_edit(raw: Any, kids: bool = False) -> dict[str, Any]:
+    """{"logo": "gemini"|"veo"|"none", "meme": {"meme_id", "name", "at", "reason"} | None}."""
+    raw = raw if isinstance(raw, dict) else {}
+    logo = str(raw.get("logo") or "none").strip().lower()
+    logo = logo if logo in LOGO_CHOICES else "none"
+    meme: dict[str, Any] | None = None
+    plan = raw.get("meme")
+    if not kids and isinstance(plan, dict):
+        meme_id = str(plan.get("meme_id") or "").strip().strip('"')
+        known = {m["id"]: m["name"] for m in meme_menu(limit=500)}
+        try:
+            at = float(plan.get("at"))
+        except (TypeError, ValueError):
+            at = None
+        if meme_id in known and at is not None and at >= 0:
+            meme = {"meme_id": meme_id, "name": known[meme_id], "at": round(at, 2),
+                    "reason": str(plan.get("reason") or "").strip()[:200]}
+    return {"logo": logo, "meme": meme}
+
+
 def output_file_for(req_id: str) -> Path:
     safe = "".join(ch for ch in req_id if ch.isalnum() or ch in "-_")[:24] or "upload"
     return STORAGE_DIR / f"antigravity_upload_caption_{safe}.json"
@@ -120,7 +181,8 @@ def build_caption_prompt(video: Path, transcript: dict[str, Any], out_file: Path
         + ").\n"
         "Dưới đây là LỜI THOẠI đã tách giọng bằng Whisper (có thể sai chính tả vài chữ — hiểu theo ngữ cảnh):\n"
         f"{timed}\n\n"
-        f"(Nếu cần xem hình, có thể `read_file` video tại `{Path(video).resolve()}` — không bắt buộc.)\n\n"
+        f"Video nằm tại `{Path(video).resolve()}`.\n\n"
+        "0. " + _edit_instructions(kids=False) +
         "1. Hiểu nội dung, chọn góc hài/đắt nhất. Viết caption ĐÚNG nội dung video, không bịa chi tiết không có.\n"
         "2. Mỗi nền tảng một giọng riêng, caption các tài khoản KHÁC NHAU (khác câu mở, khác góc kể); "
         "không từ ngữ bạo lực/nhạy cảm để giữ bật kiếm tiền.\n"
@@ -132,6 +194,7 @@ def build_caption_prompt(video: Path, transcript: dict[str, Any], out_file: Path
         '     "summary": "<1 câu tóm tắt nội dung video>",\n'
         '     "hook_at": 12.4,\n'
         '     "hook_reason": "<vì sao đoạn đó hay nhất>",\n'
+        '     "edit": {"logo": "gemini|veo|none", "meme": {"meme_id": "...", "at": 7.5, "reason": "..."} hoặc null},\n'
         '     "social_posts": {\n'
         '       "youtube": {"title": "<tiêu đề Shorts <= 90 ký tự>", "caption": "<mô tả + câu mồi comment>", "hashtags": "#Shorts #..."},\n'
         '       "tiktok": {"title": "<tiêu đề>", "caption": "<caption ngắn kiểu TikTok + emoji>", "hashtags": "#xuhuong #..."},\n'
@@ -143,8 +206,8 @@ def build_caption_prompt(video: Path, transcript: dict[str, Any], out_file: Path
     )
 
 
-def normalize_caption_output(raw: Any, fallback_title: str = "") -> dict[str, Any]:
-    """Antigravity's JSON → {"title", "summary", "hook_at", "hook_reason", "social_posts"} (4 targets)."""
+def normalize_caption_output(raw: Any, fallback_title: str = "", kids: bool = False) -> dict[str, Any]:
+    """Antigravity's JSON → {"title", "summary", "hook_at", "hook_reason", "social_posts", "edit"}."""
     from core.gemini.idea_generator import _normalize_social_posts
 
     if isinstance(raw, list) and raw and isinstance(raw[0], dict):
@@ -163,6 +226,7 @@ def normalize_caption_output(raw: Any, fallback_title: str = "") -> dict[str, An
         "hook_at": hook_at if hook_at is not None and hook_at > 0 else None,
         "hook_reason": str(raw.get("hook_reason") or "").strip()[:200],
         "social_posts": posts,
+        "edit": _normalize_edit(raw.get("edit"), kids=kids),
     }
 
 
@@ -190,7 +254,8 @@ def build_kids_caption_prompt(video: Path, transcript: dict[str, Any], out_file:
         + ").\n"
         "Lời thoại tách giọng từ video:\n"
         f"{timed}\n\n"
-        f"(Nếu cần xem hình, có thể `read_file` video tại `{Path(video).resolve()}` — không bắt buộc.)\n\n"
+        f"Video nằm tại `{Path(video).resolve()}`.\n\n"
+        "0. " + _edit_instructions(kids=True) +
         "1. Nếu lời thoại/nội dung bằng tiếng Anh thì viết hoàn toàn bằng tiếng Anh đơn giản; nếu tiếng Việt thì viết tiếng Việt.\n"
         "2. Nội dung an toàn tuyệt đối cho trẻ em, ấm áp, hướng tới PHỤ HUYNH (không kêu gọi trẻ em bấm đăng ký/bình luận).\n"
         "3. Video thiếu nhi CHỈ đăng YouTube (Made for Kids) — KHÔNG viết cho Facebook hay TikTok.\n"
@@ -198,6 +263,7 @@ def build_kids_caption_prompt(video: Path, transcript: dict[str, Any], out_file:
         "   {\n"
         '     "title": "<tiêu đề Shorts thiếu nhi ngắn gọn, dễ thương <= 85 ký tự>",\n'
         '     "summary": "<1 câu tóm tắt bài học / câu chuyện>",\n'
+        '     "edit": {"logo": "gemini|veo|none"},\n'
         '     "social_posts": {\n'
         '       "youtube": {"title": "<tiêu đề Shorts <= 90 ký tự, có #Shorts>", "caption": "<1-2 câu ấm áp dành cho phụ huynh + emoji>", "hashtags": "#Shorts #kidsstories #toddler #goodhabits (hoặc #Shorts #thieunhi #chobe nếu tiếng Việt)"}\n'
         "     }\n"
@@ -240,7 +306,7 @@ def captions_with_antigravity(
             if raw is None:
                 continue
             try:
-                return normalize_caption_output(raw, title or Path(video).stem)
+                return normalize_caption_output(raw, title or Path(video).stem, kids=kids)
             except ValueError as exc:
                 last_error = str(exc)
         raise UploadCaptionError(
@@ -274,11 +340,19 @@ def publish_item(item_id: str, entry: dict[str, Any], targets: list[str],
         made_for_kids = True if is_kids else False
         crop_veo = bool(entry.get("crop_veo", False))
         schedule.update(
-            keep_video=True,  # your own video: no ✦ logo search, no meme
+            keep_video=True,  # your video: only the edits switched on (🤖 Antigravity's picks) are applied
             meme="off",
             crop_veo=crop_veo,
+            erase_logo=bool(entry.get("erase_logo")),
             made_for_kids=made_for_kids,
         )
+        if not is_kids:
+            plan = entry.get("meme_plan")
+            if entry.get("use_meme") and isinstance(plan, dict) and plan.get("meme_id"):
+                schedule["meme_plan"] = dict(plan)
+            if "youtube" in effective_targets:  # 🐒 khỉ & người on YouTube: always the subscribe outro
+                schedule["outro"] = {**(schedule.get("outro") or {}), "youtube": True}
+                schedule["append_outro"] = True
         if not is_kids and entry.get("hook_at"):
             schedule["hook_at"] = float(entry["hook_at"])
             schedule["hook_reason"] = str(entry.get("hook_reason") or "")
