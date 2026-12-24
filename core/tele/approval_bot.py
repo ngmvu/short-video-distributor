@@ -42,6 +42,7 @@ from core.tele import (
     log_bot,
     meme_bot,
     merge_bot,
+    post_video_bot,
     schedule_bot,
     skill_bot,
     system_bot,
@@ -205,6 +206,7 @@ TELEGRAM_BOT_COMMANDS = [
     BotCommand("agent", "Flow Agent: dán lời thoại → 1 prompt tạo N đoạn, tải & ghép"),
     BotCommand("skill", "Skill viết kịch bản: xem phiên bản, import SKILL.md mới"),
     BotCommand("import", "Import video / link Reel FB·TikTok·Shorts → caption, đăng MXH"),
+    BotCommand("post_video", "Gửi video → tự che logo + ghép meme → đăng YT (có intro) / FB cá nhân / cả 2"),
     BotCommand("ghep", "Ghép nhiều video → tùy chọn bỏ meme đoạn hay nhất (Antigravity) & intro YouTube"),
     BotCommand("xoalogo", "Xóa logo ✦ Gemini/Veo khỏi video, không cắt khung"),
     BotCommand("chelogo", "Che logo ✦ bằng nhãn dán khỉ & chú (vừa đủ che logo)"),
@@ -1656,6 +1658,7 @@ async def _run_menu_action(message: Any, action: str) -> None:
     idea_bank_bot.cancel(chat_id)
     meme_bot.cancel(chat_id)
     merge_bot.cancel(chat_id)
+    post_video_bot.cancel(chat_id)
     agent_bot.cancel(chat_id)
     skill_bot.cancel(chat_id)
     session = _get_session(chat_id)
@@ -2043,6 +2046,7 @@ async def handle_cancel_command(
     idea_bank_bot.cancel(message.chat_id)
     meme_bot.cancel(message.chat_id)
     merge_bot.cancel(message.chat_id)
+    post_video_bot.cancel(message.chat_id)
     agent_bot.cancel(message.chat_id)
     skill_bot.cancel(message.chat_id)
     await message.reply_text(
@@ -2119,6 +2123,8 @@ async def handle_text_message(
     if text not in MENU_BUTTON_ACTIONS and await meme_bot.handle_text(message, text):
         return
     if text not in MENU_BUTTON_ACTIONS and await merge_bot.handle_text(message, text):
+        return
+    if text not in MENU_BUTTON_ACTIONS and await post_video_bot.handle_text(message, text):
         return
     if text not in MENU_BUTTON_ACTIONS and await idea_bank_bot.handle_text(message, text):
         return
@@ -2308,6 +2314,7 @@ async def handle_watermark_command(update: Update, context: ContextTypes.DEFAULT
     transcribe_bot.cancel(message.chat_id)
     import_bot.cancel(message.chat_id)
     merge_bot.cancel(message.chat_id)
+    post_video_bot.cancel(message.chat_id)
     await watermark_bot.handle_command(message, list(context.args or []))
 
 
@@ -2319,6 +2326,7 @@ async def handle_sticker_command(update: Update, context: ContextTypes.DEFAULT_T
     transcribe_bot.cancel(message.chat_id)
     import_bot.cancel(message.chat_id)
     merge_bot.cancel(message.chat_id)
+    post_video_bot.cancel(message.chat_id)
     await watermark_bot.handle_command(message, list(context.args or []), mode="sticker")
 
 
@@ -2459,6 +2467,7 @@ async def handle_import_command(update: Update, context: ContextTypes.DEFAULT_TY
     transcribe_bot.cancel(message.chat_id)
     watermark_bot.cancel(message.chat_id)
     merge_bot.cancel(message.chat_id)
+    post_video_bot.cancel(message.chat_id)
     await import_bot.handle_command(message, list(context.args or []))
 
 
@@ -2471,7 +2480,45 @@ async def handle_merge_command(update: Update, context: ContextTypes.DEFAULT_TYP
     watermark_bot.cancel(message.chat_id)
     import_bot.cancel(message.chat_id)
     meme_bot.cancel(message.chat_id)
+    post_video_bot.cancel(message.chat_id)
     await merge_bot.handle_command(message, list(context.args or []))
+
+
+async def handle_post_video_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.message
+    if message is None or not _is_authorized_chat(message.chat_id):
+        return
+    transcribe_bot.cancel(message.chat_id)
+    watermark_bot.cancel(message.chat_id)
+    import_bot.cancel(message.chat_id)
+    meme_bot.cancel(message.chat_id)
+    merge_bot.cancel(message.chat_id)
+    await post_video_bot.handle_command(message, list(context.args or []))
+
+
+async def handle_post_video_hyphen_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.message
+    if message is None or not _is_authorized_chat(message.chat_id):
+        return
+    transcribe_bot.cancel(message.chat_id)
+    watermark_bot.cancel(message.chat_id)
+    import_bot.cancel(message.chat_id)
+    meme_bot.cancel(message.chat_id)
+    merge_bot.cancel(message.chat_id)
+    raw = str(message.text or "").strip()
+    parts = raw.split(None, 1)
+    args = parts[1].split() if len(parts) > 1 else []
+    await post_video_bot.handle_command(message, args)
+
+
+async def handle_post_video_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if query is None or query.data is None:
+        return
+    if not _is_authorized_chat(query.message.chat_id if query.message else None):
+        await query.answer("Bạn không có quyền sử dụng nút này.", show_alert=True)
+        return
+    await post_video_bot.handle_callback(query)
 
 
 async def handle_merge_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -2492,6 +2539,8 @@ async def handle_video_message(update: Update, context: ContextTypes.DEFAULT_TYP
     if await meme_bot.handle_video(message):  # 🎭 add mode or captioned /meme
         return
     if await merge_bot.handle_video(message):  # 🎞 merge mode
+        return
+    if await post_video_bot.handle_video(message):  # 🚀 /post-video mode
         return
     if await watermark_bot.handle_video(message):
         return
@@ -2623,6 +2672,10 @@ def register_approval_handler(application: Any) -> None:
     application.add_handler(CommandHandler(watermark_bot.COMMANDS, handle_watermark_command))
     application.add_handler(CommandHandler(watermark_bot.STICKER_COMMANDS, handle_sticker_command))
     application.add_handler(CommandHandler(import_bot.COMMANDS, handle_import_command))
+    application.add_handler(CommandHandler(post_video_bot.COMMANDS, handle_post_video_command))
+    application.add_handler(
+        MessageHandler(filters.Regex(r"(?i)^/post-video(?:@\w+)?(?:\s|$)"), handle_post_video_hyphen_command)
+    )
     application.add_handler(CommandHandler(merge_bot.COMMANDS, handle_merge_command))
     application.add_handler(CommandHandler(schedule_bot.COMMANDS, handle_schedule_command))
     application.add_handler(CommandHandler(schedule_bot.KIDS_COMMANDS, handle_schedule_command))
@@ -2659,6 +2712,9 @@ def register_approval_handler(application: Any) -> None:
     )
     application.add_handler(
         CallbackQueryHandler(handle_merge_callback, pattern=rf"^{merge_bot.CALLBACK_PREFIX}")
+    )
+    application.add_handler(
+        CallbackQueryHandler(handle_post_video_callback, pattern=rf"^{post_video_bot.CALLBACK_PREFIX}")
     )
     application.add_handler(
         CallbackQueryHandler(handle_watermark_callback, pattern=rf"^{watermark_bot.CALLBACK_PREFIX}")
