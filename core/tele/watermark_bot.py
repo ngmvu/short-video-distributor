@@ -98,21 +98,54 @@ async def start_mode(message: Any, mode: str = "remove") -> None:
 
 
 def resolve_local_video(text: str) -> Path | None:
-    """A file name or path pasted in chat → existing .mp4 inside storage/ (None otherwise)."""
+    """A file name in storage/downloads or any local video path pasted in chat → existing Path."""
     raw = text.strip().strip('"').strip("'").strip()
-    if not raw or "\n" in raw or not raw.lower().endswith((".mp4", ".mov", ".webm", ".mkv")):
+    if not raw or "\n" in raw or not raw.lower().endswith((".mp4", ".mov", ".webm", ".mkv", ".m4v")):
         return None
-    candidate = Path(raw)
+    candidate = Path(raw).expanduser()
     if not candidate.is_absolute():
         candidate = DOWNLOADS_DIR / raw
     try:
         resolved = candidate.resolve(strict=True)
     except OSError:
         return None
-    # Only files the bot itself manages: never let chat text point anywhere on disk.
-    if not resolved.is_file() or not resolved.is_relative_to(STORAGE_DIR.resolve()):
+    if not resolved.is_file() or resolved.stat().st_size <= 0:
         return None
     return resolved
+
+
+def _find_local_video_fallback(raw_name: str, size: int) -> Path | None:
+    """When Telegram Cloud Bot API refuses (>20 MB 'File is too big'), try finding the exact file
+    already on this PC (storage/downloads, Desktop, Downloads, Videos, CapCut exports)."""
+    home = Path.home()
+    search_dirs = [
+        DOWNLOADS_DIR,
+        home / "Downloads",
+        home / "Desktop",
+        home / "Videos",
+        home / "Videos" / "CapCut",
+    ]
+    video_exts = {".mp4", ".mov", ".webm", ".mkv", ".m4v"}
+    name_low = Path(raw_name).name.lower() if raw_name else ""
+    by_name: Path | None = None
+    for folder in search_dirs:
+        if not folder.is_dir():
+            continue
+        try:
+            for item in folder.iterdir():
+                if not item.is_file() or item.suffix.lower() not in video_exts:
+                    continue
+                try:
+                    st_size = item.stat().st_size
+                except OSError:
+                    continue
+                if size > 0 and st_size == size:
+                    return item
+                if name_low and item.name.lower() == name_low and by_name is None:
+                    by_name = item
+        except OSError:
+            continue
+    return by_name
 
 
 def _video_attachment(message: Any) -> Any | None:
@@ -237,32 +270,39 @@ async def _run_and_reply(
                         tg_file = await attachment.get_file()
                         await tg_file.download_to_drive(custom_path=local_path)
                     except BadRequest as exc:
+                        local_path.unlink(missing_ok=True)
                         size = int(getattr(attachment, "file_size", 0) or 0)
-                        by_size = (
-                            next(
-                                (
-                                    f
-                                    for f in DOWNLOADS_DIR.glob("*.mp4")
-                                    if f.is_file() and f.stat().st_size == size
-                                ),
-                                None,
+                        found_local = _find_local_video_fallback(raw_name, size)
+                        if found_local is not None:
+                            LOGGER.info(
+                                "Telegram giới hạn tải (>20 MB) → tự tìm thấy file trên máy: %s",
+                                found_local,
                             )
-                            if size > 0 and DOWNLOADS_DIR.is_dir()
-                            else None
-                        )
-                        if by_size is not None:
-                            local_path = by_size
+                            local_path = found_local
+                        elif "file is too big" in str(exc).lower():
+                            raise WatermarkError(
+                                f"Video nặng {size / 1024 / 1024:.0f} MB vượt giới hạn tải trực tiếp qua chat của Telegram (20 MB). "
+                                "Với video CapCut lớn (tới 1 GB), hãy dán trực tiếp đường dẫn file trên máy "
+                                "(vd: E:\\Videos\\clip.mp4) vào ngay đây để bot xử lý!"
+                            ) from exc
                         else:
                             raise
+            # Always place output in storage/downloads when input came from outside storage/downloads
+            DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
+            in_downloads = local_path.resolve().parent == DOWNLOADS_DIR.resolve()
             if veo:
-                output = await asyncio.to_thread(apply_veo_crop, local_path)
+                dst = None if in_downloads else DOWNLOADS_DIR / f"{local_path.stem}-noveo.mp4"
+                output = await asyncio.to_thread(apply_veo_crop, local_path, dst=dst)
                 result = None
             elif subscribe:
-                result = await asyncio.to_thread(cover_logo_with_subscribe, local_path, force=True)
+                dst = None if in_downloads else DOWNLOADS_DIR / f"{local_path.stem}-sub.mp4"
+                result = await asyncio.to_thread(cover_logo_with_subscribe, local_path, dst=dst, force=True)
                 output = result.output
             else:
                 work = cover_logo_with_sticker if sticker else remove_gemini_watermark
-                result = await asyncio.to_thread(work, local_path)
+                suffix = "-sticker" if sticker else "-nologo"
+                dst = None if in_downloads else DOWNLOADS_DIR / f"{local_path.stem}{suffix}.mp4"
+                result = await asyncio.to_thread(work, local_path, dst=dst)
                 output = result.output
         except WatermarkError as exc:
             await _edit(status, f"❌ {html.escape(str(exc))}")
