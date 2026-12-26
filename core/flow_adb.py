@@ -899,10 +899,10 @@ def _grid_tile_signatures(nodes: list[UiNode]) -> list[tuple[str, UiNode]]:
         low = d.lower()
         if any(skip in low for skip in ("tìm kiếm", "tạo", "tải lên", "quay lại", "tuỳ chọn khác", "tùy chọn khác")):
             continue
-        # Grid tiles occupy the middle area (y >= 260, width >= 250, height >= 250)
+        # Grid tiles occupy the middle area (2-, 3-, or 4-column grid: w >= 120, h >= 140)
         w = n.bounds[2] - n.bounds[0]
         h = n.bounds[3] - n.bounds[1]
-        if n.bounds[1] >= 250 and w >= 250 and h >= 250:
+        if n.bounds[1] >= 250 and n.bounds[3] <= 1320 and w >= 120 and h >= 140:
             tiles.append((d, n))
     tiles.sort(key=lambda item: (item[1].bounds[1], item[1].bounds[0]))
     return tiles
