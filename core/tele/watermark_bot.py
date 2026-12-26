@@ -41,8 +41,8 @@ SUBSCRIBE_COMMANDS = ["chedangky", "che_dang_ky", "chesub", "che_sub"]
 MODES = ("remove", "veo", "sticker", "subscribe")
 CALLBACK_PREFIX = "xoalogo:"
 UPLOAD_DIR = STORAGE_DIR / "watermark"
-MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024  # 50 MB limit
-MAX_SEND_BYTES = 50 * 1024 * 1024  # Bot API upload limit
+MAX_DOWNLOAD_BYTES = 1024 * 1024 * 1024  # 1 GB limit (CapCut videos)
+MAX_SEND_BYTES = 50 * 1024 * 1024  # Telegram cloud Bot API send limit
 _waiting: dict[str, str] = {}  # chat_id -> "remove" | "veo" | "sticker"
 _job_lock = asyncio.Lock()
 _background_tasks: set[asyncio.Task[None]] = set()
@@ -54,7 +54,7 @@ PROMPTS = {
     "subscribe": "🔔 <b>Che logo bằng nút ▶ ĐÃ ĐĂNG KÝ 🔔</b> (che góc dưới phải để đăng YouTube, giữ nguyên 1080p)\n",
 }
 PROMPT_TAIL = (
-    "📎 Gửi video vào đây (dạng video hoặc file, tối đa 50 MB),\n"
+    "📎 Gửi video vào đây (dạng video hoặc file, tối đa 1 GB),\n"
     "hoặc gửi tên / đường dẫn file trong <code>storage/downloads</code>.\n"
     "Bấm ✅ Xong khi không cần nữa."
 )
@@ -150,14 +150,21 @@ async def handle_video(message: Any, force: bool = False, mode: str | None = Non
         return False
     caption = str(getattr(message, "caption", "") or "").lower()
     sticker_caption = any(f"/{c}" in caption for c in STICKER_COMMANDS)
-    if not (force or is_waiting(message.chat_id) or sticker_caption or any(f"/{c}" in caption for c in COMMANDS)):
+    subscribe_caption = any(f"/{c}" in caption for c in SUBSCRIBE_COMMANDS)
+    if not (
+        force
+        or is_waiting(message.chat_id)
+        or sticker_caption
+        or subscribe_caption
+        or any(f"/{c}" in caption for c in COMMANDS)
+    ):
         return False
-    mode = mode or ("sticker" if sticker_caption else mode_of(message.chat_id))
+    mode = mode or ("subscribe" if subscribe_caption else ("sticker" if sticker_caption else mode_of(message.chat_id)))
     size = int(getattr(attachment, "file_size", 0) or 0)
     if size > MAX_DOWNLOAD_BYTES:
         await message.reply_text(
-            f"⚠️ Video {size / 1024 / 1024:.0f} MB, vượt giới hạn 50 MB bot được tải về. "
-            "Hãy gửi tên file trong <code>storage/downloads</code> thay vì gửi video.",
+            f"⚠️ Video {size / 1024 / 1024:.0f} MB, vượt giới hạn 1 GB. "
+            "Hãy gửi tên hoặc đường dẫn file trên máy (vd: trong <code>storage/downloads</code>).",
             parse_mode=ParseMode.HTML,
         )
         return True
@@ -285,12 +292,17 @@ async def _run_and_reply(
             f"độ khớp {result.score:.2f}).\n📁 <code>{html.escape(str(rel))}</code>"
         )
     await _edit(status, summary)
-    if output.stat().st_size > MAX_SEND_BYTES:
-        await message.reply_text("ℹ️ File lớn hơn 50 MB nên không gửi qua Telegram được, lấy ở đường dẫn trên.")
-        return
     markup = markup_for(output) if markup_for else None
     if markup is None and is_waiting(message.chat_id):
         markup = _done_markup(mode_of(message.chat_id))
+    if output.stat().st_size > MAX_SEND_BYTES:
+        await message.reply_text(
+            f"ℹ️ Video đầu ra nặng {output.stat().st_size / 1024 / 1024:.1f} MB (> 50 MB giới hạn gửi lại của Telegram) "
+            f"nên đã lưu tại <code>{html.escape(str(rel))}</code>. Bạn vẫn bấm các nút bên dưới để viết caption / đăng YouTube trực tiếp 👇",
+            parse_mode=ParseMode.HTML,
+            reply_markup=markup,
+        )
+        return
     icon = "🔔" if subscribe else ("🐒" if sticker else ("✂️" if veo else "🧽"))
     try:
         await send_video_file(

@@ -17,7 +17,7 @@ from core.config import ROOT_DIR, STORAGE_DIR, get_setting
 from core.storage import write_json_atomic
 
 LOGGER = logging.getLogger(__name__)
-MAX_DOWNLOAD_BYTES = 500 * 1024 * 1024
+MAX_DOWNLOAD_BYTES = 1024 * 1024 * 1024
 DOWNLOAD_DIR = STORAGE_DIR / "downloads" / "transcription_sources"
 TRANSCRIPT_DIR = STORAGE_DIR / "transcripts"
 

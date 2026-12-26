@@ -26,7 +26,7 @@ from core.transcription import TRANSCRIPT_DIR, load_whisper_model, transcribe_me
 LOGGER = logging.getLogger("short_video_distributor.thoai_hot")
 
 DOWNLOAD_DIR = STORAGE_DIR / "downloads" / "link_transcribe"
-MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024
+MAX_DOWNLOAD_BYTES = 1024 * 1024 * 1024
 MAX_LINKS_PER_REQUEST = 10
 TELEGRAM_TEXT_LIMIT = 3900
 # TikTok exposes the post's linked "sound" (often background music) as format_id "audio";
@@ -236,7 +236,7 @@ def download_video(url: str, download_dir: Path) -> tuple[Path, dict[str, Any]]:
         guess = Path(ydl.prepare_filename(info)).with_suffix(".mp4")
         path = guess if guess.is_file() else None
     if path is None or path.stat().st_size == 0:
-        raise TranscribeError("Video vượt giới hạn dung lượng (200 MB) hoặc tải về bị rỗng.")
+        raise TranscribeError("Video vượt giới hạn dung lượng (1 GB) hoặc tải về bị rỗng.")
     LOGGER.info(
         "Đã tải video %s: format=%s, %.1f MB → %s",
         url, info.get("format_id"), path.stat().st_size / 1024 / 1024, path.name,

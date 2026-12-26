@@ -168,7 +168,7 @@ def panel_text(session: dict[str, Any], note: str = "") -> str:
     use_yt = bool(session.get("use_yt_intro"))
     lines = [
         "🎞 <b>Ghép video (xuất chuẩn 1080p)</b>",
-        "Gửi lần lượt từ <b>2 video trở lên</b> (dạng video/file ≤ 50 MB, hoặc dán tên/đường dẫn file "
+        "Gửi lần lượt từ <b>2 video trở lên</b> (dạng video/file ≤ 1 GB, hoặc dán tên/đường dẫn file "
         "trong <code>storage/downloads</code>). Bot ghép theo đúng thứ tự bạn gửi và giữ chuẩn <b>1080×1920</b>.",
         "",
     ]
@@ -348,7 +348,7 @@ async def handle_video(message: Any) -> bool:
     size = int(getattr(attachment, "file_size", 0) or 0)
     if size > watermark_bot.MAX_DOWNLOAD_BYTES:
         await message.reply_text(
-            f"⚠️ Video {size / 1024 / 1024:.0f} MB vượt giới hạn 50 MB bot tải được. "
+            f"⚠️ Video {size / 1024 / 1024:.0f} MB vượt giới hạn 1 GB. "
             "Hãy dán đường dẫn file trên máy thay vì gửi trực tiếp."
         )
         return True

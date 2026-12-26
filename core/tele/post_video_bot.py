@@ -51,7 +51,7 @@ _background_tasks: set[asyncio.Task[None]] = set()
 
 PROMPT = (
     "🚀 <b>Đăng video nhanh (/post-video)</b>\n"
-    "Gửi video vào đây (dạng video hoặc file, tối đa 50 MB),\n"
+    "Gửi video vào đây (dạng video hoặc file, tối đa 1 GB),\n"
     "hoặc dán đường dẫn / tên file trong <code>storage/downloads</code>.\n\n"
     "Bot sẽ tự động:\n"
     "1️⃣ Tải về &amp; <b>che logo</b> bằng nhãn dán\n"
@@ -278,7 +278,7 @@ async def handle_video(message: Any) -> bool:
     size = int(getattr(attachment, "file_size", 0) or 0)
     if size > watermark_bot.MAX_DOWNLOAD_BYTES:
         await message.reply_text(
-            f"⚠️ Video {size / 1024 / 1024:.0f} MB vượt giới hạn 50 MB bot tải về. "
+            f"⚠️ Video {size / 1024 / 1024:.0f} MB vượt giới hạn 1 GB. "
             "Hãy dán đường dẫn file trên máy sau lệnh /post-video."
         )
         return True
@@ -290,7 +290,15 @@ async def handle_video(message: Any) -> bool:
     except Exception as exc:  # noqa: BLE001
         LOGGER.exception("Tải video /post-video từ Telegram thất bại.")
         video.unlink(missing_ok=True)
-        await _edit(status, f"❌ Không tải được video: {html.escape(str(exc)[:300])}")
+        err_msg = str(exc)
+        if "file is too big" in err_msg.lower():
+            await _edit(
+                status,
+                f"⚠️ Video {size / 1024 / 1024:.0f} MB vượt giới hạn tải trực tiếp qua chat của Telegram (~20 MB).\n"
+                "👉 Với video CapCut lớn (tới <b>1 GB</b>), hãy dán <b>đường dẫn file trên máy</b> sau lệnh <code>/post-video</code>.",
+            )
+        else:
+            await _edit(status, f"❌ Không tải được video: {html.escape(err_msg[:300])}")
         return True
     clean_title = ""
     if caption and not triggered_by_caption:

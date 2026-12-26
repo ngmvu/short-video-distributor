@@ -217,7 +217,7 @@ app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Strict",
     SESSION_COOKIE_SECURE=False,
-    MAX_CONTENT_LENGTH=512 * 1024 * 1024,
+    MAX_CONTENT_LENGTH=1024 * 1024 * 1024,
 )
 
 _process_lock = threading.Lock()

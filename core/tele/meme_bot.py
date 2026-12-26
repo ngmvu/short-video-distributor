@@ -31,7 +31,7 @@ from core import publish_schedule as ps
 LOGGER = logging.getLogger("short_video_distributor.meme_bot")
 COMMANDS = ["meme", "kho_meme"]
 CALLBACK_PREFIX = "meme:"
-MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024
+MAX_DOWNLOAD_BYTES = 1024 * 1024 * 1024
 PICKER_LIMIT = 30
 _waiting: dict[str, str] = {}  # chat_id -> id of the meme added last ("" = none yet)
 
@@ -186,7 +186,7 @@ async def handle_video(message: Any) -> bool:
         return False
     size = int(getattr(attachment, "file_size", 0) or 0)
     if size > MAX_DOWNLOAD_BYTES:
-        await message.reply_text(f"⚠️ Meme {size / 1024 / 1024:.0f} MB vượt giới hạn 50 MB bot tải được.")
+        await message.reply_text(f"⚠️ Meme {size / 1024 / 1024:.0f} MB vượt giới hạn 1 GB.")
         return True
     caption = ml.clean_name(str(getattr(message, "caption", "") or ""))
     file_name = Path(str(getattr(attachment, "file_name", "") or "")).stem
