@@ -247,8 +247,8 @@ def build_kids_caption_prompt(video: Path, transcript: dict[str, Any], out_file:
     timed = transcript_text(transcript.get("segments") or []) or "(video không có lời thoại rõ ràng)"
     duration = float(transcript.get("duration") or 0)
     return (
-        f"Bạn là người viết tiêu đề & mô tả YouTube Shorts THIẾU NHI (Made for Kids) cho dự án tại `{ROOT_DIR}`.\n"
-        f"Chủ kênh vừa import 1 video thiếu nhi (tên file: `{Path(video).name}`"
+        f"Bạn là người viết tiêu đề & mô tả YouTube THIẾU NHI (Made for Kids — kênh Hoạt Hình Cổ Tích Việt Nam 3D / Thiếu Nhi) cho dự án tại `{ROOT_DIR}`.\n"
+        f"Chủ kênh vừa import 1 video thiếu nhi / truyện cổ tích (tên file: `{Path(video).name}`"
         + (f", tiêu đề tạm: {title}" if title else "")
         + (f", dài {duration:.1f} giây" if duration else "")
         + ").\n"
@@ -256,19 +256,33 @@ def build_kids_caption_prompt(video: Path, transcript: dict[str, Any], out_file:
         f"{timed}\n\n"
         f"Video nằm tại `{Path(video).resolve()}`.\n\n"
         "0. " + _edit_instructions(kids=True) +
-        "1. Nếu lời thoại/nội dung bằng tiếng Anh thì viết hoàn toàn bằng tiếng Anh đơn giản; nếu tiếng Việt thì viết tiếng Việt.\n"
-        "2. Nội dung an toàn tuyệt đối cho trẻ em, ấm áp, hướng tới PHỤ HUYNH (không kêu gọi trẻ em bấm đăng ký/bình luận).\n"
-        "3. Video thiếu nhi CHỈ đăng YouTube (Made for Kids) — KHÔNG viết cho Facebook hay TikTok.\n"
-        f"4. CHỈ dùng `write_file` (Overwrite=true) ghi 1 JSON object hợp lệ vào `{out_file}`:\n"
+        "1. HÃY XEM TRỰC TIẾP VIDEO (dùng `read_file`) kết hợp lời thoại để nhận diện chính xác tên truyện cổ tích / nhân vật / bối cảnh trong video.\n"
+        "2. **MẪU CHUẨN CHO TRUYỆN CỔ TÍCH / HOẠT HÌNH 3D TIẾNG VIỆT** (giống hệt video mẫu của kênh):\n"
+        "   • Ví dụ tiêu đề chuẩn (<= 100 ký tự, KHÔNG gắn `#Shorts` nếu video ngang hoặc dài > 60s):\n"
+        "     `Sơn Tinh Thủy Tinh | Đại Chiến Thần Núi Và Thần Biển | Hoạt Hình Cổ Tích Việt Nam 3D`\n"
+        "     → Cấu trúc: `<Tên Truyện Cổ Tích> | <Điểm Nhấn Kịch Tính / Bài Học Chính> | Hoạt Hình Cổ Tích Việt Nam 3D`\n"
+        "   • Ví dụ mô tả (`caption`) chuẩn gồm 2 đoạn:\n"
+        "     `Phim hoạt hình cổ tích 3D: SƠN TINH THỦY TINH - ĐẠI CHIẾN THẦN NÚI VÀ THẦN BIỂN.`\n\n"
+        "     `Khám phá truyền thuyết kén rể kỳ diệu dưới thời Vua Hùng Vương thứ 18, cuộc so tài kinh thiên động địa giữa Thần Núi Tản Viên (Sơn Tinh) dâng non chặn lũ và Thần Biển (Thủy Tinh) hô mưa gọi gió dâng nước. Câu chuyện biểu trưng cho ý chí kiên cường chống chọi bão lũ của tổ tiên ta từ ngàn đời nay.`\n"
+        "   • Ví dụ hashtags chuẩn:\n"
+        "     `#SonTinhThuyTinh #CoTichVietNam #PhimHoatHinh3D #TruyenThuyet` (chỉ thêm `#Shorts` nếu là video dọc ngắn <= 60s).\n"
+        "   (Nếu video là clip bé `@baby` ngắn bằng tiếng Anh không phải cổ tích Việt Nam thì viết tiếng Anh ngắn gọn, ấm áp cho phụ huynh kèm `#Shorts #kidsstories`.)\n"
+        "3. Nội dung an toàn tuyệt đối cho trẻ em (Made for Kids), ấm áp, giáo dục, KHÔNG kêu gọi trẻ em bấm đăng ký/bình luận.\n"
+        "4. Video thiếu nhi CHỈ đăng YouTube kênh Kids — KHÔNG viết cho Facebook hay TikTok.\n"
+        f"5. CHỈ dùng `write_file` (Overwrite=true) ghi 1 JSON object hợp lệ vào `{out_file}`:\n"
         "   {\n"
-        '     "title": "<tiêu đề Shorts thiếu nhi ngắn gọn, dễ thương <= 85 ký tự>",\n'
+        '     "title": "<Tên Truyện | Điểm Nhấn | Hoạt Hình Cổ Tích Việt Nam 3D (<= 100 ký tự)>",\n'
         '     "summary": "<1 câu tóm tắt bài học / câu chuyện>",\n'
         '     "edit": {"logo": "gemini|veo|none"},\n'
         '     "social_posts": {\n'
-        '       "youtube": {"title": "<tiêu đề Shorts <= 90 ký tự, có #Shorts>", "caption": "<1-2 câu ấm áp dành cho phụ huynh + emoji>", "hashtags": "#Shorts #kidsstories #toddler #goodhabits (hoặc #Shorts #thieunhi #chobe nếu tiếng Việt)"}\n'
+        '       "youtube": {\n'
+        '         "title": "<Tên Truyện | Điểm Nhấn | Hoạt Hình Cổ Tích Việt Nam 3D (<= 100 ký tự)>",\n'
+        '         "caption": "Phim hoạt hình cổ tích 3D: <TÊN TRUYỆN IN HOA> - <ĐIỂM NHẤN IN HOA>.\\n\\n<2-3 câu hấp dẫn tóm tắt cốt truyện và ý nghĩa nhân văn>",\n'
+        '         "hashtags": "#<TenTruyen> #CoTichVietNam #PhimHoatHinh3D #TruyenThuyet"\n'
+        '       }\n'
         "     }\n"
         "   }\n"
-        "5. QUAN TRỌNG: KHÔNG chạy lệnh terminal (`run_command`). Bot Telegram đang chờ file JSON đó."
+        "6. QUAN TRỌNG: KHÔNG chạy lệnh terminal (`run_command`). Bot Telegram đang chờ file JSON đó."
     )
 
 

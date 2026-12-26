@@ -1,6 +1,8 @@
 """YouTube Shorts Data API v3 upload, Shorts title builder, and OAuth health check."""
 from __future__ import annotations
 
+import json
+import subprocess
 from datetime import timezone
 from pathlib import Path
 from typing import Any
@@ -115,6 +117,27 @@ def resolve_youtube_made_for_kids(explicit: bool | str | None = None) -> bool:
     return str(raw).strip().lower() not in {"0", "false", "no", "off"}
 
 
+def _probe_video_shape(video_path: Path) -> tuple[int, int, float]:
+    """Return (width, height, duration_seconds) via ffprobe, or (0, 0, 0.0) on error."""
+    try:
+        out = subprocess.run(
+            [
+                "ffprobe", "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream=width,height:format=duration",
+                "-of", "json", str(video_path),
+            ],
+            capture_output=True, text=True, check=True, timeout=30,
+        ).stdout
+        data = json.loads(out)
+        streams = data.get("streams") or [{}]
+        w = int(streams[0].get("width") or 0)
+        h = int(streams[0].get("height") or 0)
+        dur = float((data.get("format") or {}).get("duration") or 0.0)
+        return w, h, dur
+    except Exception:  # noqa: BLE001
+        return 0, 0, 0.0
+
+
 def upload_video(
     video_path: Path,
     title: str,
@@ -158,9 +181,18 @@ def upload_video(
         raise GoogleAuthError("YouTube credentials are invalid or expired.")
 
     clean_tags = parse_hashtags(tags)
-    yt_title = build_youtube_shorts_title(title or video_path.stem, clean_tags, max_length=100)
-    yt_description = _append_tags(description, [*clean_tags, "Shorts"])
+    w, h, dur = _probe_video_shape(video_path)
+    is_regular_video = (w > h and w > 0) or dur > 65.0
     self_declared_kids = resolve_youtube_made_for_kids(made_for_kids)
+    if is_regular_video:
+        yt_title = (title or video_path.stem).strip()[:100]
+        yt_description = _append_tags(description, clean_tags)
+        yt_tags = list(dict.fromkeys(clean_tags))
+    else:
+        yt_title = build_youtube_shorts_title(title or video_path.stem, clean_tags, max_length=100)
+        yt_description = _append_tags(description, [*clean_tags, "Shorts"])
+        yt_tags = list(dict.fromkeys([*clean_tags, "Shorts"]))
+    category_id = "1" if self_declared_kids else "23"
     youtube = build("youtube", "v3", credentials=credentials, cache_discovery=False)
     request = youtube.videos().insert(
         part="snippet,status",
@@ -168,8 +200,8 @@ def upload_video(
             "snippet": {
                 "title": yt_title,
                 "description": yt_description,
-                "tags": list(dict.fromkeys([*clean_tags, "Shorts"])),
-                "categoryId": "23",
+                "tags": yt_tags,
+                "categoryId": category_id,
             },
             "status": {
                 "privacyStatus": "private" if publish_at else "public",
@@ -194,7 +226,11 @@ def upload_video(
     return {
         "success": True,
         "id": video_id,
-        "url": f"https://www.youtube.com/shorts/{video_id}",
+        "url": (
+            f"https://www.youtube.com/watch?v={video_id}"
+            if is_regular_video
+            else f"https://www.youtube.com/shorts/{video_id}"
+        ),
         **({"channel": channel} if channel == YOUTUBE_CHANNEL_KIDS else {}),
         **({"scheduled_for": publish_at.isoformat()} if publish_at else {}),
     }

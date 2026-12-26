@@ -192,13 +192,14 @@ def _logo_buttons(token: str) -> list[InlineKeyboardButton]:
         InlineKeyboardButton("🧽 Xóa logo ✦", callback_data=f"{CALLBACK_PREFIX}logo:{token}"),
         InlineKeyboardButton("✂️ Xóa logo Veo", callback_data=f"{CALLBACK_PREFIX}veo:{token}"),
         InlineKeyboardButton("🐒 Che logo", callback_data=f"{CALLBACK_PREFIX}stk:{token}"),
+        InlineKeyboardButton("🔔 Che Đăng ký", callback_data=f"{CALLBACK_PREFIX}sub:{token}"),
     ]
 
 
 def _caption_buttons(token: str) -> list[InlineKeyboardButton]:
     return [
-        InlineKeyboardButton("🎙 Tách giọng → 🤖 Antigravity caption", callback_data=f"{CALLBACK_PREFIX}agc:{token}"),
-        InlineKeyboardButton("✨ Gemini xem video", callback_data=f"{CALLBACK_PREFIX}cap:{token}"),
+        InlineKeyboardButton("🎙 Antigravity caption", callback_data=f"{CALLBACK_PREFIX}agc:{token}"),
+        InlineKeyboardButton("📖 Caption Cổ Tích (Kids YT)", callback_data=f"{CALLBACK_PREFIX}agk:{token}"),
     ]
 
 
@@ -854,12 +855,19 @@ async def handle_callback(query: Any) -> None:
         except BadRequest:
             pass
         return
-    if action in {"logo", "veo", "stk"}:
-        mode = "sticker" if action == "stk" else ("veo" if action == "veo" else "remove")
+    if action in {"logo", "veo", "stk", "sub"}:
+        mode = (
+            "subscribe" if action == "sub"
+            else ("sticker" if action == "stk" else ("veo" if action == "veo" else "remove"))
+        )
         notice = (
-            "🐒 Đang che logo bằng nhãn dán…"
-            if mode == "sticker"
-            else ("✂️ Đang xóa logo Veo ở đáy…" if mode == "veo" else "🧽 Đang xóa logo ✦…")
+            "🔔 Đang che logo bằng nút ▶ Đăng ký…"
+            if mode == "subscribe"
+            else (
+                "🐒 Đang che logo bằng nhãn dán…"
+                if mode == "sticker"
+                else ("✂️ Đang xóa logo Veo ở đáy…" if mode == "veo" else "🧽 Đang xóa logo ✦…")
+            )
         )
         await query.answer(notice)
         watermark_bot.start_job(
@@ -896,7 +904,7 @@ async def handle_callback(query: Any) -> None:
     if action in {"pub", "sch"} and not entry.get("social_posts"):
         await _caption_then(query, action, token, entry)
         return
-    if action in {"pubk", "schk"} and not (entry.get("kids_posts") or entry.get("social_posts")):
+    if action in {"pubk", "schk"} and not entry.get("kids_posts"):
         await _caption_then(query, action, token, entry)
         return
     if action in {"sch", "schk", "pv"} or action.startswith(("at_", "ok_", "atk_", "okk_")):
@@ -918,6 +926,11 @@ async def handle_callback(query: Any) -> None:
         await query.answer("🎙 Đang tách giọng → 🤖 Antigravity viết caption…")
         _busy.add(token)
         _spawn(_ag_captions(query.message, token))
+        return
+    if action == "agk":
+        await query.answer("📖 Đang gửi video sang 🤖 Antigravity xem & viết caption Cổ Tích (Kids YT)…")
+        _busy.add(token)
+        _spawn(_ag_captions(query.message, token, kids=True))
         return
     if action == "cap":
         await query.answer("✨ Gemini đang viết caption…")
