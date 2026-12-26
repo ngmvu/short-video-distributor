@@ -1324,6 +1324,73 @@ def _attach_product_image_native(serial: str, remote_filename: str) -> bool:
     return True
 
 
+def _attach_library_images_native(serial: str, count: int) -> int:
+    """Attach the newest `count` uploaded product images from Flow's Library -> Hình ảnh (no re-upload)."""
+    target_count = max(0, int(count))
+    if target_count <= 0:
+        return 0
+
+    attached = 0
+    for idx in range(target_count):
+        lib_nodes = _open_library_sheet_native(serial)
+        if not lib_nodes:
+            LOGGER.warning("⚠️ [ADB %s] Không mở được Thư viện để lấy ảnh sản phẩm #%d.", serial, idx + 1)
+            break
+
+        # Switch category dropdown to Hình ảnh / Images so generated videos don't shift indices
+        cat_btn = next(
+            (n for n in lib_nodes if "danh mục" in n.content_desc.lower() or "category" in n.content_desc.lower()),
+            None,
+        )
+        if cat_btn is not None:
+            cat_desc_low = cat_btn.content_desc.lower()
+            if "hình ảnh" not in cat_desc_low and "image" not in cat_desc_low:
+                _tap(serial, *cat_btn.center)
+                time.sleep(1.2)
+                c_nodes = dump_ui_nodes(serial)
+                img_cat = next(
+                    (
+                        n
+                        for n in c_nodes
+                        if ("hình ảnh" in n.content_desc.lower() or "image" in n.content_desc.lower())
+                        and "hình đại diện" not in n.content_desc.lower()
+                        and "avatar" not in n.content_desc.lower()
+                    ),
+                    None,
+                )
+                if img_cat is not None:
+                    _tap(serial, *img_cat.center)
+                    time.sleep(1.6)
+                    lib_nodes = dump_ui_nodes(serial)
+
+        tiles = [
+            n
+            for n in lib_nodes
+            if n.clickable
+            and n.bounds[1] >= 280
+            and (n.bounds[2] - n.bounds[0]) >= 170
+            and (n.bounds[3] - n.bounds[1]) >= 170
+            and not n.content_desc
+        ]
+        tiles.sort(key=lambda n: (n.bounds[1], n.bounds[0]))
+        if idx >= len(tiles):
+            LOGGER.warning(
+                "⚠️ [ADB %s] Chỉ thấy %d ảnh trong Thư viện -> Hình ảnh (cần ảnh #%d).",
+                serial,
+                len(tiles),
+                idx + 1,
+            )
+            break
+
+        LOGGER.info("🖼️ [ADB %s] Chọn ảnh sản phẩm #%d/%d từ Thư viện Flow...", serial, idx + 1, target_count)
+        _tap(serial, *tiles[idx].center)
+        time.sleep(1.8)
+        attached += 1
+
+    _close_library_sheet_native(serial)
+    return attached
+
+
 def _generate_one_scene_adb_sync(
     serial: str,
     package: str,
@@ -1342,6 +1409,8 @@ def _generate_one_scene_adb_sync(
     project_name_hint: str,
     character_tags: list[str] | None = None,
     product_image_names: list[str] | None = None,
+    library_image_count: int = 0,
+    uploaded_product_count_out: list[int] | None = None,
 ) -> Path:
     """Synchronous ADB workflow for one scene (run via asyncio.to_thread)."""
     before_files = _list_remote_mp4s(serial)
@@ -1381,9 +1450,16 @@ def _generate_one_scene_adb_sync(
         for tag in dict.fromkeys(t.strip() for t in (character_tags or []) if t.strip()):
             if not tag.lower().startswith("@voice"):
                 _attach_character_native(serial, tag)
-        for img_name in dict.fromkeys(n.strip() for n in (product_image_names or []) if n.strip()):
-            _attach_product_image_native(serial, img_name)
-        if character_tags or product_image_names:
+        if library_image_count > 0:
+            _attach_library_images_native(serial, library_image_count)
+        else:
+            uploaded_now = 0
+            for img_name in dict.fromkeys(n.strip() for n in (product_image_names or []) if n.strip()):
+                if _attach_product_image_native(serial, img_name):
+                    uploaded_now += 1
+            if uploaded_product_count_out is not None and uploaded_now > 0:
+                uploaded_product_count_out.append(uploaded_now)
+        if character_tags or product_image_names or library_image_count > 0:
             nodes = dump_ui_nodes(serial)
     else:
         wait_s = max(5, min(prompt_wait_s, 60)) if prompt_wait_s > 0 else 5
@@ -1604,6 +1680,7 @@ async def generate_video_clips_adb(
     )
 
     try:
+        flow_library_product_count = 0
         for s_num in missing_scene_nums:
             scene_characters: list[str] = []
             if mode == "combined" or not scenes:
@@ -1637,6 +1714,9 @@ async def generate_video_clips_adb(
             current_prompt = prompt
             clip: Path | None = None
             for rewrite_attempt in range(max_policy_rewrites + 1):
+                uploaded_tracker: list[int] = []
+                use_library_count = flow_library_product_count if flow_library_product_count > 0 else 0
+                use_upload_names = [] if use_library_count > 0 else pushed_product_names
                 try:
                     clip = await asyncio.to_thread(
                         _generate_one_scene_adb_sync,
@@ -1655,10 +1735,16 @@ async def generate_video_clips_adb(
                         output_count=flow_settings.output_count,
                         project_name_hint=project_name_hint,
                         character_tags=scene_characters,
-                        product_image_names=pushed_product_names,
+                        product_image_names=use_upload_names,
+                        library_image_count=use_library_count,
+                        uploaded_product_count_out=uploaded_tracker,
                     )
+                    if uploaded_tracker:
+                        flow_library_product_count = max(flow_library_product_count, uploaded_tracker[-1])
                     break
                 except (FlowPolicyViolationError, FlowGenerationFailedError) as gen_exc:
+                    if uploaded_tracker:
+                        flow_library_product_count = max(flow_library_product_count, uploaded_tracker[-1])
                     if rewrite_attempt >= max_policy_rewrites:
                         raise
                     LOGGER.warning(
