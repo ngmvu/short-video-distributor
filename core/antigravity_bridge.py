@@ -780,11 +780,11 @@ def build_showcase_script_prompt(
 
     if is_ugc:
         identity_rules = (
-            f"   - Khung hình KHÔNG LỘ MẶT (`chin-down framing with face cropped out above the chin`): "
-            f"KHÔNG dùng tag `{character}` và KHÔNG mô tả khuôn mặt/mắt/tóc, chỉ gọi `the wearer` (vóc dáng {'nam' if character == '@male' else 'nữ'}).\n"
+            f"   - Nhân vật: `{character}` (LUÔN ghi rõ `{character}` trong cả Cảnh 1 và Cảnh 2 để đồng bộ vóc dáng/làn da), "
+            f"nhưng khung hình KHÔNG LỘ MẶT (`chin-down framing with face cropped out above the chin`).\n"
             f"   - TUYỆT ĐỐI KHÔNG nhắc tên thương hiệu/logo trên ảnh (SEIXIDO, ZONEF...), KHÔNG dùng từ `model`, `celebrity`, `influencer`.\n"
             f"   - Cấu trúc chuẩn 55–80 từ tiếng Anh mỗi cảnh:\n"
-            f"     `Vertical 9:16 candid handheld smartphone shot, chin-down framing with face cropped out above the chin, in a softly lit modern elevator lobby with warm overhead lighting. Keeping the exact <chất vải + màu + cổ áo + chi tiết> from the uploaded product images, paired with dark trousers and a subtle wristwatch. [0s-{half}s]: ... [{half}s-{dur}s]: ... Natural handheld motion, natural ambient sound only, no spoken words. Clean image, no text, no watermarks.`\n"
+            f"     `Vertical 9:16 candid handheld smartphone shot, chin-down framing with face cropped out above the chin, in a softly lit modern elevator lobby with warm overhead lighting. Keeping the exact {character} wearing the exact <chất vải + màu + cổ áo + chi tiết> from the uploaded product images, paired with dark trousers and a subtle wristwatch. [0s-{half}s]: {character} ... [{half}s-{dur}s]: {character} ... Natural handheld motion, natural ambient sound only, no spoken words. Clean image, no text, no watermarks.`\n"
         )
     else:
         identity_rules = (

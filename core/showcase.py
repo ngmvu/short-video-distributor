@@ -227,8 +227,7 @@ def build_showcase_idea_dict(
     comment_hook = str(parsed.get("comment_hook") or "").strip()
 
     is_ugc = use_style == STYLE_UGC_NECKDOWN
-    scene_chars = [] if is_ugc else [char_tag]
-    scene_label_who = "UGC cận vải" if is_ugc else char_tag
+    scene_label_who = f"UGC cận vải {char_tag}" if is_ugc else char_tag
     description_parts = [part for part in (caption, hashtags, comment_hook) if part]
     return {
         "remake_mode": SHOWCASE_MODE,
@@ -238,7 +237,7 @@ def build_showcase_idea_dict(
         "tiktok_caption": caption,
         "hashtags": hashtags,
         "comment_hook": comment_hook,
-        "character_tag": "" if is_ugc else char_tag,
+        "character_tag": char_tag,
         "showcase_style": use_style,
         "duration_seconds": dur * 2,
         "product_images": [str(p.resolve()) for p in valid_paths],
@@ -248,7 +247,7 @@ def build_showcase_idea_dict(
                 "scene_title": f"Cảnh 1 ({dur}s) — Mở đầu {scene_label_who}",
                 "duration": f"{dur}s",
                 "duration_seconds": dur,
-                "characters": list(scene_chars),
+                "characters": [char_tag],
                 "voice": "",
                 "dialogue": "",
                 "prompt": p1,
@@ -259,7 +258,7 @@ def build_showcase_idea_dict(
                 "scene_title": f"Cảnh 2 ({dur}s) — Nối tiếp {scene_label_who}",
                 "duration": f"{dur}s",
                 "duration_seconds": dur,
-                "characters": list(scene_chars),
+                "characters": [char_tag],
                 "voice": "",
                 "dialogue": "",
                 "prompt": p2,

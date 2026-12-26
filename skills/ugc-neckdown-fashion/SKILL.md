@@ -15,9 +15,9 @@ Create a 2-scene silent vertical 9:16 video script for Google Flow / Veo (`6s` o
 
 ## Core Rules
 
-1. **Framing (CRITICAL)**:
+1. **Framing & Character Consistency (CRITICAL)**:
    - Always use `Vertical 9:16 candid handheld smartphone shot, chin-down framing with face cropped out above the chin`.
-   - Never show or describe a face, eyes, hair, celebrity, or "fashion model". Refer simply to `the wearer` (and keep gender-appropriate build/styling matching `@male` or `@female` selection without showing the face).
+   - Always include the selected character tag (`@male` or `@female`) in both Scene 1 and Scene 2 so Google Flow keeps consistent body build, hands, and skin tone across scenes, while keeping the camera framed strictly from the chin down (face cropped out above the chin). Never describe eyes, facial expressions, hair, celebrities, or "fashion model".
 2. **Lighting & Setting (Real UGC Feel)**:
    - Realistic indoor lighting: softly lit modern elevator lobby, apartment hallway, minimalist dressing room, or warm-lit cafe corner with natural overhead light casting gentle shadows across the fabric weave/texture.
    - Avoid artificial studio gloss or over-stylized editorial language.
@@ -36,5 +36,5 @@ Create a 2-scene silent vertical 9:16 video script for Google Flow / Veo (`6s` o
 ## Example Prompt (Scene 1 — 8s)
 
 ```text
-Vertical 9:16 candid handheld smartphone shot, chin-down framing with face cropped out above the chin, in a softly lit modern elevator lobby with warm overhead lighting. Keeping the exact light beige knit polo shirt with ribbed collar, subtle red-and-black inner placket trim, and fine knit weave from the uploaded product images, paired with dark trousers and a silver steel wristwatch. [0s-4s]: Camera holds a slightly high-angle close-up as the wearer gently adjusts the collar placket and shifts shoulders slightly so the warm light highlights the soft knit texture and drape. [4s-8s]: The wearer lowers the hand with the silver wristwatch near the hip and turns gently to show the neat ribbed hem and tailored fit. Natural handheld motion, natural ambient sound only, no spoken words. Clean image, no text, no watermarks.
+Vertical 9:16 candid handheld smartphone shot, chin-down framing with face cropped out above the chin, in a softly lit modern elevator lobby with warm overhead lighting, keeping the exact same @male and the light beige knit polo shirt with ribbed collar, subtle red-and-black inner placket trim, and fine knit weave from the uploaded product images, paired with dark trousers and a silver steel wristwatch. [0s-4s]: Camera holds a slightly high-angle close-up as @male gently adjusts the collar placket and shifts shoulders slightly so the warm light highlights the soft knit texture and drape. [4s-8s]: @male lowers the hand with the silver wristwatch near the hip and turns gently to show the neat ribbed hem and tailored fit. Natural handheld motion, natural ambient sound only, no spoken words. Clean image, no text, no watermarks.
 ```
