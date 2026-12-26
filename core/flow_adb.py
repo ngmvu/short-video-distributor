@@ -732,8 +732,23 @@ def _list_remote_mp4s(serial: str) -> dict[str, int]:
     return files
 
 
+def _cleanup_product_images_on_device(serial: str) -> None:
+    """Delete temporary flow_ref_* product images from the phone and clear stale MediaStore entries."""
+    _run_adb(["shell", "rm -f /storage/emulated/0/Download/flow_ref_*"], serial=serial, timeout=10.0)
+    _run_adb(
+        [
+            "shell",
+            'content delete --uri content://media/external/images/media --where "_display_name LIKE \'flow_ref_%\'"',
+        ],
+        serial=serial,
+        timeout=10.0,
+    )
+    LOGGER.info("🧹 [ADB %s] Đã dọn sạch ảnh sản phẩm tạm (flow_ref_*) trên điện thoại.", serial)
+
+
 def _push_product_images_to_device(serial: str, image_paths: list[str]) -> list[str]:
-    """Push uploaded product reference images to the phone's Download folder and scan media."""
+    """Replace old flow_ref_* files on the phone with the current Telegram product images and scan media."""
+    _cleanup_product_images_on_device(serial)
     pushed: list[str] = []
     for raw in image_paths:
         src = Path(raw)
@@ -742,6 +757,8 @@ def _push_product_images_to_device(serial: str, image_paths: list[str]) -> list[
         remote = f"/storage/emulated/0/Download/flow_ref_{src.name}"
         proc = _run_adb(["push", str(src), remote], serial=serial, timeout=30.0)
         if proc.returncode == 0:
+            # Update mtime to NOW so the newly pushed photo always sorts first in Android 'Gần đây'
+            _run_adb(["shell", f'touch "{remote}"'], serial=serial, timeout=10.0)
             _run_adb(
                 [
                     "shell",
@@ -756,7 +773,7 @@ def _push_product_images_to_device(serial: str, image_paths: list[str]) -> list[
                 timeout=10.0,
             )
             pushed.append(remote)
-            LOGGER.info("📸 [ADB %s] Đã đẩy ảnh sản phẩm lên điện thoại: %s", serial, remote)
+            LOGGER.info("📸 [ADB %s] Đã đẩy ảnh sản phẩm mới lên điện thoại: %s", serial, remote)
     return pushed
 
 
@@ -1533,7 +1550,7 @@ async def generate_video_clips_adb(
                 max_attach = max(1, int(os.getenv("FLOW_ADB_MAX_PRODUCT_IMAGES", "2")))
             except ValueError:
                 max_attach = 2
-            pushed_product_names = [Path(r).name for r in pushed_paths][:max_attach]
+            pushed_product_names = [Path(r).name for r in pushed_paths][-max_attach:]
 
     if kids.is_kids_idea(idea):
         project_url = (os.getenv("FLOW_KIDS_PROJECT_URL") or os.getenv("FLOW_PROJECT_URL") or "").strip()
@@ -1664,6 +1681,11 @@ async def generate_video_clips_adb(
             raise
     finally:
         run_record["done"] = [n for n in missing_scene_nums if n in completed_scene_clips]
+        if pushed_product_names:
+            try:
+                await asyncio.to_thread(_cleanup_product_images_on_device, device.serial)
+            except Exception as clean_exc:  # noqa: BLE001
+                LOGGER.debug("Không dọn được ảnh tạm trên điện thoại %s: %s", device.serial, clean_exc)
 
     ordered_clips = [completed_scene_clips[k] for k in sorted(completed_scene_clips)]
     _last_scene_failures[item_id] = (

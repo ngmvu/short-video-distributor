@@ -25,6 +25,7 @@ from telegram.error import BadRequest
 
 from core.config import DOWNLOADS_DIR, STORAGE_DIR
 from core.tele.notifier import send_video_file
+from core.video_merger import MergeError, apply_veo_crop
 from core.watermark import WatermarkError, cover_logo_with_sticker, crop_veo_logo, remove_gemini_watermark
 
 LOGGER = logging.getLogger("short_video_distributor.watermark_bot")
@@ -233,7 +234,7 @@ async def _run_and_reply(
                         else:
                             raise
             if veo:
-                output = await asyncio.to_thread(crop_veo_logo, local_path)
+                output = await asyncio.to_thread(apply_veo_crop, local_path)
                 result = None
             else:
                 work = cover_logo_with_sticker if sticker else remove_gemini_watermark

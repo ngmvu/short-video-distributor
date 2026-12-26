@@ -1328,6 +1328,10 @@ def _use_agent_tab_for_idea(idea: dict[str, Any], configured_value: str) -> bool
 
 
 def _scene_video_prompt(idea: dict[str, Any], scene: dict[str, Any]) -> str:
+    if showcase.is_showcase_idea(idea):
+        # 🛍 Product showcase (@male / @female): keep the crisp short prompt as-is —
+        # never wrap with @khi/@nguoi comedy character locks or dialogue instructions.
+        return str(scene.get("video_prompt") or scene.get("prompt") or "").strip()
     prompt = str(scene.get("prompt", "")).strip()
     prompt = re.sub(
         r"^(?:Vertical\s+9:16\s+framing\.?\s*|Handheld\s+camera\s+style\.?\s*|Climax\.?\s*)+",

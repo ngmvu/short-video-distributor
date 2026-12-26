@@ -31,19 +31,18 @@ def menu_text(status_note: str = "") -> str:
     char_tag = showcase.showcase_character()
     style = showcase.showcase_style()
     dur = showcase.showcase_duration()
-    adb_proj = showcase.showcase_adb_project()
     sess = showcase.load_session()
     imgs = sess["images"]
     note = sess["note"]
 
     lines = [
         "🛍 <b>Quảng cáo sản phẩm — Silent Outfit Showcase (2 cảnh không thoại)</b>",
-        "<i>Gửi 1 hoặc nhiều ảnh sản phẩm trực tiếp vào chat này, chọn nhân vật @male / @female rồi bấm Tạo kịch bản.</i>",
+        "<i>Gửi 1 hoặc nhiều ảnh sản phẩm vào chat này → bot trả về 2 prompt ngắn gọn để bạn copy dán vào Flow. "
+        "Tạo xong gửi video vào /ghep để cắt logo &amp; ghép giữ nguyên 1080p.</i>",
         "",
         f"• Nhân vật: <b>{html.escape(showcase.CHARACTER_LABELS[char_tag])}</b>",
         f"• Phong cách: <b>{html.escape(showcase.STYLE_LABELS[style])}</b>",
-        f"• Thời lượng: <b>2 cảnh × {dur}s (tổng {dur * 2}s)</b> · Model: <b>Veo 3.1 - Lite</b>",
-        f"• Dự án Flow (ADB): <b>{html.escape(adb_proj)}</b>",
+        f"• Thời lượng: <b>2 cảnh × {dur}s (tổng {dur * 2}s)</b>",
         f"• Ảnh sản phẩm đã gửi: <b>{len(imgs)} ảnh</b>",
     ]
     if note:
@@ -96,22 +95,22 @@ def menu_keyboard() -> InlineKeyboardMarkup:
     if imgs:
         rows.append([
             InlineKeyboardButton(
-                f"✨ Tạo kịch bản 2 cảnh ({len(imgs)} ảnh)",
-                callback_data=f"{CALLBACK_PREFIX}gen:draft",
+                f"✨ Viết prompt 2 cảnh ({len(imgs)} ảnh)",
+                callback_data=f"{CALLBACK_PREFIX}gen:prompt",
             )
         ])
         rows.append([
-            InlineKeyboardButton(
-                f"🚀 Tạo kịch bản & chạy Flow luôn ({len(imgs)} ảnh)",
-                callback_data=f"{CALLBACK_PREFIX}gen:auto",
-            )
+            InlineKeyboardButton("🎞 Cắt & Ghép video (1080p)", callback_data="merge:new"),
         ])
         rows.append([
             InlineKeyboardButton("🗑 Xóa ảnh đã gửi", callback_data=f"{CALLBACK_PREFIX}clear"),
             InlineKeyboardButton("✖️ Đóng", callback_data=f"{CALLBACK_PREFIX}close"),
         ])
     else:
-        rows.append([InlineKeyboardButton("✖️ Đóng", callback_data=f"{CALLBACK_PREFIX}close")])
+        rows.append([
+            InlineKeyboardButton("🎞 Cắt & Ghép video (1080p)", callback_data="merge:new"),
+            InlineKeyboardButton("✖️ Đóng", callback_data=f"{CALLBACK_PREFIX}close"),
+        ])
     return InlineKeyboardMarkup(rows)
 
 
@@ -160,6 +159,14 @@ async def handle_photo_upload(update: Any, context: Any) -> None:
         showcase.set_showcase_character(showcase.CHARACTER_FEMALE)
     elif "@male" in cap_low or "nam" in cap_low or "male" in cap_low:
         showcase.set_showcase_character(showcase.CHARACTER_MALE)
+
+    # Auto-start a fresh batch if previous pending images are older than 5 minutes
+    prev_sess = showcase.load_session()
+    prev_imgs = [Path(p) for p in prev_sess.get("images", []) if Path(p).is_file()]
+    if prev_imgs:
+        newest_mtime = max(p.stat().st_mtime for p in prev_imgs)
+        if (time.time() - newest_mtime) > 300:
+            showcase.clear_session()
 
     sess = showcase.add_session_image(out_path, note=caption)
     count = len(sess["images"])
@@ -220,16 +227,15 @@ async def handle_callback(query: Any) -> None:
         await _show(query, menu_text("🗑 Đã xóa toàn bộ ảnh sản phẩm đang chờ."), menu_keyboard())
         return
     if action == "gen":
-        auto_produce = rest == "auto"
         sess = showcase.load_session()
         imgs = [Path(p) for p in sess["images"] if Path(p).is_file()]
         if not imgs:
             await query.answer("Chưa có ảnh sản phẩm! Hãy gửi ảnh vào chat trước.", show_alert=True)
             return
-        await query.answer("⏳ Đang gửi ảnh sản phẩm sang Antigravity viết kịch bản...")
+        await query.answer("⏳ Đang gửi ảnh sản phẩm sang Antigravity viết prompt...")
         await _show(
             query,
-            menu_text("⏳ <b>Đang gửi ảnh sản phẩm sang Antigravity (antigravity_bridge) viết 2 cảnh prompt...</b>"),
+            menu_text("⏳ <b>Đang phân tích ảnh sản phẩm &amp; viết 2 cảnh prompt ngắn gọn...</b>"),
             menu_keyboard(),
         )
         try:
@@ -247,7 +253,7 @@ async def handle_callback(query: Any) -> None:
             LOGGER.exception("Showcase Antigravity generation failed")
             await _show(
                 query,
-                menu_text(f"❌ <b>Lỗi tạo kịch bản bằng Antigravity:</b> {html.escape(str(exc)[:300])}"),
+                menu_text(f"❌ <b>Lỗi tạo prompt bằng Antigravity:</b> {html.escape(str(exc)[:300])}"),
                 menu_keyboard(),
             )
             return
@@ -256,15 +262,19 @@ async def handle_callback(query: Any) -> None:
         showcase.clear_session()
         msg = query.message
         if msg is not None:
-            await msg.reply_text(_format_copyable_showcase(idea), parse_mode=ParseMode.HTML)
-        from core.tele.approval_bot import send_draft_ideas
-
-        await send_draft_ideas([idea], bot=query.get_bot(), auto_produce=auto_produce)
+            result_kb = InlineKeyboardMarkup([
+                [InlineKeyboardButton("🎞 Cắt logo & Ghép video (giữ 1080p)", callback_data="merge:new")],
+            ])
+            await msg.reply_text(
+                _format_copyable_showcase(idea),
+                parse_mode=ParseMode.HTML,
+                reply_markup=result_kb,
+            )
         await _show(
             query,
             menu_text(
-                "✅ Đã tạo xong kịch bản 2 cảnh"
-                + (" và đưa vào hàng đợi chạy Google Flow!" if auto_produce else "! Bấm nút trên thẻ kịch bản để chạy tạo video.")
+                "✅ Đã trả 2 prompt ngắn gọn kèm caption/hashtag ở trên! "
+                "Tạo video xong bấm <b>🎞 Cắt &amp; Ghép video (1080p)</b> hoặc gõ <code>/ghep</code>."
             ),
             menu_keyboard(),
         )
