@@ -23,6 +23,7 @@ LOGGER = logging.getLogger("short_video_distributor")
 
 SHOWCASE_MODE = "product_showcase"
 SKILL_FILE = SKILLS_DIR / "silent-outfit-showcase-2x10s" / "SKILL.md"
+UGC_SKILL_FILE = SKILLS_DIR / "ugc-neckdown-fashion" / "SKILL.md"
 SHOWCASE_IMAGES_DIR = STORAGE_DIR / "showcase_images"
 SESSION_STATE_FILE = STORAGE_DIR / "showcase_session.json"
 
@@ -36,10 +37,12 @@ CHARACTER_LABELS = {
 
 STYLE_LOOKBOOK = "lookbook"
 STYLE_DANCE = "dance"
-STYLE_CHOICES = (STYLE_LOOKBOOK, STYLE_DANCE)
+STYLE_UGC_NECKDOWN = "ugc_neckdown"
+STYLE_CHOICES = (STYLE_LOOKBOOK, STYLE_DANCE, STYLE_UGC_NECKDOWN)
 STYLE_LABELS = {
     STYLE_LOOKBOOK: "✨ Lookbook lịch lãm (không hài)",
     STYLE_DANCE: "💃 Nhịp nhảy nhẹ vui tươi",
+    STYLE_UGC_NECKDOWN: "📱 UGC Cận Vải (Không lộ mặt)",
 }
 
 DURATION_CHOICES = ("8", "10")
@@ -64,13 +67,27 @@ def set_showcase_character(tag: str) -> str:
 
 def showcase_style() -> str:
     val = get_runtime_pref("SHOWCASE_STYLE", STYLE_LOOKBOOK).strip().lower()
-    return STYLE_DANCE if val == STYLE_DANCE else STYLE_LOOKBOOK
+    if val == STYLE_DANCE:
+        return STYLE_DANCE
+    if val == STYLE_UGC_NECKDOWN:
+        return STYLE_UGC_NECKDOWN
+    return STYLE_LOOKBOOK
 
 
 def set_showcase_style(style: str) -> str:
-    norm = STYLE_DANCE if (style or "").strip().lower() == STYLE_DANCE else STYLE_LOOKBOOK
+    val = (style or "").strip().lower()
+    if val == STYLE_DANCE:
+        norm = STYLE_DANCE
+    elif val == STYLE_UGC_NECKDOWN:
+        norm = STYLE_UGC_NECKDOWN
+    else:
+        norm = STYLE_LOOKBOOK
     set_runtime_pref("SHOWCASE_STYLE", norm)
     return norm
+
+
+def skill_file_for_style(style: str) -> Path:
+    return UGC_SKILL_FILE if style == STYLE_UGC_NECKDOWN else SKILL_FILE
 
 
 def showcase_duration() -> int:
@@ -144,7 +161,10 @@ def clear_session() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def _load_skill_text() -> str:
+def _load_skill_text(style: str = STYLE_LOOKBOOK) -> str:
+    target = skill_file_for_style(style)
+    if target.is_file():
+        return target.read_text(encoding="utf-8", errors="replace").strip()
     if SKILL_FILE.is_file():
         return SKILL_FILE.read_text(encoding="utf-8", errors="replace").strip()
     return ""
@@ -206,6 +226,9 @@ def build_showcase_idea_dict(
     hashtags = str(parsed.get("hashtags") or "#tiktokshop").strip()
     comment_hook = str(parsed.get("comment_hook") or "").strip()
 
+    is_ugc = use_style == STYLE_UGC_NECKDOWN
+    scene_chars = [] if is_ugc else [char_tag]
+    scene_label_who = "UGC cận vải" if is_ugc else char_tag
     description_parts = [part for part in (caption, hashtags, comment_hook) if part]
     return {
         "remake_mode": SHOWCASE_MODE,
@@ -215,17 +238,17 @@ def build_showcase_idea_dict(
         "tiktok_caption": caption,
         "hashtags": hashtags,
         "comment_hook": comment_hook,
-        "character_tag": char_tag,
+        "character_tag": "" if is_ugc else char_tag,
         "showcase_style": use_style,
         "duration_seconds": dur * 2,
         "product_images": [str(p.resolve()) for p in valid_paths],
         "scenes": [
             {
                 "scene_number": 1,
-                "scene_title": f"Cảnh 1 ({dur}s) — Mở đầu {char_tag}",
+                "scene_title": f"Cảnh 1 ({dur}s) — Mở đầu {scene_label_who}",
                 "duration": f"{dur}s",
                 "duration_seconds": dur,
-                "characters": [char_tag],
+                "characters": list(scene_chars),
                 "voice": "",
                 "dialogue": "",
                 "prompt": p1,
@@ -233,10 +256,10 @@ def build_showcase_idea_dict(
             },
             {
                 "scene_number": 2,
-                "scene_title": f"Cảnh 2 ({dur}s) — Nối tiếp {char_tag}",
+                "scene_title": f"Cảnh 2 ({dur}s) — Nối tiếp {scene_label_who}",
                 "duration": f"{dur}s",
                 "duration_seconds": dur,
-                "characters": [char_tag],
+                "characters": list(scene_chars),
                 "voice": "",
                 "dialogue": "",
                 "prompt": p2,
@@ -268,15 +291,24 @@ def generate_showcase_idea_from_images(
     use_style = style or showcase_style()
     dur = int(duration_seconds or showcase_duration())
     half = max(3, dur // 2)
-    skill_text = _load_skill_text()
+    skill_text = _load_skill_text(use_style)
 
-    style_guidance = (
-        "Calm, poised, dignified fashion lookbook movement (walking calmly, subtle posture turns, "
-        "natural fabric drape and seams clearly visible, refined composed expression, zero comedy)."
-        if use_style == STYLE_LOOKBOOK
-        else "Smooth, cheerful rhythmic TikTok dance/lookbook movement (light hand framing, gentle bounce, "
-        "natural garment motion, warm bright smile, zero slapstick)."
-    )
+    if use_style == STYLE_UGC_NECKDOWN:
+        style_guidance = (
+            "Candid handheld smartphone POV, chin-down / neck-down framing (face cropped out above the chin), "
+            "soft warm indoor lighting (elevator lobby / hallway / dressing room) highlighting real fabric weave, "
+            "collar, buttons, and hem drape naturally."
+        )
+    elif use_style == STYLE_LOOKBOOK:
+        style_guidance = (
+            "Calm, poised, dignified fashion lookbook movement (walking calmly, subtle posture turns, "
+            "natural fabric drape and seams clearly visible, refined composed expression, zero comedy)."
+        )
+    else:
+        style_guidance = (
+            "Smooth, cheerful rhythmic TikTok dance/lookbook movement (light hand framing, gentle bounce, "
+            "natural garment motion, warm bright smile, zero slapstick)."
+        )
     char_desc = (
         f"male fashion model referenced as {char_tag}"
         if char_tag == CHARACTER_MALE

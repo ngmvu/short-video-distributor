@@ -764,27 +764,46 @@ def build_showcase_script_prompt(
     out_file = output_file_for(entry_id)
     dur = int(duration_seconds or 8)
     half = max(3, dur // 2)
-    style_desc = (
-        "Phong thái lịch lãm, điềm đạm, không hài (Lookbook thời trang TikTok)."
-        if style == showcase.STYLE_LOOKBOOK
-        else "Nhịp chuyển động / nhảy nhẹ vui tươi, tự nhiên (TikTok Lookbook Dance, không hài lố)."
-    )
+    is_ugc = style == showcase.STYLE_UGC_NECKDOWN
+    skill_path = showcase.skill_file_for_style(style)
+    if is_ugc:
+        style_desc = (
+            "UGC Cận Vải Không Lộ Mặt (quay điện thoại cầm tay hơi nghiêng từ trên xuống, khung hình từ cằm trở xuống "
+            "cắt bỏ mặt, ánh đèn trần trong nhà/thang máy/hành lang làm nổi rõ chất vải, cổ áo, khuy và form dáng như kênh @tudocuajinx)."
+        )
+    elif style == showcase.STYLE_LOOKBOOK:
+        style_desc = "Phong thái lịch lãm, điềm đạm, không hài (Lookbook thời trang TikTok)."
+    else:
+        style_desc = "Nhịp chuyển động / nhảy nhẹ vui tươi, tự nhiên (TikTok Lookbook Dance, không hài lố)."
     img_lines = "\n".join(f"   - `{Path(p).resolve()}`" for p in image_paths if Path(p).is_file())
     note_line = f"   Ghi chú thêm của người dùng: {extra_note.strip()}\n" if (extra_note or "").strip() else ""
 
+    if is_ugc:
+        identity_rules = (
+            f"   - Khung hình KHÔNG LỘ MẶT (`chin-down framing with face cropped out above the chin`): "
+            f"KHÔNG dùng tag `{character}` và KHÔNG mô tả khuôn mặt/mắt/tóc, chỉ gọi `the wearer` (vóc dáng {'nam' if character == '@male' else 'nữ'}).\n"
+            f"   - TUYỆT ĐỐI KHÔNG nhắc tên thương hiệu/logo trên ảnh (SEIXIDO, ZONEF...), KHÔNG dùng từ `model`, `celebrity`, `influencer`.\n"
+            f"   - Cấu trúc chuẩn 55–80 từ tiếng Anh mỗi cảnh:\n"
+            f"     `Vertical 9:16 candid handheld smartphone shot, chin-down framing with face cropped out above the chin, in a softly lit modern elevator lobby with warm overhead lighting. Keeping the exact <chất vải + màu + cổ áo + chi tiết> from the uploaded product images, paired with dark trousers and a subtle wristwatch. [0s-{half}s]: ... [{half}s-{dur}s]: ... Natural handheld motion, natural ambient sound only, no spoken words. Clean image, no text, no watermarks.`\n"
+        )
+    else:
+        identity_rules = (
+            f"   - Nhân vật: `{character}` (luôn ghi rõ `{character}` trong cả Cảnh 1 và Cảnh 2).\n"
+            f"   - **TRÁNH LỖI CHÍNH SÁCH 'NGƯỜI NỔI TIẾNG' (Public Figure) CỦA VEO**:\n"
+            f"     • TUYỆT ĐỐI KHÔNG nhắc tên thương hiệu/logo trên ảnh (vd: SEIXIDO, ZONEF...), KHÔNG dùng từ `model`, `fashion model`, `influencer`, `celebrity`, `person in the photo` hay mô tả khuôn mặt người mẫu trong ảnh sản phẩm.\n"
+            f"     • CHỈ lấy trang phục/sản phẩm từ ảnh, luôn neo rõ danh tính nhân vật vào `{character}` theo đúng cấu trúc đã chạy qua Veo 100%:\n"
+            f"       `Vertical 9:16 fashion lookbook shot in a bright outdoor courtyard with stone pavement and green plants, keeping the exact same {character} and the <mô tả ngắn đúng trang phục/màu sắc> from the uploaded product images. [0s-{half}s]: {character} ... [{half}s-{dur}s]: {character} ... Clean image, no text, no watermarks.`\n"
+            f"   - **PROMPT NGẮN GỌN**: Mỗi cảnh khoảng 45–75 từ tiếng Anh (2–3 câu ngắn gọn), bối cảnh sáng tự nhiên (sân gạch đá có cây xanh / hành lang nắng sáng), động tác điềm đạm tự nhiên.\n"
+        )
+
     return (
         f"Bạn là đạo diễn video quảng cáo sản phẩm TikTok Shop cho dự án tại `{ROOT_DIR}`.\n"
-        f"1. Đọc kỹ skill `{showcase.SKILL_FILE}` và dùng `read_file` xem TẤT CẢ ảnh sản phẩm dưới đây:\n"
+        f"1. Đọc kỹ skill `{skill_path}` và dùng `read_file` xem TẤT CẢ ảnh sản phẩm dưới đây:\n"
         f"{img_lines}\n"
         f"2. Yêu cầu bắt buộc:\n"
-        f"   - Nhân vật: `{character}` (luôn ghi rõ `{character}` trong cả Cảnh 1 và Cảnh 2).\n"
         f"   - Phong cách: {style_desc}\n"
         f"   - Độ dài: 2 cảnh × {dur} giây (tổng {dur * 2} giây), chia mốc `[0s-{half}s]: ... [{half}s-{dur}s]: ...`.\n"
-        f"   - **TRÁNH LỖI CHÍNH SÁCH 'NGƯỜI NỔI TIẾNG' (Public Figure) CỦA VEO**:\n"
-        f"     • TUYỆT ĐỐI KHÔNG nhắc tên thương hiệu/logo trên ảnh (vd: SEIXIDO, ZONEF...), KHÔNG dùng từ `model`, `fashion model`, `influencer`, `celebrity`, `person in the photo` hay mô tả khuôn mặt người mẫu trong ảnh sản phẩm.\n"
-        f"     • CHỈ lấy trang phục/sản phẩm từ ảnh, luôn neo rõ danh tính nhân vật vào `{character}` theo đúng cấu trúc đã chạy qua Veo 100%:\n"
-        f"       `Vertical 9:16 fashion lookbook shot in a bright outdoor courtyard with stone pavement and green plants, keeping the exact same {character} and the <mô tả ngắn đúng trang phục/màu sắc> from the uploaded product images. [0s-{half}s]: {character} ... [{half}s-{dur}s]: {character} ... Clean image, no text, no watermarks.`\n"
-        f"   - **PROMPT NGẮN GỌN**: Mỗi cảnh khoảng 45–75 từ tiếng Anh (2–3 câu ngắn gọn), bối cảnh sáng tự nhiên (sân gạch đá có cây xanh / hành lang nắng sáng), động tác điềm đạm tự nhiên.\n"
+        f"{identity_rules}"
         f"   - **ÂM THANH / THOẠI / LỒNG TIẾNG**:\n"
         f"     • Nếu có lời thoại hoặc lồng tiếng (voiceover) theo ghi chú người dùng: BẮT BUỘC toàn bộ thoại/lồng tiếng là **tiếng Việt tự nhiên** (đặt trong ngoặc kép `\"...\"`) và ghi rõ `Vietnamese language audio only, strictly no English speech` trong prompt — tuyệt đối không nói tiếng Anh.\n"
         f"     • Nếu không yêu cầu thoại/lồng tiếng (lookbook im lặng mặc định): giữ âm thanh môi trường tự nhiên nhẹ, không thoại, không nhạc nền (`natural ambient sound only, no spoken English`).\n"

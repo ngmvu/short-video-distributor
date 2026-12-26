@@ -75,12 +75,18 @@ def menu_keyboard() -> InlineKeyboardMarkup:
         ],
         [
             InlineKeyboardButton(
-                ("✅ " if style == showcase.STYLE_LOOKBOOK else "") + "✨ Lookbook lịch lãm",
+                ("✅ " if style == showcase.STYLE_LOOKBOOK else "") + "✨ Lookbook",
                 callback_data=f"{CALLBACK_PREFIX}style:lookbook",
             ),
             InlineKeyboardButton(
-                ("✅ " if style == showcase.STYLE_DANCE else "") + "💃 Nhịp nhảy nhẹ",
+                ("✅ " if style == showcase.STYLE_DANCE else "") + "💃 Nhảy nhẹ",
                 callback_data=f"{CALLBACK_PREFIX}style:dance",
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                ("✅ " if style == showcase.STYLE_UGC_NECKDOWN else "") + "📱 UGC Cận Vải (Không lộ mặt)",
+                callback_data=f"{CALLBACK_PREFIX}style:ugc_neckdown",
             ),
         ],
         [

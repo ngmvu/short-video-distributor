@@ -1542,14 +1542,18 @@ async def generate_video_clips_adb(
     package = await asyncio.to_thread(resolve_adb_package, device.serial, configured_pkg)
 
     pushed_product_names: list[str] = []
+    is_ugc_neckdown = (
+        is_showcase and str(idea.get("showcase_style") or "").strip().lower() == showcase.STYLE_UGC_NECKDOWN
+    )
     if is_showcase:
         product_imgs = [str(p) for p in (idea.get("product_images") or []) if p]
         if product_imgs:
             pushed_paths = await asyncio.to_thread(_push_product_images_to_device, device.serial, product_imgs)
+            default_max = "3" if is_ugc_neckdown else "2"
             try:
-                max_attach = max(1, int(os.getenv("FLOW_ADB_MAX_PRODUCT_IMAGES", "2")))
+                max_attach = max(1, int(os.getenv("FLOW_ADB_MAX_PRODUCT_IMAGES", default_max)))
             except ValueError:
-                max_attach = 2
+                max_attach = int(default_max)
             pushed_product_names = [Path(r).name for r in pushed_paths][-max_attach:]
 
     if kids.is_kids_idea(idea):
@@ -1631,7 +1635,10 @@ async def generate_video_clips_adb(
                 label = f"Scene {s_num}/{len(scenes)} ({scene.get('duration', '')}) của '{idea.get('title', item_id)}'"
                 filename = f"{base_name}-scene{s_num}.mp4"
                 scene_characters = _scene_character_tags(scene)
-            if is_showcase and not scene_characters and idea.get("character_tag"):
+            if is_ugc_neckdown:
+                # 📱 UGC neck-down: never attach a face character asset — attach product images only
+                scene_characters = []
+            elif is_showcase and not scene_characters and idea.get("character_tag"):
                 scene_characters = [str(idea["character_tag"]).strip()]
 
             current_prompt = prompt
