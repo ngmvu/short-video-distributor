@@ -31,18 +31,20 @@ def menu_text(status_note: str = "") -> str:
     char_tag = showcase.showcase_character()
     style = showcase.showcase_style()
     dur = showcase.showcase_duration()
+    adb_proj = showcase.showcase_adb_project()
     sess = showcase.load_session()
     imgs = sess["images"]
     note = sess["note"]
 
     lines = [
         "🛍 <b>Quảng cáo sản phẩm — Silent Outfit Showcase (2 cảnh không thoại)</b>",
-        "<i>Gửi 1 hoặc nhiều ảnh sản phẩm vào chat này → bot trả về 2 prompt ngắn gọn để bạn copy dán vào Flow. "
-        "Tạo xong gửi video vào /ghep để cắt logo &amp; ghép giữ nguyên 1080p.</i>",
+        "<i>Gửi 1 hoặc nhiều ảnh sản phẩm vào chat này, chọn nhân vật @male / @female rồi bấm "
+        "Viết prompt hoặc Chạy Flow ADB luôn (hỗ trợ cắt &amp; ghép giữ nguyên 1080p).</i>",
         "",
         f"• Nhân vật: <b>{html.escape(showcase.CHARACTER_LABELS[char_tag])}</b>",
         f"• Phong cách: <b>{html.escape(showcase.STYLE_LABELS[style])}</b>",
-        f"• Thời lượng: <b>2 cảnh × {dur}s (tổng {dur * 2}s)</b>",
+        f"• Thời lượng: <b>2 cảnh × {dur}s (tổng {dur * 2}s)</b> · Model: <b>Veo 3.1 - Lite</b>",
+        f"• Dự án Flow (ADB): <b>{html.escape(adb_proj)}</b>",
         f"• Ảnh sản phẩm đã gửi: <b>{len(imgs)} ảnh</b>",
     ]
     if note:
@@ -95,7 +97,13 @@ def menu_keyboard() -> InlineKeyboardMarkup:
     if imgs:
         rows.append([
             InlineKeyboardButton(
-                f"✨ Viết prompt 2 cảnh ({len(imgs)} ảnh)",
+                f"🚀 Tạo kịch bản & chạy Flow ADB luôn ({len(imgs)} ảnh)",
+                callback_data=f"{CALLBACK_PREFIX}gen:auto",
+            )
+        ])
+        rows.append([
+            InlineKeyboardButton(
+                f"✨ Chỉ viết prompt 2 cảnh ({len(imgs)} ảnh)",
                 callback_data=f"{CALLBACK_PREFIX}gen:prompt",
             )
         ])
@@ -227,6 +235,7 @@ async def handle_callback(query: Any) -> None:
         await _show(query, menu_text("🗑 Đã xóa toàn bộ ảnh sản phẩm đang chờ."), menu_keyboard())
         return
     if action == "gen":
+        auto_produce = rest == "auto"
         sess = showcase.load_session()
         imgs = [Path(p) for p in sess["images"] if Path(p).is_file()]
         if not imgs:
@@ -270,14 +279,17 @@ async def handle_callback(query: Any) -> None:
                 parse_mode=ParseMode.HTML,
                 reply_markup=result_kb,
             )
-        await _show(
-            query,
-            menu_text(
+        if auto_produce:
+            from core.tele.approval_bot import send_draft_ideas
+
+            await send_draft_ideas([idea], bot=query.get_bot(), auto_produce=True)
+            done_msg = "✅ Đã tạo xong 2 cảnh prompt và đưa vào hàng đợi chạy Google Flow ADB luôn!"
+        else:
+            done_msg = (
                 "✅ Đã trả 2 prompt ngắn gọn kèm caption/hashtag ở trên! "
                 "Tạo video xong bấm <b>🎞 Cắt &amp; Ghép video (1080p)</b> hoặc gõ <code>/ghep</code>."
-            ),
-            menu_keyboard(),
-        )
+            )
+        await _show(query, menu_text(done_msg), menu_keyboard())
         return
 
     await query.answer()
