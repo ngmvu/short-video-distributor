@@ -11,10 +11,10 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from core.config import setting_path
-from core.social_uploader import (
+from core.youtube.uploader import (
     YOUTUBE_CHANNEL_KIDS,
     YOUTUBE_CHANNEL_MAIN,
-    YOUTUBE_SCOPE,
+    YOUTUBE_SCOPES,
     youtube_token_file,
 )
 
@@ -29,7 +29,7 @@ def authorize(channel: str = YOUTUBE_CHANNEL_MAIN) -> Path:
     if channel == YOUTUBE_CHANNEL_KIDS:
         print("🧒 Đăng nhập KÊNH YOUTUBE THIẾU NHI (kênh mới) — chọn đúng kênh thiếu nhi khi Google hỏi.")
     flow = InstalledAppFlow.from_client_secrets_file(
-        str(client_file), scopes=[YOUTUBE_SCOPE]
+        str(client_file), scopes=YOUTUBE_SCOPES
     )
     credentials = flow.run_local_server(port=0, access_type="offline", prompt="consent")
     token_file.parent.mkdir(parents=True, exist_ok=True)

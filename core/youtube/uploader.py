@@ -17,6 +17,10 @@ from googleapiclient.http import MediaFileUpload
 from core.config import get_setting, setting_path
 
 YOUTUBE_SCOPE = "https://www.googleapis.com/auth/youtube.upload"
+YOUTUBE_SCOPES = [
+    YOUTUBE_SCOPE,
+    "https://www.googleapis.com/auth/youtube",
+]
 # 🧒 Kids videos (@baby, 🧒 Lịch thiếu nhi) go to their own YouTube channel, never the comedy one.
 YOUTUBE_CHANNEL_MAIN, YOUTUBE_CHANNEL_KIDS = "main", "kids"
 
@@ -162,7 +166,7 @@ def upload_video(
             )
         raise FileNotFoundError(f"YouTube token file not found: {token_file}")
     credentials = Credentials.from_authorized_user_file(
-        str(token_file), scopes=[YOUTUBE_SCOPE]
+        str(token_file), scopes=None
     )
     if credentials.expired and credentials.refresh_token:
         try:
@@ -223,6 +227,30 @@ def upload_video(
     video_id = response.get("id")
     if not video_id:
         raise RuntimeError("YouTube upload completed without returning a video ID.")
+
+    # Optional: add Kids / Fairy-tale videos to the configured YouTube playlist (e.g. Truyện Cổ Tích)
+    playlist_id = ""
+    if channel == YOUTUBE_CHANNEL_KIDS:
+        try:
+            playlist_id = get_setting("YOUTUBE_KIDS_PLAYLIST_ID", "PLagExdGAuVWA").strip()
+        except Exception:  # noqa: BLE001
+            playlist_id = "PLagExdGAuVWA"
+    playlist_added = False
+    if playlist_id:
+        try:
+            youtube.playlistItems().insert(
+                part="snippet",
+                body={
+                    "snippet": {
+                        "playlistId": playlist_id,
+                        "resourceId": {"kind": "youtube#video", "videoId": video_id},
+                    }
+                },
+            ).execute()
+            playlist_added = True
+        except Exception:  # noqa: BLE001 — youtube.upload scope alone may not allow playlistItems.insert
+            playlist_added = False
+
     return {
         "success": True,
         "id": video_id,
@@ -232,6 +260,7 @@ def upload_video(
             else f"https://www.youtube.com/shorts/{video_id}"
         ),
         **({"channel": channel} if channel == YOUTUBE_CHANNEL_KIDS else {}),
+        **({"playlist_id": playlist_id, "playlist_added": playlist_added} if playlist_id else {}),
         **({"scheduled_for": publish_at.isoformat()} if publish_at else {}),
     }
 
