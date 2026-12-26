@@ -852,8 +852,13 @@ def _ensure_in_project_native(serial: str, project_name_hint: str) -> list[UiNod
                 time.sleep(1.5)
                 continue
 
-        # Inside a video detail player? Press back to return to project grid.
-        if _find_exact_desc(nodes, ("chỉnh sửa", "mở rộng", "edit", "extend")):
+        # Inside a video detail player or a failed-generation detail screen? Press back to return to project grid.
+        if _find_exact_desc(nodes, ("chỉnh sửa", "mở rộng", "edit", "extend")) or any(
+            "không tạo được" in n.label.lower()
+            or "couldn't generate" in n.label.lower()
+            or "có thể vi phạm các chính sách" in n.label.lower()
+            for n in nodes
+        ):
             _run_adb(["shell", "input", "keyevent", "KEYCODE_BACK"], serial=serial, timeout=10.0)
             time.sleep(1.5)
             continue
@@ -1025,6 +1030,13 @@ def _download_from_video_player_native(serial: str, download_quality: str) -> No
     # Tap More options (⋮) at top-right. When video is playing, uiautomator dump may be busy,
     # so we try UI node first and fall back to the verified top-right coordinates (w*0.883, h*0.082).
     nodes = dump_ui_nodes(serial, retries=1)
+    if nodes:
+        try:
+            _check_ui_errors(nodes)
+        except Exception:
+            _run_adb(["shell", "input", "keyevent", "KEYCODE_BACK"], serial=serial, timeout=10.0)
+            time.sleep(1.2)
+            raise
     more_btn = _find_button_by_hints(nodes, _MORE_OPTIONS_HINTS, clickable_only=True) if nodes else None
     if more_btn is not None:
         _tap(serial, *more_btn.center)
@@ -1035,6 +1047,12 @@ def _download_from_video_player_native(serial: str, download_quality: str) -> No
     menu_nodes = dump_ui_nodes(serial)
     dl_btn = _find_button_by_hints(menu_nodes, _DOWNLOAD_HINTS, clickable_only=True)
     if dl_btn is None:
+        try:
+            _check_ui_errors(menu_nodes)
+        except Exception:
+            _run_adb(["shell", "input", "keyevent", "KEYCODE_BACK"], serial=serial, timeout=10.0)
+            time.sleep(1.2)
+            raise
         save_adb_screenshot(serial, "no-download-menu")
         raise FlowAdbError("Không thấy nút 'Tải xuống' trong menu video trên app Flow.")
     LOGGER.info("📱 [ADB %s] Bấm '%s' trong menu video...", serial, dl_btn.content_desc)
