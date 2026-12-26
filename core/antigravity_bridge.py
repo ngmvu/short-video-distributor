@@ -780,9 +780,13 @@ def build_showcase_script_prompt(
         f"   - Nhân vật: `{character}` (luôn ghi rõ `{character}` trong cả Cảnh 1 và Cảnh 2).\n"
         f"   - Phong cách: {style_desc}\n"
         f"   - Độ dài: 2 cảnh × {dur} giây (tổng {dur * 2} giây), chia mốc `[0s-{half}s]: ... [{half}s-{dur}s]: ...`.\n"
-        f"   - **PROMPT NGẮN GỌN**: Mỗi cảnh CHỈ viết 35–55 từ tiếng Anh (khoảng 2–3 câu ngắn, tối đa ~320 ký tự), đi thẳng vào dáng/màu chính của đồ và động tác chính — KHÔNG viết dài dòng lan man (vì đã đính kèm ảnh sản phẩm & nhân vật vào Flow).\n"
+        f"   - **TRÁNH LỖI CHÍNH SÁCH 'NGƯỜI NỔI TIẾNG' (Public Figure) CỦA VEO**:\n"
+        f"     • TUYỆT ĐỐI KHÔNG nhắc tên thương hiệu/logo trên ảnh (vd: SEIXIDO, ZONEF...), KHÔNG dùng từ `model`, `fashion model`, `influencer`, `celebrity`, `person in the photo` hay mô tả khuôn mặt người mẫu trong ảnh sản phẩm.\n"
+        f"     • CHỈ lấy trang phục/sản phẩm từ ảnh, luôn neo rõ danh tính nhân vật vào `{character}` theo đúng cấu trúc đã chạy qua Veo 100%:\n"
+        f"       `Vertical 9:16 fashion lookbook shot in a bright outdoor courtyard with stone pavement and green plants, keeping the exact same {character} and the <mô tả ngắn đúng trang phục/màu sắc> from the uploaded product images. [0s-{half}s]: {character} ... [{half}s-{dur}s]: {character} ... Clean image, no text, no watermarks.`\n"
+        f"   - **PROMPT NGẮN GỌN**: Mỗi cảnh khoảng 45–75 từ tiếng Anh (2–3 câu ngắn gọn), bối cảnh sáng tự nhiên (sân gạch đá có cây xanh / hành lang nắng sáng), động tác điềm đạm tự nhiên.\n"
         f"   - KHÔNG thoại, KHÔNG voiceover, KHÔNG nhạc nền, KHÔNG chữ trên màn hình, KHÔNG watermark, KHÔNG outro YouTube.\n"
-        f"   - Tránh từ khóa vùng miền/sắc tộc nhạy cảm và tránh từ phủ định cứng `NO` dễ dính policy Veo; kết thúc bằng `Clean image, no text, no watermarks.`.\n"
+        f"   - Tránh từ khóa vùng miền/sắc tộc nhạy cảm và tránh từ phủ định cứng `NO`; kết thúc bằng `Clean image, no text, no watermarks.`.\n"
         f"   - Giữ ĐÚNG 100% kiểu dáng, màu sắc, chất liệu trang phục/sản phẩm trong ảnh đã gửi ở cả 2 cảnh.\n"
         f"{note_line}"
         f"3. CHỈ dùng `write_file` (Overwrite=true) ghi ĐÚNG 1 JSON object hợp lệ vào `{out_file}` theo cấu trúc:\n"
@@ -1324,13 +1328,11 @@ def rewrite_policy_safe_prompt_with_antigravity(
     is_showcase_prompt = any(t in (prompt or "").lower() for t in ("@male", "@female", "lookbook"))
     if is_showcase_prompt:
         instruction = (
-            "Google Flow vừa báo lỗi / từ chối lượt tạo video quảng cáo sản phẩm với prompt dưới đây.\n"
-            f"Đây là lần sửa an toàn #{attempt}. Hãy viết lại prompt để VƯỢT QUA BỘ LỌC GOOGLE FLOW / VEO 100%:\n"
-            "- GIỮ NGUYÊN tag nhân vật (`@male` hoặc `@female`) và màu sắc/kiểu dáng chính của trang phục/sản phẩm.\n"
-            "- VIẾT RẤT NGẮN GỌN: chỉ 30–50 từ tiếng Anh (~220–300 ký tự), giữ mốc `[0s-4s]: ... [4s-8s]: ...`, "
-            "không thoại, không nhạc nền, phong thái lookbook thời trang lịch lãm.\n"
-            "- XÓA mọi từ nhạy cảm, tên thương hiệu, từ khóa vùng miền/sắc tộc hoặc từ phủ định cứng `NO`; "
-            "kết thúc bằng `Clean image, no text, no watermarks.`.\n"
+            "Google Flow vừa báo lỗi / từ chối lượt tạo video quảng cáo sản phẩm (ví dụ lỗi 'ảnh hưởng tới người nổi tiếng' / chính sách) với prompt dưới đây.\n"
+            f"Đây là lần sửa an toàn #{attempt}. Hãy viết lại prompt theo đúng mẫu đã chạy qua Veo 100%:\n"
+            "- GIỮ NGUYÊN tag nhân vật (`@male` hoặc `@female`) và màu sắc/kiểu dáng chính của trang phục từ ảnh sản phẩm.\n"
+            "- TUYỆT ĐỐI XÓA tên thương hiệu/logo, từ `model`/`fashion model`/`celebrity`/`person in the photo`, mô tả khuôn mặt, từ vùng miền/sắc tộc hoặc từ `NO` viết hoa.\n"
+            "- Dùng đúng khung gọn 45–70 từ tiếng Anh: `Vertical 9:16 fashion lookbook shot in a bright outdoor courtyard with stone pavement and green plants, keeping the exact same @male/@female and the <garment> from the uploaded product images. [0s-4s]: ... [4s-8s]: ... Clean image, no text, no watermarks.`\n"
         )
     else:
         instruction = (

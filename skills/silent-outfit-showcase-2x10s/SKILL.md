@@ -24,7 +24,10 @@ Create a 2-scene silent video script and Veo/Flow prompt set (10 seconds per sce
 3. **Structure 2 scenes of 10 seconds each** (`Scene 1` and `Scene 2`) with no spoken lines, using one clear movement/dance or lookbook style per request so the user can copy each scene cleanly into Flow or Veo:
    - **Scene 1 (10 seconds)**: Opening rhythm, posture, or dance steps highlighting the exact garment silhouette, fabric texture, and natural movement.
    - **Scene 2 (10 seconds)**: Continuation rhythm, angle shift, or hand/body accents highlighting the exact garment fit and natural motion, ending cleanly without spoken dialogue.
-4. **Write each prompt short & crisp in English (35–55 words, <= ~320 chars)** ready to paste into Flow or Veo (since reference product photos and character are attached directly), keeping the exact garment from the uploaded image consistent across both scenes and ending with `Clean image, no text, no watermarks.`.
+4. **Write each prompt short & crisp in English (45–75 words) following the proven Veo-safe template** (avoiding public-figure/celebrity policy blocks):
+   - NEVER include brand names/logos from screenshots, or words like `model`, `fashion model`, `celebrity`, `influencer`, or face descriptions of the person in the product photo. Anchor identity strictly to `@male` / `@female` and take ONLY the garment from the uploaded product images.
+   - Proven passing structure:
+     `Vertical 9:16 fashion lookbook shot in a bright outdoor courtyard with stone pavement and green plants, keeping the exact same @male and the <exact garment color/cut/details> from the uploaded product images. [0s-4s]: @male takes steady steps forward and pivots smoothly to show the balanced silhouette and natural fabric movement of the <garment>. [4s-8s]: @male pauses in a neat upright stance facing the camera with a calm, composed expression. Clean image, no text, no watermarks.`
 5. **Output concise Vietnamese for TikTok** covering:
    - The 2-scene plan,
    - The two 10-second prompts inside copyable code blocks,

@@ -295,15 +295,15 @@ Create a 2-scene SILENT vertical 9:16 video script for Google Flow / Veo ({dur} 
 - Character handle: `{char_tag}` ({char_desc}). Always refer to the character explicitly as `{char_tag}` in both prompts.
 - Movement / tone style: {style_guidance}
 - User extra note (if any): {extra_note or "None"}
-- STRICT RULES:
-  1. ZERO spoken dialogue, ZERO voiceover, ZERO background music requests, ZERO subtitles, ZERO on-screen text, ZERO watermarks.
-  2. Avoid sensitive ethnicity/region labels and avoid rigid uppercase "NO" phrasing that triggers Veo policy filters. Use clean positive phrasing and finish with "Clean image, no text, no watermarks."
-  3. Keep the EXACT garment/product from the uploaded image(s) identical across Scene 1 and Scene 2.
-  4. KEEP EACH PROMPT SHORT & CONCISE: 35–55 English words (~250–320 chars max per scene). Reference images and `{char_tag}` are attached directly in Flow, so focus only on the key garment identity, clean studio setting, and clear motion beats.
-  5. Scene 1 ({dur}s): split into `[0s-{half}s]: ...` and `[{half}s-{dur}s]: ...` highlighting silhouette and opening motion.
-  6. Scene 2 ({dur}s): seamless continuation of Scene 1, split into `[0s-{half}s]: ...` and `[{half}s-{dur}s]: ...`, highlighting fit, angle shift, and a clean closing pose.
-  7. Write `scene_1_prompt` and `scene_2_prompt` in crisp, short English ready to paste into Google Flow / Veo.
-  8. Write `title`, `product_summary`, `tiktok_caption`, `hashtags`, and `comment_hook` in concise, natural Vietnamese tailored for TikTok Shop (no YouTube subscribe outro).
+- STRICT RULES (CRITICAL — AVOID VEO PUBLIC-FIGURE / CELEBRITY POLICY BLOCKS):
+  1. NEVER mention any brand name/logo visible in screenshots (e.g. SEIXIDO, ZONEF), NEVER use words like "model", "fashion model", "celebrity", "influencer", or describe the face/identity of any person in the product photo. Only take the GARMENT/PRODUCT from the uploaded images, and always anchor the person strictly to `{char_tag}`.
+  2. ZERO spoken dialogue, ZERO voiceover, ZERO background music requests, ZERO subtitles, ZERO on-screen text, ZERO watermarks.
+  3. Avoid sensitive ethnicity/region labels and avoid rigid uppercase "NO" phrasing.
+  4. FOLLOW THIS PROVEN PASSING TEMPLATE (45–75 English words per scene):
+     `Vertical 9:16 fashion lookbook shot in a bright outdoor courtyard with stone pavement and green plants, keeping the exact same {char_tag} and the <exact garment color/cut/details> from the uploaded product images. [0s-{half}s]: {char_tag} takes steady steps forward and pivots smoothly to show the balanced silhouette and natural fabric movement of the <garment>. [{half}s-{dur}s]: {char_tag} pauses in a neat upright stance facing the camera with a calm, composed expression. Clean image, no text, no watermarks.`
+  5. Scene 1 ({dur}s): split into `[0s-{half}s]: ...` and `[{half}s-{dur}s]: ...` using the clean bright outdoor/architectural lookbook template above.
+  6. Scene 2 ({dur}s): seamless continuation of Scene 1 in the same bright setting, split into `[0s-{half}s]: ...` and `[{half}s-{dur}s]: ...`, highlighting garment fit, gentle turn, and a calm upright closing stance. End with `Clean image, no text, no watermarks.`
+  7. Write `title`, `product_summary`, `tiktok_caption`, `hashtags`, and `comment_hook` in concise, natural Vietnamese tailored for TikTok Shop (no YouTube subscribe outro).
 
 Return ONLY a valid JSON object with this exact schema:
 {{
