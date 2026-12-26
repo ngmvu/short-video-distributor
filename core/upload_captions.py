@@ -164,7 +164,7 @@ def output_file_for(req_id: str) -> Path:
 
 def build_caption_prompt(video: Path, transcript: dict[str, Any], out_file: Path, title: str = "") -> str:
     """File-only instruction (no terminal command → no Allow popups in Antigravity)."""
-    from core import fb_captions
+    from core.facebook import captions as fb_captions
     from core.config import ROOT_DIR
 
     timed = transcript_text(transcript.get("segments") or []) or "(video không có lời thoại rõ ràng)"

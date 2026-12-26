@@ -7,6 +7,8 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
+SKILLS_DIR = ROOT_DIR / "skills"
+ASSETS_DIR = ROOT_DIR / "assets"
 STORAGE_DIR = ROOT_DIR / "storage"
 DOWNLOADS_DIR = STORAGE_DIR / "downloads"
 

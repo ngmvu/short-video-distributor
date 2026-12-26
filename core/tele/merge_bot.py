@@ -1,10 +1,12 @@
-"""Telegram "🎞 Ghép video" (/ghep) — stitch 2+ videos together, then optionally:
+"""Telegram "🎞 Ghép video" (/ghep) — stitch 2+ videos together (chuẩn Full HD 1080p), then optionally:
+  • ✂️ Cắt logo Veo ở đáy (vẫn giữ nguyên chuẩn 1080×1920, không viền đen);
   • 🎭 Bỏ meme vào đoạn hay nhất (🤖 Antigravity xem video để chọn đoạn hay nhất & meme phù hợp);
-  • ▶️ Ghép intro/outro đăng YouTube (core.outro / YOUTUBE_INTRO_FILE);
+  • ▶️ Ghép intro/outro đăng YouTube (core.youtube.outro / YOUTUBE_INTRO_FILE);
   • 🚀 Đăng MXH / Lên lịch / Xóa logo (chuyển sang import_bot).
 
-Users can toggle the meme / YouTube intro options BEFORE merging (so they run automatically right
-after stitching) AND/OR trigger them AFTER merging via inline buttons on the merged video.
+Users can toggle the Veo crop / meme / YouTube intro options BEFORE merging (so they run
+automatically right during/after stitching) AND/OR trigger them AFTER merging via inline buttons
+on the merged video.
 
 Result tokens are persisted in storage/telegram_merges.json so post-merge buttons keep working
 after a bot restart.
@@ -27,11 +29,17 @@ from telegram.constants import ParseMode
 from telegram.error import BadRequest
 
 from core.config import DOWNLOADS_DIR, STORAGE_DIR
-from core.outro import video_duration
+from core.youtube.outro import video_duration
 from core.storage import read_json, write_json_atomic
 from core.tele import import_bot, watermark_bot
 from core.tele.notifier import send_video_file
-from core.video_merger import MergeError, apply_antigravity_meme, apply_youtube_intro, merge_videos
+from core.video_merger import (
+    MergeError,
+    apply_antigravity_meme,
+    apply_veo_crop,
+    apply_youtube_intro,
+    merge_videos,
+)
 
 LOGGER = logging.getLogger("short_video_distributor.merge_bot")
 COMMANDS = ["ghep", "ghep_video", "merge"]
@@ -70,6 +78,7 @@ def _lock() -> FileLock:
 def register_result(
     video: Path,
     *,
+    has_veo_crop: bool = False,
     has_meme: bool = False,
     has_yt: bool = False,
     meme_info: dict[str, Any] | None = None,
@@ -80,6 +89,7 @@ def register_result(
         state[token] = {
             "video": video.name,
             "created": time.time(),
+            "has_veo_crop": bool(has_veo_crop),
             "has_meme": bool(has_meme),
             "has_yt": bool(has_yt),
             "meme_info": meme_info,
@@ -136,6 +146,7 @@ def _ensure_session(chat_id: str | int) -> dict[str, Any]:
     if cid not in _sessions:
         _sessions[cid] = {
             "clips": [],
+            "crop_veo": False,
             "use_meme": False,
             "use_yt_intro": False,
         }
@@ -152,12 +163,13 @@ def _fmt_dur(seconds: float | None) -> str:
 
 def panel_text(session: dict[str, Any], note: str = "") -> str:
     clips = session.get("clips") or []
+    crop_veo = bool(session.get("crop_veo"))
     use_meme = bool(session.get("use_meme"))
     use_yt = bool(session.get("use_yt_intro"))
     lines = [
-        "🎞 <b>Ghép video</b>",
+        "🎞 <b>Ghép video (xuất chuẩn 1080p)</b>",
         "Gửi lần lượt từ <b>2 video trở lên</b> (dạng video/file ≤ 50 MB, hoặc dán tên/đường dẫn file "
-        "trong <code>storage/downloads</code>). Bot ghép theo đúng thứ tự bạn gửi.",
+        "trong <code>storage/downloads</code>). Bot ghép theo đúng thứ tự bạn gửi và giữ chuẩn <b>1080×1920</b>.",
         "",
     ]
     if clips:
@@ -172,10 +184,11 @@ def panel_text(session: dict[str, Any], note: str = "") -> str:
         lines.append("📋 <i>Chưa có video nào trong danh sách.</i>")
     lines += [
         "",
-        "⚙️ <b>Tùy chọn tự động sau khi ghép:</b>",
+        "⚙️ <b>Tùy chọn khi ghép:</b>",
+        f"• ✂️ Cắt logo Veo ở đáy (vẫn giữ nguyên 1080×1920): <b>{'Bật' if crop_veo else 'Tắt'}</b>",
         f"• 🎭 Bỏ meme vào đoạn hay nhất (🤖 Antigravity xem): <b>{'Bật' if use_meme else 'Tắt'}</b>",
         f"• ▶️ Ghép intro đăng YouTube: <b>{'Bật' if use_yt else 'Tắt'}</b>",
-        "<i>(Ghép xong bạn vẫn có nút bấm chọn bỏ meme / ghép intro YouTube bất cứ lúc nào.)</i>",
+        "<i>(Ghép xong bạn vẫn có nút bấm cắt logo Veo / bỏ meme / ghép intro YouTube bất cứ lúc nào.)</i>",
     ]
     if note:
         lines += ["", note]
@@ -185,9 +198,16 @@ def panel_text(session: dict[str, Any], note: str = "") -> str:
 def panel_markup(session: dict[str, Any]) -> InlineKeyboardMarkup:
     p = CALLBACK_PREFIX
     clips = session.get("clips") or []
+    crop_veo = bool(session.get("crop_veo"))
     use_meme = bool(session.get("use_meme"))
     use_yt = bool(session.get("use_yt_intro"))
     rows: list[list[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton(
+                f"{'✅' if crop_veo else '⬜'} ✂️ Cắt logo Veo (giữ 1080×1920)",
+                callback_data=f"{p}opt:veo",
+            )
+        ],
         [
             InlineKeyboardButton(
                 f"{'✅' if use_meme else '⬜'} 🎭 Bỏ meme đoạn hay nhất (🤖 Antigravity)",
@@ -217,6 +237,13 @@ def panel_markup(session: dict[str, Any]) -> InlineKeyboardMarkup:
 def result_markup(token: str, entry: dict[str, Any]) -> InlineKeyboardMarkup:
     p = CALLBACK_PREFIX
     rows: list[list[InlineKeyboardButton]] = []
+    if not entry.get("has_veo_crop"):
+        rows.append([
+            InlineKeyboardButton(
+                "✂️ Cắt logo Veo (giữ 1080×1920)",
+                callback_data=f"{p}veo:{token}",
+            )
+        ])
     if not entry.get("has_meme"):
         rows.append([
             InlineKeyboardButton(
@@ -244,6 +271,7 @@ def _result_caption(
     video: Path,
     *,
     header: str,
+    has_veo_crop: bool = False,
     meme_info: dict[str, Any] | None = None,
     yt_kind: str | None = None,
     warnings: list[str] | None = None,
@@ -254,6 +282,8 @@ def _result_caption(
         header,
         f"🎞 <code>{html.escape(video.name)}</code> ({size_mb:.1f} MB · {_fmt_dur(dur)})",
     ]
+    if has_veo_crop:
+        lines.append("✂️ Đã cắt logo Veo ở đáy (giữ chuẩn 1080p, không viền đen).")
     if meme_info:
         reason = f" — {html.escape(str(meme_info.get('reason') or '')[:140])}" if meme_info.get("reason") else ""
         lines.append(
@@ -437,20 +467,23 @@ async def _run_merge_job(
     message: Any,
     clips: list[dict[str, Any]],
     *,
-    use_meme: bool,
-    use_yt_intro: bool,
+    crop_veo: bool = False,
+    use_meme: bool = False,
+    use_yt_intro: bool = False,
 ) -> None:
     chat_key = f"merge:{message.chat_id}"
     status = None
     try:
         clip_paths = [Path(str(c["path"])) for c in clips]
-        status = await message.reply_text(f"⏳ Đang ghép {len(clip_paths)} video…")
+        veo_note = " + cắt logo Veo (giữ 1080p)" if crop_veo else " (chuẩn 1080p)"
+        status = await message.reply_text(f"⏳ Đang ghép {len(clip_paths)} video{veo_note}…")
         try:
-            current = await asyncio.to_thread(merge_videos, clip_paths)
+            current = await asyncio.to_thread(merge_videos, clip_paths, crop_veo=crop_veo)
         except MergeError as exc:
             await _edit(status, f"❌ Ghép video thất bại: {html.escape(str(exc)[:400])}")
             return
 
+        has_veo_crop = bool(crop_veo)
         has_meme = False
         has_yt = False
         meme_info: dict[str, Any] | None = None
@@ -460,7 +493,7 @@ async def _run_merge_job(
         if use_meme:
             await _edit(
                 status,
-                f"✅ Đã ghép {len(clip_paths)} video.\n"
+                f"✅ Đã ghép {len(clip_paths)} video{veo_note}.\n"
                 "🤖 Antigravity đang xem video vừa ghép để tìm đoạn hay nhất &amp; chèn meme…",
             )
             try:
@@ -477,11 +510,18 @@ async def _run_merge_job(
             except MergeError as exc:
                 warnings.append(f"Chưa ghép được intro YouTube: {exc}")
 
-        token = register_result(current, has_meme=has_meme, has_yt=has_yt, meme_info=meme_info)
-        entry = _get_result(token) or {"has_meme": has_meme, "has_yt": has_yt}
+        token = register_result(
+            current, has_veo_crop=has_veo_crop, has_meme=has_meme, has_yt=has_yt, meme_info=meme_info
+        )
+        entry = _get_result(token) or {
+            "has_veo_crop": has_veo_crop,
+            "has_meme": has_meme,
+            "has_yt": has_yt,
+        }
         caption = _result_caption(
             current,
-            header=f"✅ <b>Đã ghép xong {len(clip_paths)} video!</b>",
+            header=f"✅ <b>Đã ghép xong {len(clip_paths)} video (1080p)!</b>",
+            has_veo_crop=has_veo_crop,
             meme_info=meme_info,
             yt_kind=yt_kind,
             warnings=warnings,
@@ -494,6 +534,54 @@ async def _run_merge_job(
     finally:
         _cleanup_staged(clips)
         _busy.discard(chat_key)
+
+
+async def _run_post_veo_job(message: Any, token: str) -> None:
+    status = None
+    try:
+        entry = _get_result(token) or {}
+        video = _result_video_path(entry)
+        if video is None:
+            await message.reply_text("❌ Video không còn trong storage/downloads.")
+            return
+        status = await message.reply_text(
+            f"✂️ Đang cắt logo Veo ở đáy (giữ nguyên chuẩn 1080p) cho <code>{html.escape(video.name)}</code>…",
+            parse_mode=ParseMode.HTML,
+        )
+        try:
+            out = await asyncio.to_thread(apply_veo_crop, video)
+        except MergeError as exc:
+            await _edit(
+                status,
+                f"❌ {html.escape(str(exc)[:400])}",
+                result_markup(token, entry),
+            )
+            return
+
+        new_token = register_result(
+            out,
+            has_veo_crop=True,
+            has_meme=bool(entry.get("has_meme")),
+            has_yt=bool(entry.get("has_yt")),
+            meme_info=entry.get("meme_info"),
+        )
+        new_entry = _get_result(new_token) or {
+            "has_veo_crop": True,
+            "has_meme": bool(entry.get("has_meme")),
+            "has_yt": bool(entry.get("has_yt")),
+        }
+        caption = _result_caption(
+            out,
+            header="✂️ <b>Đã cắt logo Veo xong (giữ chuẩn 1080p)!</b>",
+            has_veo_crop=True,
+        )
+        await _deliver_video(message, status, out, caption, result_markup(new_token, new_entry))
+    except Exception as exc:  # noqa: BLE001
+        LOGGER.exception("Lỗi cắt logo Veo sau khi ghép.")
+        if status is not None:
+            await _edit(status, f"❌ Lỗi cắt logo Veo: {html.escape(str(exc)[:400])}")
+    finally:
+        _busy.discard(token)
 
 
 async def _run_post_meme_job(message: Any, token: str) -> None:
@@ -520,9 +608,17 @@ async def _run_post_meme_job(message: Any, token: str) -> None:
             return
 
         new_token = register_result(
-            out, has_meme=True, has_yt=bool(entry.get("has_yt")), meme_info=meme_info
+            out,
+            has_veo_crop=bool(entry.get("has_veo_crop")),
+            has_meme=True,
+            has_yt=bool(entry.get("has_yt")),
+            meme_info=meme_info,
         )
-        new_entry = _get_result(new_token) or {"has_meme": True, "has_yt": bool(entry.get("has_yt"))}
+        new_entry = _get_result(new_token) or {
+            "has_veo_crop": bool(entry.get("has_veo_crop")),
+            "has_meme": True,
+            "has_yt": bool(entry.get("has_yt")),
+        }
         caption = _result_caption(
             out,
             header="🎭 <b>Đã bỏ meme vào đoạn hay nhất!</b>",
@@ -561,11 +657,16 @@ async def _run_post_yt_job(message: Any, token: str) -> None:
 
         new_token = register_result(
             out,
+            has_veo_crop=bool(entry.get("has_veo_crop")),
             has_meme=bool(entry.get("has_meme")),
             has_yt=True,
             meme_info=entry.get("meme_info"),
         )
-        new_entry = _get_result(new_token) or {"has_meme": bool(entry.get("has_meme")), "has_yt": True}
+        new_entry = _get_result(new_token) or {
+            "has_veo_crop": bool(entry.get("has_veo_crop")),
+            "has_meme": bool(entry.get("has_meme")),
+            "has_yt": True,
+        }
         caption = _result_caption(
             out,
             header="▶️ <b>Đã ghép intro đăng YouTube xong!</b>",
@@ -601,7 +702,12 @@ async def handle_callback(query: Any) -> None:
         return
     if action == "opt":
         session = _ensure_session(chat_id)
-        if arg == "meme":
+        if arg == "veo":
+            session["crop_veo"] = not bool(session.get("crop_veo"))
+            await query.answer(
+                f"✂️ Cắt logo Veo (giữ 1080p): {'Bật' if session['crop_veo'] else 'Tắt'}"
+            )
+        elif arg == "meme":
             session["use_meme"] = not bool(session.get("use_meme"))
             await query.answer(
                 f"🎭 Bỏ meme (Antigravity): {'Bật' if session['use_meme'] else 'Tắt'}"
@@ -645,17 +751,26 @@ async def handle_callback(query: Any) -> None:
         if len(clips) < 2:
             await query.answer("Cần ít nhất 2 video để ghép.", show_alert=True)
             return
+        crop_veo = bool(session.get("crop_veo"))
         use_meme = bool(session.get("use_meme"))
         use_yt = bool(session.get("use_yt_intro"))
         # Clear session clips (keep staged files alive until _run_merge_job finishes)
         _sessions.pop(chat_id, None)
         _busy.add(chat_key)
         await query.answer(f"🎬 Đang ghép {len(clips)} video…")
-        _spawn(_run_merge_job(query.message, clips, use_meme=use_meme, use_yt_intro=use_yt))
+        _spawn(
+            _run_merge_job(
+                query.message,
+                clips,
+                crop_veo=crop_veo,
+                use_meme=use_meme,
+                use_yt_intro=use_yt,
+            )
+        )
         return
 
     # Post-merge actions on a persisted result token
-    if action in {"meme", "yt", "imp"}:
+    if action in {"veo", "meme", "yt", "imp"}:
         token = arg
         entry = _get_result(token)
         video = _result_video_path(entry) if entry else None
@@ -665,6 +780,8 @@ async def handle_callback(query: Any) -> None:
         if action == "imp":
             await query.answer("📥 Mở menu đăng / xóa logo…")
             imp_token = import_bot.register(video)
+            if entry.get("has_veo_crop"):
+                import_bot._update(imp_token, crop_veo=False)
             await query.message.reply_text(
                 import_bot._imported_text(video),
                 parse_mode=ParseMode.HTML,
@@ -676,7 +793,10 @@ async def handle_callback(query: Any) -> None:
             await query.answer("⏳ Đang xử lý, chờ chút…")
             return
         _busy.add(token)
-        if action == "meme":
+        if action == "veo":
+            await query.answer("✂️ Đang cắt logo Veo ở đáy (giữ 1080p)…")
+            _spawn(_run_post_veo_job(query.message, token))
+        elif action == "meme":
             await query.answer("🤖 Antigravity đang xem video chọn đoạn hay nhất…")
             _spawn(_run_post_meme_job(query.message, token))
         else:

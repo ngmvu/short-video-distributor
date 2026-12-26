@@ -8,13 +8,13 @@ from typing import Any
 
 from google import genai
 
-from core.config import ROOT_DIR, get_setting
+from core.config import ROOT_DIR, SKILLS_DIR, get_setting
 from core.social_uploader import build_youtube_shorts_title
 from core.trend_radar import TrendRadarError, get_trend_signals
 
 LOGGER = logging.getLogger("short_video_distributor")
 
-SKILL_FILE_PATH = ROOT_DIR / "video-hai-two-shot-creator" / "SKILL.md"
+SKILL_FILE_PATH = SKILLS_DIR / "video-hai-two-shot-creator" / "SKILL.md"
 
 
 def _load_skill_instructions() -> str:
@@ -26,8 +26,9 @@ def _load_skill_instructions() -> str:
         return imported
     for candidate in (
         SKILL_FILE_PATH,
+        ROOT_DIR / "video-hai-two-shot-creator" / "SKILL.md",
         ROOT_DIR / "SKILL.md",
-        Path(__file__).resolve().parent.parent.parent / "video-hai-two-shot-creator" / "SKILL.md",
+        Path(__file__).resolve().parent.parent.parent / "skills" / "video-hai-two-shot-creator" / "SKILL.md",
         Path(__file__).resolve().parent.parent.parent / "SKILL.md",
     ):
         try:
@@ -163,21 +164,34 @@ def rewrite_policy_safe_prompt(prompt: str, attempt: int = 1) -> str:
     except Exception as exc:  # noqa: BLE001
         LOGGER.warning("Antigravity chưa sửa được prompt vi phạm chính sách (%s); thử Gemini API dự phòng.", exc)
 
-    instruction = (
-        "Google Flow just rejected the video prompt below with: "
-        "'This generation might violate our policies. Please try a different prompt.'\n"
-        f"This is safety rewrite attempt #{attempt}. Rewrite the prompt so it passes Google Flow's "
-        "safety filter 100% cleanly:\n"
-        "- KEEP all character tags (@khi, @nguoi, @Voice_Khi, @Voice_Nguoi), LEFT/RIGHT positions, "
-        "outfits, Vietnamese dialogue format, and lighthearted comedy tone.\n"
-        "- REMOVE or SOFTEN anything that might trigger safety filters: arguing/fighting/anger/scolding, "
-        "pointing aggressively, money/cash/scamming/debt words, weapons/tools raised, insults, distress, "
-        "or harsh Vietnamese slang. Turn conflict into friendly, playful, family-friendly banter.\n"
-        "- If the Vietnamese dialogue itself contains harsh/sensitive words (money scam, hitting, insulting), "
-        "soften those Vietnamese words slightly while keeping the joke funny.\n"
-        "- Return ONLY the rewritten prompt text (no markdown fences, no explanations).\n\n"
-        f"ORIGINAL PROMPT:\n{sanitized}"
-    )
+    is_showcase_prompt = any(t in sanitized.lower() for t in ("@male", "@female", "lookbook"))
+    if is_showcase_prompt:
+        instruction = (
+            "Google Flow rejected or failed to generate the fashion product showcase video prompt below.\n"
+            f"This is rewrite attempt #{attempt}. Rewrite it so it passes Google Flow / Veo 100% cleanly:\n"
+            "- KEEP the exact character tag (@male or @female) and the exact garment colors/items.\n"
+            "- KEEP IT VERY SHORT & CRISP: 30–50 English words (~220–300 chars max), with `[0s-4s]: ... [4s-8s]: ...`.\n"
+            "- Use purely positive, calm fashion lookbook phrasing. Avoid region/ethnicity labels, brand names, "
+            "or rigid uppercase 'NO' words. End with: Clean image, no text, no watermarks.\n"
+            "- Return ONLY the rewritten prompt text (no markdown fences, no explanations).\n\n"
+            f"ORIGINAL PROMPT:\n{sanitized}"
+        )
+    else:
+        instruction = (
+            "Google Flow just rejected the video prompt below with: "
+            "'This generation might violate our policies. Please try a different prompt.'\n"
+            f"This is safety rewrite attempt #{attempt}. Rewrite the prompt so it passes Google Flow's "
+            "safety filter 100% cleanly:\n"
+            "- KEEP all character tags (@khi, @nguoi, @baby, @Voice_Khi, @Voice_Nguoi), LEFT/RIGHT positions, "
+            "outfits, Vietnamese dialogue format, and lighthearted comedy tone.\n"
+            "- REMOVE or SOFTEN anything that might trigger safety filters: arguing/fighting/anger/scolding, "
+            "pointing aggressively, money/cash/scamming/debt words, weapons/tools raised, insults, distress, "
+            "or harsh Vietnamese slang. Turn conflict into friendly, playful, family-friendly banter.\n"
+            "- If the Vietnamese dialogue itself contains harsh/sensitive words (money scam, hitting, insulting), "
+            "soften those Vietnamese words slightly while keeping the joke funny.\n"
+            "- Return ONLY the rewritten prompt text (no markdown fences, no explanations).\n\n"
+            f"ORIGINAL PROMPT:\n{sanitized}"
+        )
     try:
         rewritten = _call_gemini_api(instruction, temperature=0.5, json_mode=False).strip()
         rewritten = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", rewritten).strip()
@@ -431,7 +445,7 @@ def _normalize_social_posts(
     fallback_hashtags: str = "",
 ) -> dict[str, dict[str, str]]:
     """tiktok / facebook (👤 personal) / youtube posts, always filled in; plus "facebook_page" (📄 Page)
-    when the script wrote one — otherwise core.fb_captions builds a distinct Page post at posting time."""
+    when the script wrote one — otherwise core.facebook.captions builds a distinct Page post at posting time."""
     posts = _normalize_platform_posts(raw_posts, fallback_title, scenes, fallback_caption, fallback_hashtags)
     page = raw_posts.get("facebook_page") if isinstance(raw_posts, dict) else None
     if isinstance(page, dict) and str(page.get("caption") or "").strip():
@@ -1530,7 +1544,7 @@ def generate_skill_ideas(topic: str = "", ideas_count: int = 1) -> list[dict[str
     ideas_count = max(1, min(int(ideas_count), 5))
     skill = _load_skill_instructions()
     if not skill:
-        raise ValueError("Không tìm thấy video-hai-two-shot-creator/SKILL.md.")
+        raise ValueError("Không tìm thấy skills/video-hai-two-shot-creator/SKILL.md.")
     char1_tag = _opt_setting("CHARACTER_1_TAG", "@khi")
     char1_voice = _opt_setting("CHARACTER_1_VOICE", "@Voice_Khi")
     char2_tag = _opt_setting("CHARACTER_2_TAG", "@nguoi")

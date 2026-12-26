@@ -2,7 +2,7 @@
 
 core.flow_runner.generate_video_clips gọi generate_scene_clips trước khi mở trình duyệt:
   • mỗi cảnh = 1 lần gọi client.interactions.create(response_modalities=["video"]) với prompt của
-    cảnh + ảnh mẫu cố định của nhân vật trong cảnh (core/assets/characters/<tên>/reference.jpg) +
+    cảnh + ảnh mẫu cố định của nhân vật trong cảnh (assets/characters/<tên>/reference.jpg) +
     giọng nói của nhân vật (profile.json "voice", vd @khi = Fenrir);
   • thử lần lượt mọi key GEMINI_API_KEY, GEMINI_API_KEY1, GEMINI_API_KEY2, … (key hết quota được
     tạm bỏ qua, key sai bị bỏ hẳn);
@@ -29,11 +29,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from core.config import ROOT_DIR, get_runtime_pref
+from core.config import ASSETS_DIR, get_runtime_pref
 
 LOGGER = logging.getLogger("short_video_distributor.omni_video")
 
-CHARACTERS_DIR = ROOT_DIR / "core" / "assets" / "characters"
+CHARACTERS_DIR = ASSETS_DIR / "characters"
 DEFAULT_MODEL = "models/gemini-omni-1.2-flash"
 API_VERSION = "v1beta"  # response_modalities only exists in v1beta
 ENGINE_API_FIRST = "api_first"
@@ -209,7 +209,7 @@ class Character:
 
 
 def load_characters(directory: Path | None = None) -> dict[str, Character]:
-    """{"@khi": Character, "@nguoi": Character} from core/assets/characters/<folder>/profile.json."""
+    """{"@khi": Character, "@nguoi": Character} from assets/characters/<folder>/profile.json."""
     directory = directory or CHARACTERS_DIR
     found: dict[str, Character] = {}
     if not directory.is_dir():

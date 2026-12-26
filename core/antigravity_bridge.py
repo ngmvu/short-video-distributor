@@ -3,7 +3,7 @@
 When SCRIPT_WRITER is set to "antigravity" (toggleable in Telegram /y), approving a scanned
 idea dispatches a new local Antigravity conversation via Connect HTTP+JSON
 (`POST http://<ANTIGRAVITY_LS_ADDRESS>/product.v1.ConversationService/CreateConversation`).
-Antigravity reads `video-hai-two-shot-creator/SKILL.md`, writes the 3-scene comedy script,
+Antigravity reads `skills/video-hai-two-shot-creator/SKILL.md`, writes the 3-scene comedy script,
 and runs `scripts/push_script_to_telegram.py` to send the draft back to Telegram for Flow.
 """
 from __future__ import annotations
@@ -468,7 +468,7 @@ def build_antigravity_script_prompt(
         else f"2. Viết ĐÚNG {count} kịch bản 3 cảnh KHÁC NHAU (khác góc tiếp cận / câu chốt) cho tình huống sau (trả về JSON list gồm {count} object):\n"
     )
     meme_block = _meme_library_prompt_block()
-    from core import fb_captions
+    from core.facebook import captions as fb_captions
 
     personal = f" ({fb_captions.account_name('personal')})" if os.getenv("FB_PERSONAL_NAME", "").strip() else ""
     page = fb_captions.account_name("page")
@@ -646,7 +646,7 @@ def generate_ideas_with_antigravity(
 def build_kids_script_prompt(
     entry_id: str = "", ideas_count: int = 1, topic: str = "", language: str = kids.LANG_VI,
 ) -> str:
-    """Antigravity invents the kids content itself (video-kids-baby-creator/SKILL.md), avoiding the
+    """Antigravity invents the kids content itself (skills/video-kids-baby-creator/SKILL.md), avoiding the
     topics already made (storage/kids_history.json); file-only output, no terminal command."""
     from datetime import date
 
@@ -746,6 +746,163 @@ def generate_kids_ideas_with_antigravity(
     )
 
 
+# ---------------------------------------------------------------- Product showcase (@male/@female) via Antigravity
+
+
+def build_showcase_script_prompt(
+    image_paths: list[Path | str],
+    *,
+    entry_id: str = "",
+    character: str = "@male",
+    style: str = "lookbook",
+    duration_seconds: int = 8,
+    extra_note: str = "",
+) -> str:
+    """Build a prompt for Antigravity to inspect uploaded product photos and write a 2-scene silent showcase JSON."""
+    from core import showcase
+
+    out_file = output_file_for(entry_id)
+    dur = int(duration_seconds or 8)
+    half = max(3, dur // 2)
+    style_desc = (
+        "Phong thái lịch lãm, điềm đạm, không hài (Lookbook thời trang TikTok)."
+        if style == showcase.STYLE_LOOKBOOK
+        else "Nhịp chuyển động / nhảy nhẹ vui tươi, tự nhiên (TikTok Lookbook Dance, không hài lố)."
+    )
+    img_lines = "\n".join(f"   - `{Path(p).resolve()}`" for p in image_paths if Path(p).is_file())
+    note_line = f"   Ghi chú thêm của người dùng: {extra_note.strip()}\n" if (extra_note or "").strip() else ""
+
+    return (
+        f"Bạn là đạo diễn video quảng cáo sản phẩm TikTok Shop cho dự án tại `{ROOT_DIR}`.\n"
+        f"1. Đọc kỹ skill `{showcase.SKILL_FILE}` và dùng `read_file` xem TẤT CẢ ảnh sản phẩm dưới đây:\n"
+        f"{img_lines}\n"
+        f"2. Yêu cầu bắt buộc:\n"
+        f"   - Nhân vật: `{character}` (luôn ghi rõ `{character}` trong cả Cảnh 1 và Cảnh 2).\n"
+        f"   - Phong cách: {style_desc}\n"
+        f"   - Độ dài: 2 cảnh × {dur} giây (tổng {dur * 2} giây), chia mốc `[0s-{half}s]: ... [{half}s-{dur}s]: ...`.\n"
+        f"   - **PROMPT NGẮN GỌN**: Mỗi cảnh CHỈ viết 35–55 từ tiếng Anh (khoảng 2–3 câu ngắn, tối đa ~320 ký tự), đi thẳng vào dáng/màu chính của đồ và động tác chính — KHÔNG viết dài dòng lan man (vì đã đính kèm ảnh sản phẩm & nhân vật vào Flow).\n"
+        f"   - KHÔNG thoại, KHÔNG voiceover, KHÔNG nhạc nền, KHÔNG chữ trên màn hình, KHÔNG watermark, KHÔNG outro YouTube.\n"
+        f"   - Tránh từ khóa vùng miền/sắc tộc nhạy cảm và tránh từ phủ định cứng `NO` dễ dính policy Veo; kết thúc bằng `Clean image, no text, no watermarks.`.\n"
+        f"   - Giữ ĐÚNG 100% kiểu dáng, màu sắc, chất liệu trang phục/sản phẩm trong ảnh đã gửi ở cả 2 cảnh.\n"
+        f"{note_line}"
+        f"3. CHỈ dùng `write_file` (Overwrite=true) ghi ĐÚNG 1 JSON object hợp lệ vào `{out_file}` theo cấu trúc:\n"
+        "```json\n"
+        "{\n"
+        f'  "remake_mode": "{showcase.SHOWCASE_MODE}",\n'
+        '  "title": "Tiêu đề ngắn tiếng Việt (<= 60 ký tự)",\n'
+        '  "product_summary": "Mô tả ngắn sản phẩm trong ảnh bằng tiếng Việt",\n'
+        f'  "character_tag": "{character}",\n'
+        f'  "showcase_style": "{style}",\n'
+        f'  "scene_1_prompt": "Prompt tiếng Anh sạch cho Cảnh 1 ({dur}s) dùng {character}...",\n'
+        f'  "scene_2_prompt": "Prompt tiếng Anh sạch cho Cảnh 2 ({dur}s) nối tiếp Cảnh 1 dùng {character}...",\n'
+        '  "tiktok_caption": "Caption TikTok ngắn gọn hấp dẫn bằng tiếng Việt",\n'
+        '  "hashtags": "#hashtag1 #hashtag2 #hashtag3 #tiktokshop",\n'
+        '  "comment_hook": "1 câu mồi comment TikTok tự nhiên"\n'
+        "}\n"
+        "```\n"
+        "4. QUAN TRỌNG: KHÔNG chạy bất kỳ lệnh terminal nào (`run_command`). Bot Telegram đang tự theo dõi file JSON đó "
+        "và sẽ trả kết quả ngay khi bạn ghi xong."
+    )
+
+
+def dispatch_showcase_script_to_antigravity(
+    image_paths: list[Path | str],
+    *,
+    entry_id: str = "",
+    character: str = "@male",
+    style: str = "lookbook",
+    duration_seconds: int = 8,
+    extra_note: str = "",
+    timeout: int = 20,
+) -> dict[str, Any]:
+    """Open an Antigravity conversation to write a 2-scene silent product showcase script from images."""
+    from core import showcase
+
+    out_file = output_file_for(entry_id)
+    try:
+        out_file.unlink(missing_ok=True)
+    except OSError:
+        pass
+    title = f"Quảng cáo TikTok ({character}, {duration_seconds}s×2): {(extra_note or 'ảnh sản phẩm')[:36]}"
+    conv_id = _post_create_conversation(
+        title=title,
+        prompt_text=build_showcase_script_prompt(
+            image_paths,
+            entry_id=entry_id,
+            character=character,
+            style=style,
+            duration_seconds=duration_seconds,
+            extra_note=extra_note,
+        ),
+        tags=["telegram-showcase", showcase.SHOWCASE_MODE, "automation"],
+        timeout=timeout,
+    )
+    LOGGER.info("Đã đẩy yêu cầu quảng cáo sản phẩm (%s) sang Antigravity conversation %s.", character, conv_id)
+    return {"ok": True, "conversation_id": conv_id, "title": title, "output_file": str(out_file)}
+
+
+def generate_showcase_idea_with_antigravity(
+    image_paths: list[Path | str],
+    *,
+    entry_id: str = "",
+    character: str = "@male",
+    style: str = "lookbook",
+    duration_seconds: int = 8,
+    extra_note: str = "",
+    timeout_seconds: int = 300,
+) -> dict[str, Any]:
+    """Blocking: Antigravity inspects product images & writes 2-scene showcase JSON, normalized for Flow."""
+    from core import showcase
+
+    req_id = entry_id or f"ads_{int(time.time())}"
+    res = dispatch_showcase_script_to_antigravity(
+        image_paths,
+        entry_id=req_id,
+        character=character,
+        style=style,
+        duration_seconds=duration_seconds,
+        extra_note=extra_note,
+    )
+    out_file = Path(str(res["output_file"]))
+    deadline = time.monotonic() + max(30, int(timeout_seconds))
+    while time.monotonic() < deadline:
+        time.sleep(2.0)
+        if not out_file.is_file() or out_file.stat().st_size == 0:
+            continue
+        try:
+            raw_text = out_file.read_text(encoding="utf-8").strip()
+            if not raw_text:
+                continue
+            parsed = json.loads(raw_text)
+            if isinstance(parsed, list) and parsed and isinstance(parsed[0], dict):
+                parsed = parsed[0]
+            if not isinstance(parsed, dict):
+                continue
+            idea = showcase.build_showcase_idea_dict(
+                parsed,
+                image_paths=image_paths,
+                character=character,
+                style=style,
+                duration_seconds=duration_seconds,
+            )
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.warning("File JSON quảng cáo từ Antigravity (%s) chưa hợp lệ: %s", out_file.name, exc)
+            continue
+        try:
+            out_file.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return idea
+
+    try:
+        out_file.unlink(missing_ok=True)
+    except OSError:
+        pass
+    raise AntigravityBridgeError(
+        f"Quá {timeout_seconds // 60} phút chưa thấy Antigravity ghi kịch bản quảng cáo ({out_file.name})."
+    )
+
+
 # ---------------------------------------------------------------- Vibe coding via Telegram
 
 
@@ -774,7 +931,7 @@ def consume_vibe_output_file(out_file: Path) -> str | None:
 def _project_file_index() -> str:
     """List key workspace files via Python so Antigravity can use read_file directly without run_command."""
     files: list[str] = []
-    for pattern in ("*.py", "core/**/*.py", "scripts/*.py", "tests/*.py", "video-hai-two-shot-creator/*.md"):
+    for pattern in ("*.py", "core/**/*.py", "scripts/*.py", "tests/*.py", "skills/**/*.md"):
         for path in sorted(ROOT_DIR.glob(pattern)):
             if path.is_file() and "__pycache__" not in path.parts:
                 files.append(str(path.relative_to(ROOT_DIR)).replace("\\", "/"))
@@ -1164,17 +1321,31 @@ def rewrite_policy_safe_prompt_with_antigravity(
     except OSError:
         pass
 
-    instruction = (
-        "Google Flow vừa từ chối prompt tạo video dưới đây với lỗi:\n"
-        "'Lượt tạo này có thể vi phạm các chính sách của chúng tôi. Vui lòng thử một câu lệnh khác.'\n"
-        f"Đây là lần sửa an toàn #{attempt}. Hãy viết lại prompt để VƯỢT QUA BỘ LỌC AN TOÀN GOOGLE FLOW 100%:\n"
-        "- GIỮ NGUYÊN toàn bộ tag nhân vật (`@khi` bên TRÁI, `@nguoi` bên PHẢI, `@Voice_Khi`, `@Voice_Nguoi`), "
-        "trang phục, bối cảnh, định dạng Veo/Flow và tinh thần hài hước tiếng Việt.\n"
-        "- XÓA hoặc LÀM MỀM mọi từ/hành động có thể bị filter hiểu nhầm là xung đột/bạo lực/nhạy cảm: "
-        "cãi nhau/arguing/fighting/anger/scolding/furious, chỉ tay gay gắt, tiền mặt/lừa đảo/nợ nần, "
-        "vũ khí/cầm cờ-lê giơ cao, chửi bới/xúc phạm, động vật khó chịu... Chuyển thành không khí hài hước, "
-        "vui vẻ, thân thiện cho mọi lứa tuổi.\n"
-        "- Nếu câu thoại tiếng Việt có từ hơi gắt, làm mềm nhẹ mà vẫn giữ nguyên miếng hài.\n"
+    is_showcase_prompt = any(t in (prompt or "").lower() for t in ("@male", "@female", "lookbook"))
+    if is_showcase_prompt:
+        instruction = (
+            "Google Flow vừa báo lỗi / từ chối lượt tạo video quảng cáo sản phẩm với prompt dưới đây.\n"
+            f"Đây là lần sửa an toàn #{attempt}. Hãy viết lại prompt để VƯỢT QUA BỘ LỌC GOOGLE FLOW / VEO 100%:\n"
+            "- GIỮ NGUYÊN tag nhân vật (`@male` hoặc `@female`) và màu sắc/kiểu dáng chính của trang phục/sản phẩm.\n"
+            "- VIẾT RẤT NGẮN GỌN: chỉ 30–50 từ tiếng Anh (~220–300 ký tự), giữ mốc `[0s-4s]: ... [4s-8s]: ...`, "
+            "không thoại, không nhạc nền, phong thái lookbook thời trang lịch lãm.\n"
+            "- XÓA mọi từ nhạy cảm, tên thương hiệu, từ khóa vùng miền/sắc tộc hoặc từ phủ định cứng `NO`; "
+            "kết thúc bằng `Clean image, no text, no watermarks.`.\n"
+        )
+    else:
+        instruction = (
+            "Google Flow vừa từ chối prompt tạo video dưới đây với lỗi:\n"
+            "'Lượt tạo này có thể vi phạm các chính sách của chúng tôi. Vui lòng thử một câu lệnh khác.'\n"
+            f"Đây là lần sửa an toàn #{attempt}. Hãy viết lại prompt để VƯỢT QUA BỘ LỌC AN TOÀN GOOGLE FLOW 100%:\n"
+            "- GIỮ NGUYÊN toàn bộ tag nhân vật (`@khi` bên TRÁI, `@nguoi` bên PHẢI, `@Voice_Khi`, `@Voice_Nguoi`), "
+            "trang phục, bối cảnh, định dạng Veo/Flow và tinh thần hài hước tiếng Việt.\n"
+            "- XÓA hoặc LÀM MỀM mọi từ/hành động có thể bị filter hiểu nhầm là xung đột/bạo lực/nhạy cảm: "
+            "cãi nhau/arguing/fighting/anger/scolding/furious, chỉ tay gay gắt, tiền mặt/lừa đảo/nợ nần, "
+            "vũ khí/cầm cờ-lê giơ cao, chửi bới/xúc phạm, động vật khó chịu... Chuyển thành không khí hài hước, "
+            "vui vẻ, thân thiện cho mọi lứa tuổi.\n"
+            "- Nếu câu thoại tiếng Việt có từ hơi gắt, làm mềm nhẹ mà vẫn giữ nguyên miếng hài.\n"
+        )
+    instruction += (
         f"- CHỈ dùng công cụ `write_file` (Overwrite=true) ghi DUY NHẤT nội dung prompt đã sửa (không markdown ```, "
         f"không giải thích) vào đúng file:\n  `{out_file}`\n"
         "- KHÔNG chạy bất kỳ lệnh terminal nào (`run_command`).\n\n"

@@ -11,7 +11,7 @@ Configured from Telegram (/lich). For each daily post slot (e.g. 19:00):
   approve            → the idea joins the Flow queue carrying {"schedule": {"publish_at": ...}};
   video rendered     → logo ✦ removed from EACH scene clip, the clean clips merged → 🎭 meme spliced in
                        right after the funniest moment (core.meme_library, optional) → subscribe outro
-                       appended (core.outro) → uploaded to YouTube, private with publishAt = the slot
+                       appended (core.youtube.outro) → uploaded to YouTube, private with publishAt = the slot
                        (public right away when the slot already passed) → link sent to Telegram.
 
 Timing counts back from the post time so the video is ready ON the slot (auto-approve on):
@@ -64,11 +64,11 @@ DEFAULTS: dict[str, Any] = {
     "facebook_enabled": True,  # Facebook Reels (gửi Tele tự đăng hoặc Graph API)
     "facebook_delivery": "telegram",  # legacy: "telegram" = 👤 personal only, "api" = 📄 Page only
     # Facebook accounts to post to (None → from facebook_delivery): "personal" = video + caption sent to
-    # Telegram to post by hand; "page" = Graph API Reels, hook-first cut + its own caption (core.fb_captions)
+    # Telegram to post by hand; "page" = Graph API Reels, hook-first cut + its own caption (core.facebook.captions)
     "facebook_accounts": None,
     "youtube_outro": None,  # None = follow append_outro
     "facebook_outro": False,  # Reels go out without the subscribe outro by default
-    "tiktok_enabled": False,  # TikTok via TikTok Studio in Chrome (core.tiktok_web_uploader) — log in once first
+    "tiktok_enabled": False,  # TikTok via TikTok Studio in Chrome (core.tiktok.web_uploader) — log in once first
     "tiktok_outro": False,
     # ⏰ minutes after the slot each target posts: {"youtube": 0, "facebook": 0, "facebook_page": 60, "tiktok": 30}
     "post_offsets": {},
@@ -158,7 +158,7 @@ def platform_outro(config: dict[str, Any], platform: str) -> bool:
 
 def platforms_label(schedule_or_config: dict[str, Any]) -> str:
     """'YouTube + Facebook Reels (👤 Vũ + 📄 Khỉ Mốc TV)' for a schedule block (platforms list) or a config."""
-    from core import fb_captions
+    from core.facebook import captions as fb_captions
 
     platforms = schedule_or_config.get("platforms")
     if not isinstance(platforms, list):
@@ -180,7 +180,7 @@ OFFSET_CHOICES = (0, 15, 30, 60, 90, 120, 180, 240)
 
 
 def target_label(target: str) -> str:
-    from core import fb_captions
+    from core.facebook import captions as fb_captions
 
     return {
         "youtube": "▶️ YouTube",
@@ -1035,7 +1035,7 @@ def apply_move(item: dict[str, Any]) -> dict[str, Any]:
 
 def manual_captions(idea: dict[str, Any], targets: list[str]) -> list[tuple[str, str]]:
     """(label, copy-ready text) of every target, for posting by hand."""
-    from core import fb_captions
+    from core.facebook import captions as fb_captions
 
     posts = idea.get("social_posts") or {}
     result = []
@@ -1059,7 +1059,7 @@ def facebook_delivery(settings: dict[str, Any]) -> str:
 
 def format_facebook_manual_caption(idea: dict[str, Any]) -> str:
     """Copy-ready caption + hashtags for manual Facebook Reels posting."""
-    from core import fb_captions
+    from core.facebook import captions as fb_captions
     from core.social_uploader import _append_tags
 
     social_posts = idea.get("social_posts") or {}
@@ -1216,11 +1216,11 @@ def wants_outro(schedule: dict[str, Any], platform: str) -> bool:
 
 
 def add_outro(video_path: Path, schedule: dict[str, Any]) -> tuple[Path, bool]:
-    """Append the cleaned subscribe outro (core.outro); on any problem post without it.
+    """Append the cleaned subscribe outro (core.youtube.outro); on any problem post without it.
     Videos shorter than MIN_YOUTUBE_OUTRO_SECONDS (15s) skip the YouTube subscribe outro."""
     if not schedule.get("append_outro", True):
         return video_path, False
-    from core.outro import MIN_YOUTUBE_OUTRO_SECONDS, OUTRO_SUFFIX, append_outro, video_duration
+    from core.youtube.outro import MIN_YOUTUBE_OUTRO_SECONDS, OUTRO_SUFFIX, append_outro, video_duration
 
     if OUTRO_SUFFIX in video_path.stem:
         return video_path, True
@@ -1258,7 +1258,7 @@ def build_post_job(
     📄 Page: the hook-first cut (the funniest bit, then the whole video) and its own caption +
     hashtags, checked against the 👤 personal post. When the personal profile gets the same video,
     an unchanged copy is never sent to the Page."""
-    from core import fb_captions
+    from core.facebook import captions as fb_captions
     from core.social_uploader import parse_hashtags
 
     idea = item.get("idea") or {}

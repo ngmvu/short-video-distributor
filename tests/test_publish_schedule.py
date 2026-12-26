@@ -450,7 +450,7 @@ class ScheduleConfigTests(StorageIsolation):
             self.assertIn("#haihuoc #reelsfb", caption_msg)
 
     def test_page_caption_and_hashtags_differ_from_the_personal_post(self) -> None:
-        from core import fb_captions
+        from core.facebook import captions as fb_captions
 
         idea = _idea("Khỉ bán vàng", 8)
         idea.update(viral_quote="Vàng lên thì cháu giàu, vàng xuống thì chú nghèo!", hook_summary="Chú khoe mua vàng")

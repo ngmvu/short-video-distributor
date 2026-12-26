@@ -8,7 +8,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from core import outro, publish_schedule as ps
+from core import publish_schedule as ps
+from core.youtube import outro
 
 HAS_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
 
@@ -80,23 +81,23 @@ class OutroTests(unittest.TestCase):
 class ScheduledOutroTests(unittest.TestCase):
     def test_outro_follows_the_schedule_flag_and_never_blocks_posting(self) -> None:
         video = Path("clip.mp4")
-        with patch("core.outro.append_outro", return_value=Path("clip-outro.mp4")) as append:
+        with patch("core.youtube.outro.append_outro", return_value=Path("clip-outro.mp4")) as append:
             self.assertEqual(ps.add_outro(video, {"append_outro": True}), (Path("clip-outro.mp4"), True))
             self.assertEqual(ps.add_outro(video, {"append_outro": False}), (video, False))
         append.assert_called_once_with(video)
-        with patch("core.outro.append_outro", side_effect=outro.OutroError("no outro")):
+        with patch("core.youtube.outro.append_outro", side_effect=outro.OutroError("no outro")):
             self.assertEqual(ps.add_outro(video, {}), (video, False))
 
     def test_youtube_skips_outro_when_video_under_15_seconds(self) -> None:
         video = Path("short_clip.mp4")
-        with patch("core.outro.video_duration", return_value=14.9), \
-                patch("core.outro.append_outro", return_value=Path("short_clip-outro.mp4")) as append:
+        with patch("core.youtube.outro.video_duration", return_value=14.9), \
+                patch("core.youtube.outro.append_outro", return_value=Path("short_clip-outro.mp4")) as append:
             self.assertEqual(ps.add_outro(video, {"append_outro": True, "platform": "youtube"}), (video, False))
         append.assert_not_called()
 
         # 15s or longer still appends the subscribe outro for YouTube
-        with patch("core.outro.video_duration", return_value=15.0), \
-                patch("core.outro.append_outro", return_value=Path("short_clip-outro.mp4")) as append:
+        with patch("core.youtube.outro.video_duration", return_value=15.0), \
+                patch("core.youtube.outro.append_outro", return_value=Path("short_clip-outro.mp4")) as append:
             self.assertEqual(
                 ps.add_outro(video, {"append_outro": True, "platform": "youtube"}),
                 (Path("short_clip-outro.mp4"), True),

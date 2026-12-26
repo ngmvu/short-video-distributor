@@ -251,7 +251,8 @@ async def _process_one(
         }
         for platform in ("tiktok", "facebook", "youtube")
     }
-    from core import fb_captions, kids
+    from core import kids
+    from core.facebook import captions as fb_captions
 
     platform_configs["facebook"]["hashtags"] = fb_captions.facebook_hashtags("page")  # API = the Page
     if kids.is_kids_idea(idea):  # 🧒 @baby video: only the kids YouTube channel, "made for kids"

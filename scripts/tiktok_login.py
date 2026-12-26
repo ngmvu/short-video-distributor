@@ -21,7 +21,7 @@ from playwright.sync_api import sync_playwright  # noqa: E402
 
 load_dotenv(ROOT_DIR / ".env")
 
-from core import tiktok_web_uploader as tt  # noqa: E402
+from core.tiktok import web_uploader as tt  # noqa: E402
 
 
 def main() -> int:

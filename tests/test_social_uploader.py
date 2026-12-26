@@ -9,6 +9,8 @@ from unittest.mock import patch
 from google.auth.exceptions import RefreshError
 
 from core import social_uploader as su
+from core.facebook import uploader as fb_uploader
+from core.youtube import uploader as yt_uploader
 
 
 class YouTubeTokenTests(unittest.TestCase):
@@ -23,9 +25,9 @@ class YouTubeTokenTests(unittest.TestCase):
             video = Path(tmp) / "v.mp4"
             video.write_bytes(b"x")
             error = RefreshError("invalid_grant: Bad Request", {"error": "invalid_grant"})
-            with patch.object(su, "setting_path", return_value=token), \
-                    patch.object(su.Credentials, "refresh", side_effect=error), \
-                    patch.object(su, "build") as build:
+            with patch.object(yt_uploader, "setting_path", return_value=token), \
+                    patch.object(yt_uploader.Credentials, "refresh", side_effect=error), \
+                    patch.object(yt_uploader, "build") as build:
                 result = su._attempt_upload(su._youtube_upload, video, "t", "d", [])
             build.assert_not_called()  # nothing is sent to YouTube
             self.assertFalse(result["success"])
@@ -50,9 +52,9 @@ class FacebookGraphApiUploadTests(unittest.TestCase):
             lookup_resp.json.return_value = {"permalink_url": "https://www.facebook.com/reel/vid-123"}
 
             settings = {"FB_PAGE_ID": "page-1", "FB_PAGE_ACCESS_TOKEN": "tok-xyz"}
-            with patch.object(su, "get_setting", side_effect=lambda k, *a: settings[k]), \
-                    patch.object(su.requests, "post", side_effect=[start_resp, upload_resp, finish_resp]) as post, \
-                    patch.object(su.requests, "get", return_value=lookup_resp):
+            with patch.object(fb_uploader, "get_setting", side_effect=lambda k, *a: settings[k]), \
+                    patch.object(fb_uploader.requests, "post", side_effect=[start_resp, upload_resp, finish_resp]) as post, \
+                    patch.object(fb_uploader.requests, "get", return_value=lookup_resp):
                 result = su._facebook_upload(video, "Khỉ bán vàng", "Mô tả #haihuoc")
 
             self.assertEqual(post.call_count, 3)
@@ -71,9 +73,9 @@ class SocialApiHealthCheckTests(unittest.TestCase):
             fake_creds = MagicMock(valid=True, expired=False, token="access-123")
             info_resp = MagicMock(status_code=200)
             info_resp.json.return_value = {"scope": su.YOUTUBE_SCOPE, "expires_in": "3500"}
-            with patch.object(su, "setting_path", return_value=token), \
-                    patch.object(su.Credentials, "from_authorized_user_file", return_value=fake_creds), \
-                    patch.object(su.requests, "get", return_value=info_resp):
+            with patch.object(yt_uploader, "setting_path", return_value=token), \
+                    patch.object(yt_uploader.Credentials, "from_authorized_user_file", return_value=fake_creds), \
+                    patch.object(yt_uploader.requests, "get", return_value=info_resp):
                 res = su.check_youtube_api()
             self.assertTrue(res["ok"])
             self.assertIn("youtube.upload", res["detail"])
@@ -86,8 +88,8 @@ class SocialApiHealthCheckTests(unittest.TestCase):
         page_resp.json.return_value = {"id": "999888", "name": "Hài Khỉ", "category": "Entertainment"}
         reels_resp = MagicMock(status_code=200)
         reels_resp.json.return_value = {"data": []}
-        with patch.object(su, "get_setting", side_effect=lambda k, *a: settings.get(k, "")), \
-                patch.object(su.requests, "get", side_effect=[page_resp, reels_resp]):
+        with patch.object(fb_uploader, "get_setting", side_effect=lambda k, *a: settings.get(k, "")), \
+                patch.object(fb_uploader.requests, "get", side_effect=[page_resp, reels_resp]):
             res = su.check_facebook_api()
         self.assertTrue(res["ok"])
         self.assertIn("Hài Khỉ", res["detail"])
@@ -95,8 +97,8 @@ class SocialApiHealthCheckTests(unittest.TestCase):
         # Personal user ID (no category) should warn clearly
         personal_resp = MagicMock(status_code=200)
         personal_resp.json.return_value = {"id": "12216555", "name": "Nguyen Van A"}
-        with patch.object(su, "get_setting", side_effect=lambda k, *a: settings.get(k, "")), \
-                patch.object(su.requests, "get", return_value=personal_resp):
+        with patch.object(fb_uploader, "get_setting", side_effect=lambda k, *a: settings.get(k, "")), \
+                patch.object(fb_uploader.requests, "get", return_value=personal_resp):
             bad = su.check_facebook_api()
         self.assertFalse(bad["ok"])
         self.assertIn("tài khoản cá nhân", bad["error"])

@@ -73,7 +73,7 @@ def cancel(chat_id: str | int) -> None:
 # ---------------------------------------------------------------- config view
 
 def _platform_line(config: dict[str, Any], platform: str) -> str:
-    from core import fb_captions
+    from core.facebook import captions as fb_captions
 
     icon = {"youtube": "▶️", "facebook": "📘", "tiktok": "🎵"}[platform]
     name = {
@@ -174,7 +174,7 @@ def _kids_config_text(config: dict[str, Any], now: datetime | None = None) -> st
         f"💡 Số kịch bản mỗi khung: <b>{config.get('ideas_per_slot')}</b> (bạn chọn 1 để duyệt)",
         f"🌐 Ngôn ngữ: <b>{ps.KIDS_LANGUAGE_LABELS[ps.kids_language(config)]}</b>",
         "📚 Nội dung: 🤖 Antigravity tự nghĩ (bé học thói quen tốt / bé kể cổ tích) theo "
-        f"<code>video-kids-baby-creator/SKILL.md</code>, không lặp {len(kids.load_history())} video đã làm",
+        f"<code>skills/video-kids-baby-creator/SKILL.md</code>, không lặp {len(kids.load_history())} video đã làm",
         "🎬 Tạo bằng Google Flow (project thiếu nhi riêng) — không dùng Gemini API key",
         "🧽 Logo ✦: chỉ xóa (không dán nhãn khỉ &amp; chú) — không xóa được thì không đăng",
         f"▶️ Nơi đăng: <b>Chỉ YouTube</b> (API, hẹn đúng giờ · tự bật <b>Made for kids</b> · không outro · không meme) "
@@ -474,7 +474,7 @@ async def _swap_callback(query: Any, action: str, arg: str) -> None:
 
 def _target_rows(config: dict[str, Any], with_outro: bool) -> list[list[InlineKeyboardButton]]:
     """Where to post: platforms (+ outro), 👤/📄 Facebook accounts, ⏰ offsets."""
-    from core import fb_captions
+    from core.facebook import captions as fb_captions
 
     p = _p()
     platforms = [
@@ -785,7 +785,7 @@ async def _handle_callback(query: Any, data: str) -> None:
         await _refresh(query)
         return
     if action in {"fbacc_personal", "fbacc_page"}:
-        from core import fb_captions
+        from core.facebook import captions as fb_captions
 
         account = action.removeprefix("fbacc_")
         accounts = ps.facebook_accounts(config)

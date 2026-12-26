@@ -33,7 +33,7 @@ class MemeIsolation(StorageIsolation):
     def add(self, name: str = "", duration: float = 3.0) -> dict:
         src = Path(self.tmp.name) / f"src-{len(ml.list_memes())}.mp4"
         src.write_bytes(b"x")
-        with patch("core.outro._probe", return_value={**MEME, "duration": duration}):
+        with patch("core.youtube.outro._probe", return_value={**MEME, "duration": duration}):
             return ml.add_meme(src, name)
 
 
@@ -76,7 +76,7 @@ class MemeLibraryTests(MemeIsolation):
         self.add("khỉ lắc đầu")
         laugh = self.add("ông chú cười sặc")
         answer = {"seconds": 5.1, "meme_id": laugh["id"], "reason": "chú bị khỉ lừa"}
-        with patch("core.outro._probe", return_value=VERTICAL), \
+        with patch("core.youtube.outro._probe", return_value=VERTICAL), \
                 patch.object(ml, "find_funniest_moment", return_value=answer) as ask, \
                 patch.object(ml, "pauses", return_value=[(5.4, 6.0)]):
             plan = ml.plan_meme(Path("v.mp4"), "auto", _idea("A", 8))
@@ -88,7 +88,7 @@ class MemeLibraryTests(MemeIsolation):
     def test_plan_fixed_meme_and_gemini_failure_goes_to_the_end(self) -> None:
         fixed = self.add("cười sặc")
         self.add("khác")
-        with patch("core.outro._probe", return_value=VERTICAL), \
+        with patch("core.youtube.outro._probe", return_value=VERTICAL), \
                 patch.object(ml, "find_funniest_moment", side_effect=RuntimeError("429")) as ask:
             plan = ml.plan_meme(Path("v.mp4"), fixed["id"])
         self.assertEqual(plan["meme"]["id"], fixed["id"])
@@ -97,7 +97,7 @@ class MemeLibraryTests(MemeIsolation):
 
     def test_deleted_fixed_meme_falls_back_to_ai_choice(self) -> None:
         keep = self.add("còn")
-        with patch("core.outro._probe", return_value=VERTICAL), \
+        with patch("core.youtube.outro._probe", return_value=VERTICAL), \
                 patch.object(ml, "find_funniest_moment", return_value={"seconds": 99, "meme_id": None}):
             plan = ml.plan_meme(Path("v.mp4"), "deadbeef")
         self.assertEqual(plan["meme"]["id"], keep["id"])
@@ -116,7 +116,7 @@ class MemeLibraryTests(MemeIsolation):
                 "meme_reason": "khỉ bóc mẽ ở cảnh 2",
             },
         }
-        with patch("core.outro._probe", return_value={**VERTICAL, "duration": 24.0}), \
+        with patch("core.youtube.outro._probe", return_value={**VERTICAL, "duration": 24.0}), \
                 patch.object(ml, "find_funniest_moment", side_effect=RuntimeError("no key")), \
                 patch.object(ml, "pauses", return_value=[(15.2, 16.0)]):
             plan = ml.plan_meme(Path("v-nologo.mp4"), "auto", idea)
@@ -140,7 +140,7 @@ class MemeLibraryTests(MemeIsolation):
             return MagicMock(returncode=0)
 
         video = Path(self.tmp.name) / "clip-full-nologo.mp4"
-        with patch("core.outro._probe", side_effect=_probe_for({video.name: VERTICAL})), \
+        with patch("core.youtube.outro._probe", side_effect=_probe_for({video.name: VERTICAL})), \
                 patch.object(ml.subprocess, "run", side_effect=fake_run):
             out = ml.insert_meme(video, Path("m.mp4"), 3.0)
         self.assertEqual(out.name, "clip-full-nologo-meme.mp4")
@@ -311,7 +311,7 @@ class MemeTelegramTests(MemeIsolation):
         message.animation = MagicMock(file_size=10, file_name="gif.mp4")
         message.animation.get_file = AsyncMock(return_value=MagicMock(download_to_drive=download))
         message.reply_text = AsyncMock(return_value=MagicMock(edit_text=AsyncMock()))
-        with patch("core.outro._probe", return_value=MEME):
+        with patch("core.youtube.outro._probe", return_value=MEME):
             self.assertTrue(asyncio.run(meme_bot.handle_video(message)))
         self.assertEqual([m["name"] for m in ml.list_memes()], ["ông chú cười sặc"])
         self.assertEqual(list(ml.MEME_DIR.glob("_incoming-*")), [])  # moved into the library

@@ -4,13 +4,26 @@ Python 3.10+ workflow for generating short-video ideas with Gemini, approving th
 in Telegram, producing videos in Google Flow, publishing through the official
 YouTube/TikTok/Facebook APIs, and sending a Telegram report.
 
-## Cấu trúc mã nguồn
+## Cấu trúc thư mục
 
-- `main.py`: điểm vào CLI và điều phối workflow.
-- `core/tele/`: bot Telegram, polling listener và gửi thông báo/video.
-- `core/gemini/`: tạo ý tưởng, gợi ý chủ đề và định dạng prompt Gemini.
-- `core/`: cấu hình, lưu trữ, phân tích kịch bản, Google Flow và đăng mạng xã hội.
-- `web_app.py`: dashboard Flask; khởi chạy listener Telegram khi dashboard chạy.
+- `skills/`: các AI skill prompt (`skills/video-hai-two-shot-creator/SKILL.md`, `skills/video-kids-baby-creator/SKILL.md`, `skills/silent-outfit-showcase-2x10s/SKILL.md`).
+- `assets/`: tài nguyên tĩnh dùng chung:
+  - `assets/characters/`: ảnh mẫu & profile nhân vật cố định (`@khi`, `@nguoi`).
+  - `assets/watermarks/`: bản đồ độ mờ để xóa logo ✦ Gemini/Veo không cắt khung.
+  - `assets/stickers/`: nhãn dán che logo mặc định.
+  - `assets/outro/`: video outro mời đăng ký YouTube.
+  - `assets/memes/`: meme mẫu đi kèm repo.
+- `core/`: mã nguồn chính (cấu hình, lưu trữ, xử lý video, Google Flow, điều phối đăng MXH).
+  - `core/youtube/`: đăng YouTube Shorts Data API v3 (`uploader.py`), kiểm tra token & ghép outro (`outro.py`).
+  - `core/facebook/`: đăng Facebook Reels Graph API (`uploader.py`) & caption/hashtag cá nhân vs Page (`captions.py`).
+  - `core/tiktok/`: đăng TikTok Studio qua Chrome (`web_uploader.py`) & Content Posting API (`uploader.py`).
+  - `core/tele/`: các module bot Telegram, polling listener và gửi thông báo/video.
+  - `core/gemini/`: tạo ý tưởng, gợi ý chủ đề, định dạng prompt & tạo video Gemini API.
+- `scripts/`: các script tiện ích CLI (đăng nhập Flow/YouTube/TikTok/FB, tạo sticker, deploy…).
+- `docs/`: tài liệu vận hành & triển khai (`docs/DEPLOY.md`).
+- `tests/`: toàn bộ unit test (`python -m unittest discover -s tests`).
+- `storage/`: dữ liệu runtime (không commit lên Git: downloads, drafts, lịch đăng, log…).
+- `main.py` / `web_app.py` / `run_dashboard.ps1`: điểm vào CLI và dashboard.
 
 ## Cấu hình
 

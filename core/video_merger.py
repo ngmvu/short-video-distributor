@@ -1,11 +1,16 @@
-"""Merge multiple videos into one, with optional Antigravity-picked meme & YouTube intro/outro.
+"""Merge multiple videos into one, with optional Veo logo crop (1080p), Antigravity-picked meme,
+and YouTube intro/outro.
 
-- merge_videos: normalizes all clips to the first clip's resolution/fps + 48 kHz stereo audio
-  (inserting silence for clips without audio) and concatenates them into storage/downloads/.
+- merge_videos: normalizes all clips to Full HD 1080p (1080×1920 portrait / 1920×1080 landscape by
+  default) + first clip's fps + 48 kHz stereo audio (inserting silence for clips without audio) and
+  concatenates them into storage/downloads/. When `crop_veo=True`, cuts the bottom Veo watermark
+  off each non-cropped clip in the same ffmpeg pass while keeping the exact 1080p frame.
+- apply_veo_crop: cuts the bottom Veo watermark off a merged video while keeping 1080×1920 (or
+  1920×1080 for landscape) with no black bars.
 - apply_antigravity_meme: asks local Antigravity to WATCH the merged video, pick the funniest /
   most engaging moment + matching meme from 🎭 Kho meme, snaps to the nearest audio pause, and
   splices the meme in via core.meme_library.insert_meme.
-- apply_youtube_intro: appends the cleaned YouTube subscribe clip via core.outro.append_outro
+- apply_youtube_intro: appends the cleaned YouTube subscribe clip via core.youtube.outro.append_outro
   (or prepends YOUTUBE_INTRO_FILE when configured).
 """
 from __future__ import annotations
@@ -22,21 +27,74 @@ from typing import Any
 from core.config import DOWNLOADS_DIR, ROOT_DIR
 
 LOGGER = logging.getLogger("short_video_distributor.video_merger")
+DEFAULT_PORTRAIT_SIZE = (1080, 1920)
+DEFAULT_LANDSCAPE_SIZE = (1920, 1080)
 
 
 class MergeError(RuntimeError):
     """Raised when merging videos or applying post-merge edits fails."""
 
 
-def _default_output_path(prefix: str = "merged") -> Path:
+def resolve_output_size(
+    width: int, height: int, target_size: tuple[int, int] | None = None
+) -> tuple[int, int]:
+    """Full HD 1080p frame matching the source orientation (1080×1920 portrait / 1920×1080 landscape),
+    or an explicit even `target_size` when provided."""
+    if target_size is not None:
+        return max(2, int(target_size[0]) & ~1), max(2, int(target_size[1]) & ~1)
+    return DEFAULT_LANDSCAPE_SIZE if width > height else DEFAULT_PORTRAIT_SIZE
+
+
+def _default_output_path(prefix: str = "merged", suffix: str = "") -> Path:
     DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    return DOWNLOADS_DIR / f"{prefix}_{stamp}_{secrets.token_hex(3)}.mp4"
+    return DOWNLOADS_DIR / f"{prefix}_{stamp}_{secrets.token_hex(3)}{suffix}.mp4"
 
 
-def merge_videos(clips: list[Path], dst: Path | None = None) -> Path:
-    """Concatenate 2+ video files into one MP4 normalized to the first clip's size & fps."""
-    from core.outro import OutroError, _probe
+def _clip_video_filter(
+    src_w: int,
+    src_h: int,
+    out_w: int,
+    out_h: int,
+    fps: str,
+    *,
+    crop_pct: float = 0.0,
+) -> str:
+    """Build per-clip video filter: optional Veo bottom crop + Lanczos scale to exact `out_w×out_h`."""
+    same_aspect = abs((src_w / max(1, src_h)) - (out_w / max(1, out_h))) < 0.05
+    steps: list[str] = []
+    if crop_pct > 0:
+        crop_h = max(2, int(round(src_h * (1.0 - crop_pct / 100.0))) & ~1)
+        ref_ratio = (out_w / out_h) if same_aspect else (src_w / max(1, src_h))
+        crop_w = max(2, min(src_w, int(round(crop_h * ref_ratio)) & ~1))
+        crop_x = max(0, ((src_w - crop_w) // 2) & ~1)
+        steps.append(f"crop={crop_w}:{crop_h}:{crop_x}:0")
+    if same_aspect:
+        steps.append(f"scale={out_w}:{out_h}:flags=lanczos")
+    else:
+        steps.append(
+            f"scale={out_w}:{out_h}:force_original_aspect_ratio=decrease:flags=lanczos,"
+            f"pad={out_w}:{out_h}:(ow-iw)/2:(oh-ih)/2"
+        )
+    steps.append(f"setsar=1,fps={fps},format=yuv420p")
+    return ",".join(steps)
+
+
+def merge_videos(
+    clips: list[Path],
+    dst: Path | None = None,
+    *,
+    crop_veo: bool = False,
+    crop_pct: float | None = None,
+    target_size: tuple[int, int] | None = None,
+) -> Path:
+    """Concatenate 2+ video files into one 1080p MP4 (1080×1920 portrait / 1920×1080 landscape).
+
+    When `crop_veo=True`, crops the bottom Veo watermark off each clip (unless already `-noveo`)
+    and scales directly to the exact 1080p frame in a single pass with no black bars.
+    """
+    from core.youtube.outro import OutroError, _probe
+    from core.watermark import CROP_SUFFIX, is_veo_cropped, veo_crop_pct
 
     resolved = [Path(c) for c in clips]
     if len(resolved) < 2:
@@ -52,21 +110,27 @@ def merge_videos(clips: list[Path], dst: Path | None = None) -> Path:
         except OutroError as exc:
             raise MergeError(str(exc)) from exc
 
-    dst = Path(dst) if dst is not None else _default_output_path("merged")
+    pct = 0.0
+    if crop_veo:
+        pct = veo_crop_pct() if crop_pct is None else max(0.0, min(20.0, float(crop_pct)))
+
+    if dst is not None:
+        dst = Path(dst)
+    else:
+        dst = _default_output_path("merged", suffix=CROP_SUFFIX if pct > 0 else "")
     dst.parent.mkdir(parents=True, exist_ok=True)
 
     base = infos[0]
-    w, h, fps = base["width"], base["height"], base["fps"]
-    fit = (
-        f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
-        f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p"
-    )
+    w, h = resolve_output_size(base["width"], base["height"], target_size)
+    fps = base["fps"]
     audio_fmt = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
 
     parts: list[str] = []
     concat_inputs: list[str] = []
-    for index, info in enumerate(infos):
-        parts.append(f"[{index}:v]{fit}[v{index}]")
+    for index, (clip, info) in enumerate(zip(resolved, infos)):
+        clip_pct = pct if (pct > 0 and not is_veo_cropped(clip)) else 0.0
+        vf = _clip_video_filter(info["width"], info["height"], w, h, fps, crop_pct=clip_pct)
+        parts.append(f"[{index}:v]{vf}[v{index}]")
         if info["has_audio"]:
             parts.append(f"[{index}:a]{audio_fmt}[a{index}]")
         else:
@@ -98,8 +162,33 @@ def merge_videos(clips: list[Path], dst: Path | None = None) -> Path:
         tmp.unlink(missing_ok=True)
 
     total_dur = sum(float(i.get("duration") or 0) for i in infos)
-    LOGGER.info("Đã ghép %d video thành %s (~%.1fs).", len(resolved), dst.name, total_dur)
+    LOGGER.info(
+        "Đã ghép %d video thành %s (%dx%d%s, ~%.1fs).",
+        len(resolved), dst.name, w, h, f", cắt logo Veo {pct:.1f}%" if pct > 0 else "", total_dur,
+    )
     return dst
+
+
+def apply_veo_crop(
+    video: Path,
+    dst: Path | None = None,
+    *,
+    crop_pct: float | None = None,
+    target_size: tuple[int, int] | None = None,
+) -> Path:
+    """Cut the bottom Veo watermark off `video` while keeping exact 1080p (1080×1920 / 1920×1080)."""
+    from core.youtube.outro import OutroError, _probe
+    from core.watermark import WatermarkError, crop_veo_logo
+
+    video = Path(video)
+    if not video.is_file():
+        raise MergeError(f"Không tìm thấy video: {video.name}")
+    try:
+        info = _probe(video)
+        out_size = resolve_output_size(info["width"], info["height"], target_size)
+        return crop_veo_logo(video, dst=dst, crop_pct=crop_pct, target_size=out_size)
+    except (OutroError, WatermarkError) as exc:
+        raise MergeError(str(exc)) from exc
 
 
 def apply_antigravity_meme(
@@ -110,7 +199,7 @@ def apply_antigravity_meme(
     """Ask Antigravity to WATCH `video`, pick the best moment + meme from 🎭 Kho meme, and splice it in."""
     from core import antigravity_bridge as ag
     from core import meme_library as ml
-    from core.outro import OutroError, _probe
+    from core.youtube.outro import OutroError, _probe
 
     video = Path(video)
     if not video.is_file():
@@ -184,9 +273,9 @@ def apply_youtube_intro(video: Path, dst: Path | None = None) -> tuple[Path, str
     """Attach the YouTube intro/outro clip to `video`.
 
     If `YOUTUBE_INTRO_FILE` is configured, prepends that intro clip; otherwise appends the
-    cleaned YouTube subscribe clip (`core.outro.append_outro`). Returns `(output_path, kind)`.
+    cleaned YouTube subscribe clip (`core.youtube.outro.append_outro`). Returns `(output_path, kind)`.
     """
-    from core.outro import OutroError, append_outro
+    from core.youtube.outro import OutroError, append_outro
 
     video = Path(video)
     if not video.is_file():

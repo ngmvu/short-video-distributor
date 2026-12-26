@@ -10,7 +10,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from core import publish_schedule as ps
 from core import social_uploader
-from core import tiktok_web_uploader as tt
+from core.tiktok import uploader as tt_uploader
+from core.tiktok import web_uploader as tt
 from tests.test_publish_schedule import StorageIsolation, _at, _idea
 
 
@@ -233,19 +234,19 @@ class UploaderTests(unittest.TestCase):
 
     def test_upload_method_browser_unless_an_api_token_is_set(self) -> None:
         settings = {}
-        with patch.object(social_uploader, "get_setting", side_effect=lambda k, d=None: settings.get(k, d)):
+        with patch.object(tt_uploader, "get_setting", side_effect=lambda k, d=None: settings.get(k, d)):
             self.assertEqual(social_uploader.tiktok_upload_method(), "browser")
             settings["TIKTOK_ACCESS_TOKEN"] = "tok"
             self.assertEqual(social_uploader.tiktok_upload_method(), "api")
             settings["TIKTOK_UPLOAD_METHOD"] = "browser"
             self.assertEqual(social_uploader.tiktok_upload_method(), "browser")
-            with patch("core.tiktok_web_uploader.upload_video", return_value={"success": True}) as web:
+            with patch("core.tiktok.web_uploader.upload_video", return_value={"success": True}) as web:
                 social_uploader._tiktok_upload(self.video, "Tiêu đề", "Cap #tag")
             web.assert_called_once_with(self.video, "Cap #tag")
 
     def test_browser_errors_become_a_failed_status_not_a_crash(self) -> None:
-        with patch.object(social_uploader, "tiktok_upload_method", return_value="browser"), \
-                patch("core.tiktok_web_uploader.upload_video", side_effect=tt.TikTokVerificationRequired("captcha")):
+        with patch.object(tt_uploader, "tiktok_upload_method", return_value="browser"), \
+                patch("core.tiktok.web_uploader.upload_video", side_effect=tt.TikTokVerificationRequired("captcha")):
             status = social_uploader._attempt_upload(social_uploader._tiktok_upload, self.video, "t", "d")
         self.assertEqual(status, {"success": False, "error": "captcha"})
 

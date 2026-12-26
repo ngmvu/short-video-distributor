@@ -88,7 +88,7 @@ def clean_name(name: str) -> str:
 
 def add_meme(source: Path, name: str = "") -> dict[str, Any]:
     """Copy a video into the library (moved when it already sits in storage/memes)."""
-    from core.outro import OutroError, _probe
+    from core.youtube.outro import OutroError, _probe
 
     source = Path(source)
     try:
@@ -338,7 +338,7 @@ def plan_meme(video: Path, choice: str, idea: dict[str, Any] | None = None) -> d
     choice: "off" | "auto" (AI picks the meme) | "random" | a meme id (a deleted one → auto).
     AI always picks the second; when it fails, falls back to script meme_plan, then the end of the video.
     """
-    from core.outro import OutroError, _probe
+    from core.youtube.outro import OutroError, _probe
 
     choice = str(choice or "off")
     if choice == "off":
@@ -424,7 +424,7 @@ def _insert_filter(main: dict[str, Any], meme: dict[str, Any], at: float, length
 
 def insert_meme(video: Path, meme_file: Path, at: float, dst: Path | None = None) -> Path:
     """video[0:at] + meme (≤ MEME_MAX_SECONDS) + video[at:] → "<stem>-meme.mp4" (video's size/fps)."""
-    from core.outro import OutroError, _probe
+    from core.youtube.outro import OutroError, _probe
 
     video, meme_file = Path(video), Path(meme_file)
     dst = dst or video.with_name(f"{video.stem}{MEME_SUFFIX}.mp4")
@@ -469,7 +469,7 @@ def hook_seconds() -> float:
 def funniest_moment(video: Path, idea: dict[str, Any] | None = None) -> dict[str, Any]:
     """{"at", "reason", "duration"}: the second right after the funniest line (AI watching the video,
     else the script's meme_plan, else the punchline near the end) — no meme library needed."""
-    from core.outro import OutroError, _probe
+    from core.youtube.outro import OutroError, _probe
 
     try:
         duration = float(_probe(Path(video))["duration"])
@@ -523,7 +523,7 @@ def hook_first(video: Path, at: float, dst: Path | None = None, length: float | 
 
     Returns (path, hook_start, hook_end). The file keeps the input's -nologo / -sticker stem, so
     the publish-time logo check still passes."""
-    from core.outro import OutroError, _probe
+    from core.youtube.outro import OutroError, _probe
 
     video = Path(video)
     dst = dst or video.with_name(f"{video.stem}{HOOK_SUFFIX}.mp4")

@@ -422,7 +422,7 @@ def _upload_youtube_with_intro(video: Path, idea: dict[str, Any]) -> dict[str, A
 
 async def _send_facebook_personal(bot: Any, chat_id: str, video: Path, idea: dict[str, Any]) -> dict[str, Any]:
     """Send the logo-covered + meme-spliced video (NO YouTube intro) + caption to Telegram for personal FB."""
-    from core import fb_captions
+    from core.facebook import captions as fb_captions
 
     caption = ps.format_facebook_manual_caption(idea)
     fb_status = {

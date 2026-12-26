@@ -1,6 +1,6 @@
 """🧒 Kids videos with the single character @baby (instead of the @khi + @nguoi comedy duo).
 
-Antigravity invents the content itself following video-kids-baby-creator/SKILL.md: "Bé học thói
+Antigravity invents the content itself following skills/video-kids-baby-creator/SKILL.md: "Bé học thói
 quen tốt" (3 scenes) or "Bé kể cổ tích" (4–6 scenes). Each scene = an off-screen storyteller line +
 a very short @baby line, 3D cartoon style. This module holds the pure helpers: the @baby lock text,
 the VOICE block, normalising one script, and the history that stops topics from repeating.
@@ -14,7 +14,7 @@ import re
 from datetime import datetime
 from typing import Any
 
-from core.config import ROOT_DIR, STORAGE_DIR
+from core.config import SKILLS_DIR, STORAGE_DIR
 from core.storage import read_json, write_json_atomic
 
 KIDS_MODE = "kids_baby"
@@ -25,7 +25,7 @@ FORMAT_HABIT = "thoi_quen"
 FORMAT_FAIRY_TALE = "co_tich"
 FORMAT_LABELS = {FORMAT_HABIT: "🧼 Bé học thói quen tốt", FORMAT_FAIRY_TALE: "📖 Bé kể cổ tích"}
 
-REPO_SKILL = ROOT_DIR / "video-kids-baby-creator" / "SKILL.md"
+REPO_SKILL = SKILLS_DIR / "video-kids-baby-creator" / "SKILL.md"
 OVERRIDE_SKILL = STORAGE_DIR / "skill_kids" / "SKILL.md"
 HISTORY_FILE = STORAGE_DIR / "kids_history.json"
 HISTORY_LIMIT = 80

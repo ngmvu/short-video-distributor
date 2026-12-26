@@ -1,6 +1,6 @@
 """Turn a sticker picture on a white background into a transparent die-cut PNG for logo covering.
 
-    python scripts/make_sticker.py anh_nhan_dan.png core/assets/sticker_khi_chu.png
+    python scripts/make_sticker.py anh_nhan_dan.png assets/stickers/sticker_khi_chu.png
 
 Keeps the drawing (dark ink lines + coloured areas, with everything they enclose), drops the white
 background and the grey drop shadow, and draws a clean white border around it like a die-cut

@@ -44,6 +44,7 @@ from core.tele import (
     merge_bot,
     post_video_bot,
     schedule_bot,
+    showcase_bot,
     skill_bot,
     system_bot,
     transcribe_bot,
@@ -203,6 +204,7 @@ TELEGRAM_BOT_COMMANDS = [
     BotCommand("y", "Kho ý tưởng: /y <ý/link> · /y nguon <yt tên kênh | tt @id | fb trang>"),
     BotCommand("quet", "Menu quét video hay nhất từ Facebook / TikTok / YouTube → tạo prompt"),
     BotCommand("kids", "🧒 Video thiếu nhi @baby (chỉ Flow): /kids · /kids en (tiếng Anh) · /kids <chủ đề>"),
+    BotCommand("sanpham", "🛍 Quảng cáo sản phẩm TikTok (@male / @female, gửi ảnh sản phẩm)"),
     BotCommand("agent", "Flow Agent: dán lời thoại → 1 prompt tạo N đoạn, tải & ghép"),
     BotCommand("skill", "Skill viết kịch bản: xem phiên bản, import SKILL.md mới"),
     BotCommand("import", "Import video / link Reel FB·TikTok·Shorts → caption, đăng MXH"),
@@ -468,7 +470,7 @@ def _default_publish_mask() -> int:
 
 def _publish_picker_markup(draft_id: str, mask: int) -> InlineKeyboardMarkup:
     """Toggle each platform / Facebook account, YouTube For Kids, and Veo bottom crop, then 🚀 Đăng ngay."""
-    from core import fb_captions
+    from core.facebook import captions as fb_captions
     from core import publish_schedule as ps
 
     labels = {
@@ -1580,7 +1582,7 @@ async def _send_choice_menu(message: Any) -> None:
 
 # Persistent bottom keyboard (like other bots). Button text -> menu action.
 MENU_BUTTONS: tuple[tuple[tuple[str, str], ...], ...] = (
-    (("🧒 Video thiếu nhi", "kids_menu"), ("🎭 Kho meme", "meme_library")),
+    (("🛍 Quảng cáo SP", "showcase_menu"), ("🧒 Video thiếu nhi", "kids_menu"), ("🎭 Kho meme", "meme_library")),
     (("⚡ Prompt Flow", "direct_prompt"), ("🤖 Agent", "agent_prompt"), ("Quét idea from social", "idea_bank")),
     (("📋 Hàng đợi", "view_queue"), ("🗓 Lịch khỉ & người", "publish_schedule"), ("🧒 Lịch thiếu nhi", "kids_schedule")),
     (("⚙️ Cấu hình", "flow_settings"), ("👤 Tài khoản Flow", "flow_accounts"), ("🖥 Server", "server_control")),
@@ -1610,7 +1612,7 @@ def main_menu_keyboard() -> ReplyKeyboardMarkup:
 
 
 # Bump when MENU_BUTTONS changes so the new bottom keyboard is pushed once automatically.
-MENU_KEYBOARD_VERSION = "20"
+MENU_KEYBOARD_VERSION = "21"
 MENU_VERSION_FILE = STORAGE_DIR / "telegram_menu_version.txt"
 
 
@@ -1744,6 +1746,9 @@ async def _run_menu_action(message: Any, action: str) -> None:
         return
     if action in {"flow_settings", "quality"}:
         await flow_settings_bot.send_menu(message)
+        return
+    if action == "showcase_menu":
+        await showcase_bot.send_menu(message)
         return
     if action == "flow_accounts":
         await system_bot.send_accounts(message)
@@ -2296,6 +2301,36 @@ async def handle_flow_settings_callback(
     await flow_settings_bot.handle_callback(query)
 
 
+async def handle_showcase_command(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    message = update.message
+    if message is None or not _is_authorized_chat(message.chat_id):
+        return
+    await showcase_bot.send_menu(message)
+
+
+async def handle_showcase_callback(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    query = update.callback_query
+    if query is None or query.message is None:
+        return
+    if not _is_authorized_chat(query.message.chat_id):
+        await query.answer("Bạn không có quyền sử dụng nút này.", show_alert=True)
+        return
+    await showcase_bot.handle_callback(query)
+
+
+async def handle_photo_message(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    message = update.effective_message
+    if message is None or not _is_authorized_chat(message.chat_id):
+        return
+    await showcase_bot.handle_photo_upload(update, context)
+
+
 async def handle_transcribe_command(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ) -> None:
@@ -2746,6 +2781,17 @@ def register_approval_handler(application: Any) -> None:
     )
     application.add_handler(
         CommandHandler(["flow", "cau_hinh", "cauhinh"], handle_flow_settings_command)
+    )
+    application.add_handler(
+        CommandHandler(showcase_bot.COMMANDS, handle_showcase_command)
+    )
+    application.add_handler(
+        CallbackQueryHandler(
+            handle_showcase_callback, pattern=rf"^{showcase_bot.CALLBACK_PREFIX}"
+        )
+    )
+    application.add_handler(
+        MessageHandler(filters.PHOTO | filters.Document.IMAGE, handle_photo_message)
     )
     application.add_handler(
         CallbackQueryHandler(

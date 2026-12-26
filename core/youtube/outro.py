@@ -3,7 +3,7 @@
 The outro (Flow clip "Monkey and man inviting subscribe…") carries the Gemini sparkle too, so it is
 cleaned ONCE and cached in storage/outro/; the cache is rebuilt only when the source file changes.
 
-Source: YOUTUBE_OUTRO_FILE (path) or the newest "*subscri*.mp4" in video-hai-two-shot-creator/
+Source: YOUTUBE_OUTRO_FILE (path) or the newest "*subscri*.mp4" in assets/outro/
 (a "_1080p" copy is preferred). Appending re-encodes both parts to the main video's size / fps /
 audio format, so 720p and 1080p main videos both work.
 """
@@ -18,10 +18,10 @@ from pathlib import Path
 
 from filelock import FileLock
 
-from core.config import ROOT_DIR, STORAGE_DIR
+from core.config import ASSETS_DIR, ROOT_DIR, STORAGE_DIR
 
 LOGGER = logging.getLogger("short_video_distributor.outro")
-OUTRO_SEARCH_DIR = ROOT_DIR / "video-hai-two-shot-creator"
+OUTRO_SEARCH_DIR = ASSETS_DIR / "outro"
 CACHE_DIR = STORAGE_DIR / "outro"
 OUTRO_SUFFIX = "-outro"
 MIN_YOUTUBE_OUTRO_SECONDS = 15.0

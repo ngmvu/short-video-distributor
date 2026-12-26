@@ -28,6 +28,10 @@ LOGGER = logging.getLogger("short_video_distributor")
 
 FLOW_SETTING_DEFAULTS: dict[str, str] = {
     "VIDEO_ENGINE": "api_first",          # api_first (Gemini API -> Flow fallback) | flow (Flow only)
+    "FLOW_RUNNER_MODE": "chrome_profile", # chrome_profile (Playwright Chrome) | android_adb (Android phone via ADB)
+    "FLOW_ADB_DEVICE": "",                # ADB device serial (empty = first online device)
+    "FLOW_ADB_PACKAGE": "auto",           # auto (prefer Flow app / PWA, fallback Chrome) | com.android.chrome | custom pkg
+    "FLOW_ADB_PIN": "",                   # PIN to auto-unlock Android phone before running Flow via ADB
     "OMNI_PRIMARY_KEY": "",               # env name of preferred GEMINI_API_KEY* (empty = .env order)
     "OMNI_VIDEO_MODEL": "models/gemini-omni-1.2-flash",
     "OMNI_VIDEO_RESOLUTION": "720p",      # 360p | 720p | 1080p | 4k
@@ -36,7 +40,7 @@ FLOW_SETTING_DEFAULTS: dict[str, str] = {
     "FLOW_GENERATION_MODE": "scene",      # scene = paste each scene, Agent OFF | agent = Flow Agent
     "FLOW_INPUT_MODE": "ingredients",     # ingredients (Thành phần) | frames (Khung hình)
     "FLOW_ASPECT_RATIO": "9:16",          # 9:16 | 16:9
-    "FLOW_VIDEO_MODEL": "Omni 1.2 Flash",  # text of the model menu item
+    "FLOW_VIDEO_MODEL": "Veo 3.1 - Lite",  # text of the model menu item
     "FLOW_RESOLUTION": "720p",            # 720p | 360p
     "FLOW_DURATION": "auto",              # fallback when the prompt has no "duration N seconds": auto | 3..10
     "FLOW_OUTPUT_COUNT": "1",             # 1..4
@@ -51,6 +55,8 @@ FLOW_SETTING_DEFAULTS: dict[str, str] = {
 
 FLOW_SETTING_CHOICES: dict[str, list[str]] = {
     "VIDEO_ENGINE": ["api_first", "flow"],
+    "FLOW_RUNNER_MODE": ["chrome_profile", "android_adb"],
+    "FLOW_ADB_PACKAGE": ["auto", "com.android.chrome"],
     "OMNI_VIDEO_MODEL": ["models/gemini-omni-1.2-flash"],
     "OMNI_VIDEO_RESOLUTION": ["360p", "720p", "1080p", "4k"],
     "OMNI_VIDEO_DURATION": ["10s", "8s", "6s", "5s", "4s"],
@@ -59,7 +65,7 @@ FLOW_SETTING_CHOICES: dict[str, list[str]] = {
     "FLOW_INPUT_MODE": ["ingredients", "frames"],
     "FLOW_ASPECT_RATIO": ["9:16", "16:9"],
     "FLOW_VIDEO_MODEL": ["Omni 1.2 Flash", "Veo 3.1 - Lite", "Veo 3.1 - Fast", "Veo 3.1 - Quality"],
-    "FLOW_RESOLUTION": ["720p", "360p"],
+    "FLOW_RESOLUTION": ["1080p", "720p", "360p"],
     "FLOW_DURATION": ["auto", "10", "9", "8", "7", "6", "5", "4", "3"],
     "FLOW_OUTPUT_COUNT": ["1", "2", "3", "4"],
     "FLOW_DOWNLOAD_QUALITY": ["1080", "720", "4k"],
@@ -74,6 +80,16 @@ FLOW_SETTINGS_FORM: tuple[tuple[str, str, str, dict[str, str]], ...] = (
     ("VIDEO_ENGINE", "Nguồn tạo video",
      "api_first = tạo bằng Gemini API (google-genai) trước, lỗi/hết quota mới chuyển Google Flow; flow = chỉ dùng Google Flow.",
      {"api_first": "Gemini API trước → Flow", "flow": "Chỉ Google Flow"}),
+    ("FLOW_RUNNER_MODE", "Cách chạy Google Flow",
+     "chrome_profile = mở Chrome bằng các Flow profile hiện tại trên máy tính (Playwright); "
+     "android_adb = mở app Google Flow trên điện thoại Android kết nối qua ADB.",
+     {"chrome_profile": "Profile Chrome hiện tại (Playwright)", "android_adb": "Điện thoại Android qua ADB (App Flow)"}),
+    ("FLOW_ADB_DEVICE", "ADB: Thiết bị điện thoại",
+     "Serial thiết bị Android khi chạy chế độ ADB. Để trống = tự chọn thiết bị đầu tiên đang kết nối.",
+     {"": "Tự động (thiết bị đầu tiên)"}),
+    ("FLOW_ADB_PACKAGE", "ADB: Ứng dụng mở Flow",
+     "auto = tự tìm app Flow / PWA trên điện thoại, nếu chưa cài sẽ mở link project bằng Chrome điện thoại.",
+     {"auto": "Tự động (App Flow → Chrome)", "com.android.chrome": "Chrome trên điện thoại"}),
     ("OMNI_PRIMARY_KEY", "API: Tài khoản/Key ưu tiên",
      "Chọn GEMINI_API_KEY dùng TRƯỚC khi tạo video bằng API; hết quota tự chuyển key kế tiếp. Để trống = theo thứ tự .env.",
      {"": "Mặc định (.env)"}),
@@ -150,19 +166,34 @@ class FlowSettings:
 
 
 # ---------------------------------------------------------------------------
-# Two video configs: 🐒 Khỉ & người (the keys above) and 🧒 Thiếu nhi (prefs "KIDS_<KEY>")
+# Three video configs:
+#   1) 🐒 Khỉ & người (the base keys above)
+#   2) 🧒 Thiếu nhi @baby (prefs "KIDS_<KEY>")
+#   3) 🛍 Quảng cáo TikTok @male/@female (prefs "ADS_<KEY>")
 # ---------------------------------------------------------------------------
 
-SETTINGS_COMEDY, SETTINGS_KIDS = "comedy", "kids"
-# Per-video settings the kids videos keep their own copy of; accounts / credits / API stay shared.
+SETTINGS_COMEDY, SETTINGS_KIDS, SETTINGS_TIKTOK_ADS = "comedy", "kids", "tiktok_ads"
+# Per-video settings each lane keeps its own copy of; accounts / credits / API / ADB device stay shared.
 LANE_SETTING_KEYS: tuple[str, ...] = (
-    "FLOW_GENERATION_MODE", "FLOW_INPUT_MODE", "FLOW_ASPECT_RATIO", "FLOW_VIDEO_MODEL",
-    "FLOW_RESOLUTION", "FLOW_DURATION", "FLOW_OUTPUT_COUNT", "FLOW_DOWNLOAD_QUALITY", "FLOW_ATTACH_VOICE",
+    "FLOW_RUNNER_MODE", "FLOW_GENERATION_MODE", "FLOW_INPUT_MODE", "FLOW_ASPECT_RATIO",
+    "FLOW_VIDEO_MODEL", "FLOW_RESOLUTION", "FLOW_DURATION", "FLOW_OUTPUT_COUNT",
+    "FLOW_DOWNLOAD_QUALITY", "FLOW_ATTACH_VOICE",
 )
 # 🧒 kids: Veo 3.1 - Lite, scene by scene (the bot picks the model only in scene mode).
 KIDS_SETTING_DEFAULTS: dict[str, str] = {
     "FLOW_VIDEO_MODEL": "Veo 3.1 - Lite",
     "FLOW_GENERATION_MODE": "scene",
+}
+# 🛍 tiktok_ads: silent lookbook/product showcase, Veo 3.1 - Lite, 9:16, 8s, no voice, default Android ADB.
+ADS_SETTING_DEFAULTS: dict[str, str] = {
+    "FLOW_RUNNER_MODE": "android_adb",
+    "FLOW_VIDEO_MODEL": "Veo 3.1 - Lite",
+    "FLOW_GENERATION_MODE": "scene",
+    "FLOW_ASPECT_RATIO": "9:16",
+    "FLOW_RESOLUTION": "1080p",
+    "FLOW_DURATION": "8",
+    "FLOW_DOWNLOAD_QUALITY": "1080",
+    "FLOW_ATTACH_VOICE": "false",
 }
 _SETTINGS_LANE: ContextVar[str] = ContextVar("flow_settings_lane", default=SETTINGS_COMEDY)
 
@@ -173,8 +204,14 @@ def settings_lane_name() -> str:
 
 @contextmanager
 def settings_lane(name: str):
-    """`with settings_lane("kids"):` — flow_setting() / flow_settings() read the 🧒 kids config."""
-    token = _SETTINGS_LANE.set(SETTINGS_KIDS if name == SETTINGS_KIDS else SETTINGS_COMEDY)
+    """`with settings_lane("kids" | "tiktok_ads"):` — flow_setting() / flow_settings() read that lane's config."""
+    if name == SETTINGS_KIDS:
+        target = SETTINGS_KIDS
+    elif name == SETTINGS_TIKTOK_ADS:
+        target = SETTINGS_TIKTOK_ADS
+    else:
+        target = SETTINGS_COMEDY
+    token = _SETTINGS_LANE.set(target)
     try:
         yield
     finally:
@@ -183,14 +220,20 @@ def settings_lane(name: str):
 
 def setting_pref_name(name: str) -> str:
     """Runtime-pref key a setting is saved under in the active config."""
-    if _SETTINGS_LANE.get() == SETTINGS_KIDS and name in LANE_SETTING_KEYS:
+    lane = _SETTINGS_LANE.get()
+    if lane == SETTINGS_KIDS and name in LANE_SETTING_KEYS:
         return f"KIDS_{name}"
+    if lane == SETTINGS_TIKTOK_ADS and name in LANE_SETTING_KEYS:
+        return f"ADS_{name}"
     return name
 
 
 def setting_default(name: str) -> str:
-    if _SETTINGS_LANE.get() == SETTINGS_KIDS and name in KIDS_SETTING_DEFAULTS:
+    lane = _SETTINGS_LANE.get()
+    if lane == SETTINGS_KIDS and name in KIDS_SETTING_DEFAULTS:
         return KIDS_SETTING_DEFAULTS[name]
+    if lane == SETTINGS_TIKTOK_ADS and name in ADS_SETTING_DEFAULTS:
+        return ADS_SETTING_DEFAULTS[name]
     return FLOW_SETTING_DEFAULTS[name]
 
 
@@ -247,12 +290,19 @@ def toggle_flow_profile_disabled(name: str) -> bool:
 
 def flow_settings() -> FlowSettings:
     mode = flow_setting("FLOW_GENERATION_MODE").lower()
+    raw_res = flow_setting("FLOW_RESOLUTION").lower()
+    if raw_res.startswith("360"):
+        resolution = "360p"
+    elif raw_res.startswith("1080"):
+        resolution = "1080p"
+    else:
+        resolution = "720p"
     return FlowSettings(
         mode="agent" if mode == "agent" else "scene",
         input_mode="frames" if flow_setting("FLOW_INPUT_MODE").lower().startswith("frame") else "ingredients",
         aspect_ratio="16:9" if flow_setting("FLOW_ASPECT_RATIO") == "16:9" else "9:16",
         video_model=flow_setting("FLOW_VIDEO_MODEL"),
-        resolution="360p" if flow_setting("FLOW_RESOLUTION").startswith("360") else "720p",
+        resolution=resolution,
         duration=flow_setting("FLOW_DURATION").lower().rstrip("s"),
         output_count=flow_setting("FLOW_OUTPUT_COUNT").lstrip("xX") or "1",
         download_quality=flow_setting("FLOW_DOWNLOAD_QUALITY").lower().rstrip("p"),

@@ -1,6 +1,6 @@
 """Which SKILL.md the script writer uses, and importing a new one (Telegram /skill).
 
-The repo ships video-hai-two-shot-creator/SKILL.md. A skill imported from Telegram is saved to
+The repo ships skills/video-hai-two-shot-creator/SKILL.md. A skill imported from Telegram is saved to
 storage/skill/SKILL.md (storage/ is not in git, so each server keeps its own and `git pull` never
 conflicts) and wins over the repo copy until "↩️ Về bản trong repo". Every replaced version is
 kept in storage/skill/history/.
@@ -16,9 +16,9 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
-from core.config import ROOT_DIR, STORAGE_DIR
+from core.config import SKILLS_DIR, STORAGE_DIR
 
-REPO_SKILL = ROOT_DIR / "video-hai-two-shot-creator" / "SKILL.md"
+REPO_SKILL = SKILLS_DIR / "video-hai-two-shot-creator" / "SKILL.md"
 SKILL_DIR = STORAGE_DIR / "skill"
 OVERRIDE_SKILL = SKILL_DIR / "SKILL.md"
 HISTORY_DIR = SKILL_DIR / "history"

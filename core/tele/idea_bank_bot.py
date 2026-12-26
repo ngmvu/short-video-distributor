@@ -281,7 +281,7 @@ def _scan_post_line() -> str:
 
 
 def _scan_target_rows() -> list[list[InlineKeyboardButton]]:
-    from core import fb_captions
+    from core.facebook import captions as fb_captions
     from core import publish_schedule as ps
 
     p = CALLBACK_PREFIX
@@ -512,7 +512,7 @@ def parse_kids_args(args: list[str]) -> tuple[str, str]:
 
 
 async def start_kids_ideas(message: Any, topic: str = "", language: str = "vi") -> None:
-    """🧒 Antigravity invents kids scripts with @baby (video-kids-baby-creator/SKILL.md) and sends
+    """🧒 Antigravity invents kids scripts with @baby (skills/video-kids-baby-creator/SKILL.md) and sends
     them as cards — same 🎬 Duyệt → Gửi Tele / 🚀 Duyệt → Đăng MXH buttons as the comedy scripts.
     Made with Google Flow only (no Gemini API key)."""
     from core import kids

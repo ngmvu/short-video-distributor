@@ -136,7 +136,7 @@ class UploadCaptionTests(unittest.TestCase):
         item = uc.publish_item("imp_x", entry, ["youtube", "tiktok"])
         outro = self.root / "clip-outro.mp4"
         with patch.object(ps, "prepare_video", side_effect=AssertionError("no logo step")), \
-                patch("core.outro.append_outro", return_value=outro) as add_outro, \
+                patch("core.youtube.outro.append_outro", return_value=outro) as add_outro, \
                 patch.object(ps, "add_meme", side_effect=AssertionError("no meme")), \
                 patch("core.social_uploader.publish_to_social",
                       return_value={"youtube": {"success": True, "url": "u"}}) as upload, \

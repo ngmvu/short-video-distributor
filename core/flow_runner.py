@@ -18,7 +18,7 @@ from filelock import FileLock
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from playwright.async_api import async_playwright
 
-from core import flow_ui, kids
+from core import flow_ui, kids, showcase
 from core.config import DOWNLOADS_DIR, STORAGE_DIR, get_runtime_pref, get_setting, setting_path
 from core.gemini import omni_video
 from core.gemini.idea_generator import format_five_part_script, format_flow_agent_prompt
@@ -1276,8 +1276,12 @@ def _generation_mode_for_idea(idea: dict[str, Any], configured_mode: str) -> str
 
 
 def _settings_lane_for(idea: dict[str, Any]) -> str:
-    """🧒 kids ideas use the kids Flow config (e.g. Veo 3.1 - Lite), the rest the 🐒 khỉ & người one."""
-    return flow_ui.SETTINGS_KIDS if kids.is_kids_idea(idea) else flow_ui.SETTINGS_COMEDY
+    """Route each idea to its own Flow config: 🧒 kids, 🛍 tiktok_ads, or 🐒 khỉ & người."""
+    if kids.is_kids_idea(idea):
+        return flow_ui.SETTINGS_KIDS
+    if showcase.is_showcase_idea(idea):
+        return flow_ui.SETTINGS_TIKTOK_ADS
+    return flow_ui.SETTINGS_COMEDY
 
 
 def manual_flow_prompts(idea: dict[str, Any]) -> list[dict[str, Any]]:
@@ -2173,6 +2177,10 @@ async def _api_first_clips(
         LOGGER.info("🧒 Video thiếu nhi '%s': bỏ qua Gemini API, tạo thẳng bằng Google Flow.",
                     idea.get("title", item_id))
         return {}, 0
+    if showcase.is_showcase_idea(idea):  # 🛍 TikTok product ads use Flow (@male/@female + product photos)
+        LOGGER.info("🛍 Video quảng cáo TikTok '%s': bỏ qua Gemini API, tạo thẳng bằng Google Flow.",
+                    idea.get("title", item_id))
+        return {}, 0
     jobs = api_scene_jobs(idea)
     LOGGER.info("🎬 Thử tạo %d cảnh bằng Gemini API (%s) trước Google Flow cho '%s'...",
                 len(jobs), omni_video.model_name(), idea.get("title", item_id))
@@ -2204,6 +2212,21 @@ async def _generate_video_clips(item_id: str, idea: dict[str, Any]) -> list[Path
     api_clips, api_asked = await _api_first_clips(item_id, idea, account_runs)
     if api_asked and len(api_clips) == api_asked:
         return _dedupe_clip_files([api_clips[n] for n in sorted(api_clips)])
+
+    runner_mode = flow_ui.flow_setting("FLOW_RUNNER_MODE").lower()
+    if runner_mode == "android_adb":
+        from core.flow_adb import generate_video_clips_adb
+
+        scenes_adb = [scene for scene in idea.get("scenes", []) if isinstance(scene, dict)]
+        mode_adb = _generation_mode_for_idea(idea, flow_ui.flow_settings().mode)
+        total_adb = len(scenes_adb) if (mode_adb != "combined" and scenes_adb) else 1
+        existing_adb = dict(api_clips) if api_asked == total_adb else {}
+        return await generate_video_clips_adb(
+            item_id,
+            idea,
+            existing_clips=existing_adb,
+            account_runs=account_runs,
+        )
 
     profiles = list_flow_profiles()
     if not profiles:

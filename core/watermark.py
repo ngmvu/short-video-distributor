@@ -6,7 +6,7 @@ Knowing `a`, the original pixels are recovered exactly: original = (watermarked 
 ("reverse alpha blending"). Video compression smears the star's outline a little, so a 2–3 px band
 along the edge is then filled from the restored pixels around it.
 
-The opacity maps in core/assets/ were measured from ~5000 frames of real Flow downloads
+The opacity maps in assets/watermarks/ were measured from ~5000 frames of real Flow downloads
 (1080×1920 and 720×1280). Other sizes (e.g. 4K) reuse the nearest map scaled, and the exact
 position is always found by template matching, so a few pixels of drift between sizes is fine.
 Only the region around the logo goes through Python; ffmpeg overlays it back onto the video.
@@ -23,8 +23,10 @@ from pathlib import Path
 
 import numpy as np
 
+from core.config import ASSETS_DIR, ROOT_DIR
+
 LOGGER = logging.getLogger("short_video_distributor.watermark")
-ASSETS_DIR = Path(__file__).resolve().parent / "assets"
+WATERMARKS_DIR = ASSETS_DIR / "watermarks"
 LOGO_LEVEL = 255.0
 # Calibrated profiles: (width, height) -> (mask file, top-left of the mask in the frame).
 PROFILES: dict[tuple[int, int], tuple[str, tuple[int, int]]] = {
@@ -85,10 +87,10 @@ def _mask_for(width: int, height: int) -> tuple[np.ndarray, int, int]:
     """Opacity map and its expected top-left corner for this frame size."""
     if (width, height) in PROFILES:
         name, (x, y) = PROFILES[(width, height)]
-        return np.load(ASSETS_DIR / name), x, y
+        return np.load(WATERMARKS_DIR / name), x, y
     ref_w, ref_h = min(PROFILES, key=lambda size: abs(size[0] - width))
     name, (ref_x, ref_y) = PROFILES[(ref_w, ref_h)]
-    ref = np.load(ASSETS_DIR / name)
+    ref = np.load(WATERMARKS_DIR / name)
     scale = width / ref_w
     size = max(8, int(round(ref.shape[0] * scale / 2)) * 2)
     center_x = (ref_x + ref.shape[0] / 2) * scale
@@ -248,7 +250,7 @@ def remove_gemini_watermark(src: str | Path, dst: str | Path | None = None, *, f
 # ---------------------------------------------------------------------------------------------
 
 STICKER_SUFFIX = "-sticker"
-DEFAULT_STICKER = ASSETS_DIR / "sticker_khi_chu.png"
+DEFAULT_STICKER = ASSETS_DIR / "stickers" / "sticker_khi_chu.png"
 STICKER_OPAQUE = 0.98  # sticker alpha that counts as fully covering a logo pixel
 
 
@@ -271,7 +273,7 @@ def sticker_file() -> Path:
     configured = os.getenv("LOGO_STICKER_FILE", "").strip()
     if configured:
         path = Path(configured).expanduser()
-        path = path if path.is_absolute() else ASSETS_DIR.parent.parent / path
+        path = path if path.is_absolute() else ROOT_DIR / path
         if path.is_file():
             return path
         LOGGER.warning("LOGO_STICKER_FILE không tồn tại: %s — dùng nhãn dán mặc định.", path)
@@ -433,10 +435,15 @@ def is_veo_cropped(path: str | Path) -> bool:
 
 
 def crop_veo_logo(
-    src: str | Path, dst: str | Path | None = None, *, crop_pct: float | None = None
+    src: str | Path,
+    dst: str | Path | None = None,
+    *,
+    crop_pct: float | None = None,
+    target_size: tuple[int, int] | None = None,
 ) -> Path:
-    """Cut the bottom Veo watermark off `src` and scale back to exact original W×H (no black bars,
-    audio copied). Already-cropped files (`-noveo`) or crop_pct <= 0 are returned unchanged."""
+    """Cut the bottom Veo watermark off `src` and scale back to exact original W×H (or `target_size`
+    when given, e.g. (1080, 1920)) with no black bars and audio copied. Already-cropped files
+    (`-noveo`) or crop_pct <= 0 are returned unchanged."""
     src = Path(src)
     pct = veo_crop_pct() if crop_pct is None else max(0.0, min(20.0, float(crop_pct)))
     if pct <= 0 or is_veo_cropped(src):
@@ -444,13 +451,18 @@ def crop_veo_logo(
     if not src.is_file():
         raise WatermarkError(f"Không tìm thấy file: {src}")
     info = _probe(src)
+    if target_size is not None:
+        out_w = max(2, int(target_size[0]) & ~1)
+        out_h = max(2, int(target_size[1]) & ~1)
+    else:
+        out_w, out_h = info.width, info.height
     crop_h = max(2, int(round(info.height * (1.0 - pct / 100.0))) & ~1)
-    crop_w = max(2, min(info.width, int(round(crop_h * info.width / info.height)) & ~1))
+    crop_w = max(2, min(info.width, int(round(crop_h * out_w / out_h)) & ~1))
     crop_x = max(0, ((info.width - crop_w) // 2) & ~1)
     dst = Path(dst) if dst else veo_crop_output(src)
     crf = os.getenv("WATERMARK_CRF", "16")
     tmp = dst.with_name(dst.stem + ".part" + dst.suffix)
-    vf = f"crop={crop_w}:{crop_h}:{crop_x}:0,scale={info.width}:{info.height}:flags=lanczos"
+    vf = f"crop={crop_w}:{crop_h}:{crop_x}:0,scale={out_w}:{out_h}:flags=lanczos"
     cmd = [
         "ffmpeg", "-v", "error", "-y", "-i", str(src),
         "-vf", vf,
@@ -467,7 +479,7 @@ def crop_veo_logo(
         tmp.unlink(missing_ok=True)
     LOGGER.info(
         "Đã cắt %.1f%% đáy bỏ logo Veo (%dx%d → crop %dx%d → %dx%d): %s",
-        pct, info.width, info.height, crop_w, crop_h, info.width, info.height, dst.name,
+        pct, info.width, info.height, crop_w, crop_h, out_w, out_h, dst.name,
     )
     return dst
 
