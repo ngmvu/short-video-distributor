@@ -212,6 +212,7 @@ TELEGRAM_BOT_COMMANDS = [
     BotCommand("ghep", "Ghép nhiều video → tùy chọn bỏ meme đoạn hay nhất (Antigravity) & intro YouTube"),
     BotCommand("xoalogo", "Xóa logo ✦ Gemini/Veo khỏi video, không cắt khung"),
     BotCommand("chelogo", "Che logo ✦ bằng nhãn dán khỉ & chú (vừa đủ che logo)"),
+    BotCommand("chedangky", "Che logo bằng nút ▶ ĐÃ ĐĂNG KÝ 🔔 (đăng YouTube, giữ 1080p)"),
     BotCommand("log", "Xem log: crawl thoại, lỗi, mới nhất"),
     BotCommand("account", "Tài khoản Flow: tên, kiểm tra phiên đăng nhập"),
     BotCommand("check_api", "Kiểm tra kết nối API Facebook & YouTube trước khi đăng"),
@@ -2365,6 +2366,18 @@ async def handle_sticker_command(update: Update, context: ContextTypes.DEFAULT_T
     await watermark_bot.handle_command(message, list(context.args or []), mode="sticker")
 
 
+async def handle_subscribe_cover_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.message
+    if message is None or not _is_authorized_chat(message.chat_id):
+        return
+    _reset_session(message.chat_id)
+    transcribe_bot.cancel(message.chat_id)
+    import_bot.cancel(message.chat_id)
+    merge_bot.cancel(message.chat_id)
+    post_video_bot.cancel(message.chat_id)
+    await watermark_bot.handle_command(message, list(context.args or []), mode="subscribe")
+
+
 async def handle_schedule_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.message
     if message is None or not _is_authorized_chat(message.chat_id):
@@ -2706,6 +2719,7 @@ def register_approval_handler(application: Any) -> None:
     application.add_handler(CommandHandler(flowcheck_bot.COMMANDS, handle_flowcheck_command))
     application.add_handler(CommandHandler(watermark_bot.COMMANDS, handle_watermark_command))
     application.add_handler(CommandHandler(watermark_bot.STICKER_COMMANDS, handle_sticker_command))
+    application.add_handler(CommandHandler(watermark_bot.SUBSCRIBE_COMMANDS, handle_subscribe_cover_command))
     application.add_handler(CommandHandler(import_bot.COMMANDS, handle_import_command))
     application.add_handler(CommandHandler(post_video_bot.COMMANDS, handle_post_video_command))
     application.add_handler(

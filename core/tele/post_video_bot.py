@@ -37,7 +37,7 @@ from core.storage import read_json, save_publish_report, write_json_atomic
 from core.tele import import_bot, watermark_bot
 from core.tele.notifier import send_facebook_manual_pack
 from core.video_merger import MergeError, apply_antigravity_meme, apply_youtube_intro
-from core.watermark import WatermarkError, ensure_logo_free
+from core.watermark import WatermarkError, cover_logo_with_subscribe, ensure_logo_free
 
 LOGGER = logging.getLogger("short_video_distributor.post_video_bot")
 COMMANDS = ["post_video", "postvideo"]
@@ -171,9 +171,18 @@ def _attachment(message: Any) -> Any | None:
     return None
 
 
+def _raw_video_path(entry: dict[str, Any]) -> Path | None:
+    name = str(entry.get("raw_video") or entry.get("video") or "")
+    if not name or Path(name).name != name:
+        return None
+    path = DOWNLOADS_DIR / name
+    return path if path.is_file() else None
+
+
 def publish_markup(token: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("▶️ Đăng YouTube (có intro)", callback_data=f"{CALLBACK_PREFIX}yt:{token}")],
+        [InlineKeyboardButton("🔔 Đăng YouTube (che ĐÃ ĐĂNG KÝ)", callback_data=f"{CALLBACK_PREFIX}yt_sub:{token}")],
         [InlineKeyboardButton("👤 Đăng Facebook cá nhân", callback_data=f"{CALLBACK_PREFIX}fb:{token}")],
         [InlineKeyboardButton("🚀 Đăng cả 2 (YouTube + FB cá nhân)", callback_data=f"{CALLBACK_PREFIX}both:{token}")],
         [InlineKeyboardButton("✖️ Đóng", callback_data=f"{CALLBACK_PREFIX}close:{token}")],
@@ -191,7 +200,8 @@ def ready_text(entry: dict[str, Any]) -> str:
         lines.append(f"🎭 Ghép meme: {html.escape(str(entry['meme_note']))}")
     lines.append(
         "\nChọn cách đăng bên dưới:\n"
-        "• <b>▶️ Đăng YouTube (có intro)</b>: tự ghép intro/outro YouTube rồi đăng ngay.\n"
+        "• <b>▶️ Đăng YouTube (có intro)</b>: dùng bản đã che nhãn dán, ghép intro/outro YouTube rồi đăng ngay.\n"
+        "• <b>🔔 Đăng YouTube (che ĐÃ ĐĂNG KÝ)</b>: che logo bằng nút <b>▶ ĐÃ ĐĂNG KÝ 🔔</b> thay vì nhãn dán khỉ, ghép intro rồi đăng YouTube.\n"
         "• <b>👤 Đăng Facebook cá nhân</b>: gửi video đã che logo + ghép meme (không intro) kèm caption để bạn tự đăng.\n"
         "• <b>🚀 Đăng cả 2</b>: thực hiện đồng thời cả 2 việc cùng lúc."
     )
@@ -454,6 +464,7 @@ async def _run_publish(message: Any, token: str, mode: str) -> None:
 
         label = {
             "yt": "▶️ YouTube (có intro)",
+            "yt_sub": "🔔 YouTube (che nút ĐÃ ĐĂNG KÝ + intro)",
             "fb": "👤 Facebook cá nhân",
             "both": "🚀 cả YouTube (có intro) & 👤 Facebook cá nhân cùng lúc",
         }[mode]
@@ -474,6 +485,11 @@ async def _run_publish(message: Any, token: str, mode: str) -> None:
 
         if mode == "yt":
             statuses["youtube"] = await asyncio.to_thread(_upload_youtube_with_intro, video, idea)
+        elif mode == "yt_sub":
+            base_raw = _raw_video_path(entry) or video
+            sub_res = await asyncio.to_thread(cover_logo_with_subscribe, base_raw, force=True)
+            yt_source = sub_res.output
+            statuses["youtube"] = await asyncio.to_thread(_upload_youtube_with_intro, yt_source, idea)
         elif mode == "fb":
             statuses["facebook"] = await _send_facebook_personal(bot, chat_id, video, idea)
         else:  # both — run YouTube upload (with intro) and Facebook personal pack concurrently!
@@ -531,7 +547,7 @@ async def handle_callback(query: Any) -> None:
         except BadRequest:
             pass
         return
-    if action not in {"yt", "fb", "both"} or not token:
+    if action not in {"yt", "yt_sub", "fb", "both"} or not token:
         await query.answer()
         return
     entry = _get(token)
@@ -543,6 +559,7 @@ async def handle_callback(query: Any) -> None:
         return
     labels = {
         "yt": "▶️ Đang ghép intro & đăng YouTube…",
+        "yt_sub": "🔔 Đang che nút ĐÃ ĐĂNG KÝ, ghép intro & đăng YouTube…",
         "fb": "👤 Đang gửi video (che logo + meme) & caption Facebook cá nhân…",
         "both": "🚀 Đang đăng YouTube (có intro) & gửi Facebook cá nhân cùng lúc…",
     }

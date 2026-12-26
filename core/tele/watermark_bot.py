@@ -26,12 +26,19 @@ from telegram.error import BadRequest
 from core.config import DOWNLOADS_DIR, STORAGE_DIR
 from core.tele.notifier import send_video_file
 from core.video_merger import MergeError, apply_veo_crop
-from core.watermark import WatermarkError, cover_logo_with_sticker, crop_veo_logo, remove_gemini_watermark
+from core.watermark import (
+    WatermarkError,
+    cover_logo_with_sticker,
+    cover_logo_with_subscribe,
+    crop_veo_logo,
+    remove_gemini_watermark,
+)
 
 LOGGER = logging.getLogger("short_video_distributor.watermark_bot")
 COMMANDS = ["xoalogo", "xoa_logo", "watermark"]
 STICKER_COMMANDS = ["chelogo", "che_logo", "nhandan"]
-MODES = ("remove", "veo", "sticker")
+SUBSCRIBE_COMMANDS = ["chedangky", "che_dang_ky", "chesub", "che_sub"]
+MODES = ("remove", "veo", "sticker", "subscribe")
 CALLBACK_PREFIX = "xoalogo:"
 UPLOAD_DIR = STORAGE_DIR / "watermark"
 MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024  # 50 MB limit
@@ -44,6 +51,7 @@ PROMPTS = {
     "remove": "🧽 <b>Xóa logo ✦ Gemini</b> (không cắt khung, giữ nguyên độ phân giải)\n",
     "veo": "✂️ <b>Xóa logo Veo</b> (cắt bỏ phần đáy có logo Veo, giữ đúng tỉ lệ 9:16 &amp; độ phân giải)\n",
     "sticker": "🐒 <b>Che logo ✦ bằng nhãn dán khỉ &amp; chú</b> (nhãn vừa đủ che kín logo, giữ nguyên khung)\n",
+    "subscribe": "🔔 <b>Che logo bằng nút ▶ ĐÃ ĐĂNG KÝ 🔔</b> (che góc dưới phải để đăng YouTube, giữ nguyên 1080p)\n",
 }
 PROMPT_TAIL = (
     "📎 Gửi video vào đây (dạng video hoặc file, tối đa 50 MB),\n"
@@ -66,16 +74,17 @@ def mode_of(chat_id: str | int) -> str:
 
 
 def _done_markup(mode: str | None = None) -> InlineKeyboardMarkup:
-    switches = []
+    row1 = []
+    row2 = []
     if mode != "remove":
-        switches.append(InlineKeyboardButton("🧽 Xóa logo ✦", callback_data=f"{CALLBACK_PREFIX}mode:remove"))
+        row1.append(InlineKeyboardButton("🧽 Xóa logo ✦", callback_data=f"{CALLBACK_PREFIX}mode:remove"))
     if mode != "veo":
-        switches.append(InlineKeyboardButton("✂️ Xóa logo Veo", callback_data=f"{CALLBACK_PREFIX}mode:veo"))
+        row1.append(InlineKeyboardButton("✂️ Xóa logo Veo", callback_data=f"{CALLBACK_PREFIX}mode:veo"))
     if mode != "sticker":
-        switches.append(InlineKeyboardButton("🐒 Che logo", callback_data=f"{CALLBACK_PREFIX}mode:sticker"))
-    rows = []
-    if switches:
-        rows.append(switches)
+        row2.append(InlineKeyboardButton("🐒 Che logo", callback_data=f"{CALLBACK_PREFIX}mode:sticker"))
+    if mode != "subscribe":
+        row2.append(InlineKeyboardButton("🔔 Che ĐÃ ĐĂNG KÝ", callback_data=f"{CALLBACK_PREFIX}mode:subscribe"))
+    rows = [r for r in (row1, row2) if r]
     rows.append([InlineKeyboardButton("✅ Xong", callback_data=f"{CALLBACK_PREFIX}done")])
     return InlineKeyboardMarkup(rows)
 
@@ -197,8 +206,13 @@ async def _run_and_reply(
     mode: str = "remove",
 ) -> None:
     sticker = mode == "sticker"
+    subscribe = mode == "subscribe"
     veo = mode == "veo"
-    verb = "che logo ✦ bằng nhãn dán" if sticker else ("xóa logo Veo (cắt đáy)" if veo else "xóa logo ✦")
+    verb = (
+        "che logo bằng nút ▶ ĐÃ ĐĂNG KÝ 🔔"
+        if subscribe
+        else ("che logo ✦ bằng nhãn dán" if sticker else ("xóa logo Veo (cắt đáy)" if veo else "xóa logo ✦"))
+    )
     queued = " (đang có video khác, chạy ngay sau)" if _job_lock.locked() else ""
     status = await message.reply_text(f"⏳ Đang {verb}…{queued}")
     async with _job_lock:
@@ -236,6 +250,9 @@ async def _run_and_reply(
             if veo:
                 output = await asyncio.to_thread(apply_veo_crop, local_path)
                 result = None
+            elif subscribe:
+                result = await asyncio.to_thread(cover_logo_with_subscribe, local_path, force=True)
+                output = result.output
             else:
                 work = cover_logo_with_sticker if sticker else remove_gemini_watermark
                 result = await asyncio.to_thread(work, local_path)
@@ -251,6 +268,11 @@ async def _run_and_reply(
     rel = output.relative_to(STORAGE_DIR.parent) if output.is_relative_to(STORAGE_DIR.parent) else output
     if veo:
         summary = f"✅ Đã xóa logo Veo ở đáy (giữ đúng khung 9:16).\n📁 <code>{html.escape(str(rel))}</code>"
+    elif subscribe:
+        summary = (
+            f"✅ Đã che logo bằng nút ▶ ĐÃ ĐĂNG KÝ 🔔 ({result.sticker_width}×{result.sticker_height}px, "
+            f"giữ nguyên {result.width}×{result.height}).\n📁 <code>{html.escape(str(rel))}</code>"
+        )
     elif sticker:
         summary = (
             f"✅ Đã che logo ✦ bằng nhãn dán {result.sticker_width}×{result.sticker_height}px "
@@ -269,7 +291,7 @@ async def _run_and_reply(
     markup = markup_for(output) if markup_for else None
     if markup is None and is_waiting(message.chat_id):
         markup = _done_markup(mode_of(message.chat_id))
-    icon = "🐒" if sticker else ("✂️" if veo else "🧽")
+    icon = "🔔" if subscribe else ("🐒" if sticker else ("✂️" if veo else "🧽"))
     try:
         await send_video_file(
             output, f"{icon} {html.escape(output.name)}", message.get_bot(), message.chat_id, markup

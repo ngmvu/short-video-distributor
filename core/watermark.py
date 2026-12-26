@@ -484,6 +484,107 @@ def crop_veo_logo(
     return dst
 
 
+# ---------------------------------------------------------------------------------------------
+# Cover the corner logo with the ▶ ĐÃ ĐĂNG KÝ 🔔 YouTube subscribe badge (transparent PNG)
+# ---------------------------------------------------------------------------------------------
+
+SUBSCRIBE_SUFFIX = "-sub"
+DEFAULT_SUBSCRIBE_BADGE = ASSETS_DIR / "stickers" / "subscribe_badge.png"
+
+
+def subscribe_badge_file() -> Path:
+    configured = os.getenv("YOUTUBE_SUBSCRIBE_STICKER", "").strip().strip('"')
+    if configured:
+        path = Path(configured)
+        path = path if path.is_absolute() else ROOT_DIR / path
+        if not path.is_file():
+            raise WatermarkError(f"Không tìm thấy ảnh nút ĐÃ ĐĂNG KÝ: {path}")
+        return path
+    if not DEFAULT_SUBSCRIBE_BADGE.is_file():
+        raise WatermarkError(f"Thiếu ảnh nút ĐÃ ĐĂNG KÝ: {DEFAULT_SUBSCRIBE_BADGE}")
+    return DEFAULT_SUBSCRIBE_BADGE
+
+
+def subscribe_output(src: Path) -> Path:
+    return src.with_name(f"{src.stem}{SUBSCRIBE_SUFFIX}{src.suffix or '.mp4'}")
+
+
+def cover_logo_with_subscribe(
+    src: str | Path,
+    dst: str | Path | None = None,
+    *,
+    force: bool = True,
+    badge: str | Path | None = None,
+    scale: float | None = None,
+) -> StickerResult:
+    """Cover the bottom-right Veo/Gemini logo with the transparent '▶ ĐÃ ĐĂNG KÝ 🔔' badge,
+    preserving the exact input resolution (e.g. 1080×1920)."""
+    src = Path(src)
+    if not src.is_file():
+        raise WatermarkError(f"Không tìm thấy file: {src}")
+    dst = Path(dst) if dst else subscribe_output(src)
+    badge_path = Path(badge) if badge else subscribe_badge_file()
+    if scale is None:
+        try:
+            scale = max(0.5, float(os.getenv("YOUTUBE_SUBSCRIBE_SCALE", "1") or 1))
+        except ValueError:
+            scale = 1.0
+
+    info = _probe(src)
+    rgba = _read_rgba(badge_path)
+    aspect = rgba.shape[1] / max(1, rgba.shape[0])
+
+    # Default clean YouTube Shorts/Video badge width covering bottom-right logo area
+    base_pct = 0.20 if info.width > info.height else 0.34
+    w = max(80, min(info.width - 16, int(round(info.width * base_pct * scale)) & ~1))
+    h = max(24, int(round(w / aspect)) & ~1)
+    margin_x = max(12, int(round(info.width * 0.02)))
+    margin_y = max(12, int(round(info.height * 0.018)))
+    x = max(0, info.width - w - margin_x)
+    y = max(0, info.height - h - margin_y)
+    logo_x, logo_y, score = x, y, 1.0
+
+    # If a Gemini sparkle is detectable, ensure the badge covers it completely
+    try:
+        found = _find_logo(src, force=False)
+        logo_x, logo_y, score = found.x, found.y, found.score
+        lh, lw = found.mask.shape
+        if w < lw + 12 or h < lh + 12:
+            h = max(h, (lh + 16) & ~1)
+            w = min(info.width - 8, max(w, int(round(h * aspect)) & ~1))
+        # Shift so the badge covers the entire sparkle bounding box while staying inside frame
+        x = min(x, logo_x - 4)
+        y = min(y, logo_y - 4)
+        if x + w < logo_x + lw + 4:
+            x = logo_x + lw + 4 - w
+        if y + h < logo_y + lh + 4:
+            y = logo_y + lh + 4 - h
+        x = max(0, min(info.width - w, int(x)))
+        y = max(0, min(info.height - h, int(y)))
+    except WatermarkError:
+        if not force:
+            raise
+
+    LOGGER.info("Che logo bằng nút ĐÃ ĐĂNG KÝ %s: %dx%d tại (%d,%d).", badge_path.name, w, h, x, y)
+    crf = os.getenv("WATERMARK_CRF", "16")
+    tmp = dst.with_name(dst.stem + ".part" + dst.suffix)
+    cmd = [
+        "ffmpeg", "-v", "error", "-y", "-i", str(src), "-i", str(badge_path),
+        "-filter_complex",
+        f"[1:v]scale={w}:{h}:flags=lanczos,format=rgba[s];[0:v][s]overlay={x}:{y}:format=auto[v]",
+        "-map", "[v]", "-map", "0:a?", "-c:v", "libx264", "-crf", crf, "-preset", "medium",
+        "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", str(tmp),
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True)
+        if proc.returncode != 0:
+            raise WatermarkError(f"ffmpeg ghi video lỗi: {proc.stderr.decode(errors='replace')[-300:]}")
+        tmp.replace(dst)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return StickerResult(dst, x, y, w, h, logo_x, logo_y, score, info.width, info.height)
+
+
 # ---------------------------------------------------------------- mandatory before publishing
 
 class LogoNotRemovedError(WatermarkError):
@@ -491,23 +592,25 @@ class LogoNotRemovedError(WatermarkError):
 
 
 def is_logo_free(path: str | Path) -> bool:
-    """A file this module produced (…-nologo / …-sticker / …-noveo, also with an outro appended after)."""
+    """A file this module produced (…-nologo / …-sticker / …-sub / …-noveo, also with an outro appended after)."""
     stem = Path(path).stem
-    return NOLOGO_SUFFIX in stem or STICKER_SUFFIX in stem or CROP_SUFFIX in stem
+    return NOLOGO_SUFFIX in stem or STICKER_SUFFIX in stem or SUBSCRIBE_SUFFIX in stem or CROP_SUFFIX in stem
 
 
 def ensure_logo_free(src: str | Path, prefer: str = "remove") -> Path:
     """The video to publish, guaranteed without a visible Gemini sparkle ✦.
 
     Already-clean files are returned as is. Otherwise: the preferred way ("remove" = erase,
-    "sticker" = cover), then the other one, and when the sparkle can't even be located, the
-    sticker is put on its usual spot anyway (covering a corner is better than posting the logo).
+    "sticker" = cover with monkey sticker, "subscribe" = cover with ▶ ĐÃ ĐĂNG KÝ 🔔 badge),
+    then fallbacks.
     prefer="remove_only" (🧒 kids videos): erase only — never the monkey & man sticker.
     Raises LogoNotRemovedError when nothing worked.
     """
     src = Path(src)
     if is_logo_free(src):
         return src
+    if prefer == "subscribe":
+        return cover_logo_with_subscribe(src, force=True).output
     if prefer == "remove_only":
         steps = [("remove", False)]
     else:

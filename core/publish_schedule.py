@@ -137,8 +137,13 @@ def item_lane(schedule: Any) -> str:
 
 IDEA_SOURCES = {"scan": "📡 Quét từ các nguồn", "self": "🎭 Antigravity tự nghĩ"}
 UPLOAD_LEAD_MINUTES = 10  # a 📥 slot video is uploaded this early (YouTube scheduled for the exact time)
-LOGO_MODES = ("remove", "sticker")
-LOGO_MODE_LABELS = {"remove": "Xóa", "sticker": "Nhãn dán", "none": "Giữ nguyên"}
+LOGO_MODES = ("remove", "sticker", "subscribe")
+LOGO_MODE_LABELS = {
+    "remove": "Xóa",
+    "sticker": "Nhãn dán",
+    "subscribe": "Nút ĐÃ ĐĂNG KÝ 🔔",
+    "none": "Giữ nguyên",
+}
 PLATFORMS = ("youtube", "facebook", "tiktok")
 PLATFORM_LABELS = {"youtube": "YouTube", "facebook": "Facebook Reels", "tiktok": "TikTok"}
 

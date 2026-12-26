@@ -104,7 +104,7 @@ class PostVideoBotTests(unittest.TestCase):
         self.assertIn("Video đã xử lý xong", last_edit.args[0])
         self.assertIn("Haha", last_edit.args[0])
         btns = _buttons(last_edit.kwargs["reply_markup"])
-        self.assertEqual([b.split(":")[1] for b in btns], ["yt", "fb", "both", "close"])
+        self.assertEqual([b.split(":")[1] for b in btns], ["yt", "yt_sub", "fb", "both", "close"])
         token = btns[0].split(":")[2]
         self.assertEqual(post_video_bot._get(token)["video"], "clip-sticker-meme.mp4")
 
