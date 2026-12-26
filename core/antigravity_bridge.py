@@ -785,7 +785,10 @@ def build_showcase_script_prompt(
         f"     • CHỈ lấy trang phục/sản phẩm từ ảnh, luôn neo rõ danh tính nhân vật vào `{character}` theo đúng cấu trúc đã chạy qua Veo 100%:\n"
         f"       `Vertical 9:16 fashion lookbook shot in a bright outdoor courtyard with stone pavement and green plants, keeping the exact same {character} and the <mô tả ngắn đúng trang phục/màu sắc> from the uploaded product images. [0s-{half}s]: {character} ... [{half}s-{dur}s]: {character} ... Clean image, no text, no watermarks.`\n"
         f"   - **PROMPT NGẮN GỌN**: Mỗi cảnh khoảng 45–75 từ tiếng Anh (2–3 câu ngắn gọn), bối cảnh sáng tự nhiên (sân gạch đá có cây xanh / hành lang nắng sáng), động tác điềm đạm tự nhiên.\n"
-        f"   - KHÔNG thoại, KHÔNG voiceover, KHÔNG nhạc nền, KHÔNG chữ trên màn hình, KHÔNG watermark, KHÔNG outro YouTube.\n"
+        f"   - **ÂM THANH / THOẠI / LỒNG TIẾNG**:\n"
+        f"     • Nếu có lời thoại hoặc lồng tiếng (voiceover) theo ghi chú người dùng: BẮT BUỘC toàn bộ thoại/lồng tiếng là **tiếng Việt tự nhiên** (đặt trong ngoặc kép `\"...\"`) và ghi rõ `Vietnamese language audio only, strictly no English speech` trong prompt — tuyệt đối không nói tiếng Anh.\n"
+        f"     • Nếu không yêu cầu thoại/lồng tiếng (lookbook im lặng mặc định): giữ âm thanh môi trường tự nhiên nhẹ, không thoại, không nhạc nền (`natural ambient sound only, no spoken English`).\n"
+        f"   - KHÔNG chữ trên màn hình, KHÔNG watermark, KHÔNG outro YouTube.\n"
         f"   - Tránh từ khóa vùng miền/sắc tộc nhạy cảm và tránh từ phủ định cứng `NO`; kết thúc bằng `Clean image, no text, no watermarks.`.\n"
         f"   - Giữ ĐÚNG 100% kiểu dáng, màu sắc, chất liệu trang phục/sản phẩm trong ảnh đã gửi ở cả 2 cảnh.\n"
         f"{note_line}"
@@ -1333,6 +1336,7 @@ def rewrite_policy_safe_prompt_with_antigravity(
             "- GIỮ NGUYÊN tag nhân vật (`@male` hoặc `@female`) và màu sắc/kiểu dáng chính của trang phục từ ảnh sản phẩm.\n"
             "- TUYỆT ĐỐI XÓA tên thương hiệu/logo, từ `model`/`fashion model`/`celebrity`/`person in the photo`, mô tả khuôn mặt, từ vùng miền/sắc tộc hoặc từ `NO` viết hoa.\n"
             "- Dùng đúng khung gọn 45–70 từ tiếng Anh: `Vertical 9:16 fashion lookbook shot in a bright outdoor courtyard with stone pavement and green plants, keeping the exact same @male/@female and the <garment> from the uploaded product images. [0s-4s]: ... [4s-8s]: ... Clean image, no text, no watermarks.`\n"
+            "- Nếu prompt gốc có thoại hoặc lồng tiếng (voiceover), BẮT BUỘC giữ nguyên tiếng Việt tự nhiên và có câu `Vietnamese language audio only, strictly no English speech`; nếu là bản im lặng thì giữ `natural ambient sound only, no spoken English`.\n"
         )
     else:
         instruction = (

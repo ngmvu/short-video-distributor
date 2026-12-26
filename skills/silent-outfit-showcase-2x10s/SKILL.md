@@ -37,7 +37,8 @@ Create a 2-scene silent video script and Veo/Flow prompt set (10 seconds per sce
 
 ## Gotchas
 
-- Avoid spoken dialogue, voiceover, background music, slapstick comedy, or wild laughter unless explicitly requested.
+- **Vietnamese audio rule**: Whenever spoken dialogue or voiceover (lồng tiếng) is included or requested, ALL spoken lines MUST be natural **Vietnamese** and the prompt MUST explicitly include `Vietnamese language audio only, strictly no English speech`. When silent (default), specify `natural ambient sound only, no spoken English` so Veo never hallucinates English speech.
+- Avoid background music, slapstick comedy, or wild laughter unless explicitly requested.
 - Avoid YouTube outro lines when the user asks for TikTok only.
 - Avoid ethnicity/region terms or rigid `NO` phrasing that can trigger safety filters.
 - Avoid letting the model revert to unrelated default outfits or add on-screen text, size charts, or watermarks from reference screenshots.

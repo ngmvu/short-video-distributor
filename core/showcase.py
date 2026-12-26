@@ -297,7 +297,9 @@ Create a 2-scene SILENT vertical 9:16 video script for Google Flow / Veo ({dur} 
 - User extra note (if any): {extra_note or "None"}
 - STRICT RULES (CRITICAL — AVOID VEO PUBLIC-FIGURE / CELEBRITY POLICY BLOCKS):
   1. NEVER mention any brand name/logo visible in screenshots (e.g. SEIXIDO, ZONEF), NEVER use words like "model", "fashion model", "celebrity", "influencer", or describe the face/identity of any person in the product photo. Only take the GARMENT/PRODUCT from the uploaded images, and always anchor the person strictly to `{char_tag}`.
-  2. ZERO spoken dialogue, ZERO voiceover, ZERO background music requests, ZERO subtitles, ZERO on-screen text, ZERO watermarks.
+  2. AUDIO / DIALOGUE / VOICEOVER RULE:
+     - If the user note requests spoken dialogue or voiceover (lồng tiếng), ALL spoken lines MUST be in natural Vietnamese (in quotes `"..."`) and the prompt MUST explicitly state `Vietnamese language audio only, strictly no English speech`.
+     - If no dialogue/voiceover is requested (default silent lookbook), keep `natural ambient sound only, no spoken English`, zero background music, zero subtitles, zero on-screen text, zero watermarks.
   3. Avoid sensitive ethnicity/region labels and avoid rigid uppercase "NO" phrasing.
   4. FOLLOW THIS PROVEN PASSING TEMPLATE (45–75 English words per scene):
      `Vertical 9:16 fashion lookbook shot in a bright outdoor courtyard with stone pavement and green plants, keeping the exact same {char_tag} and the <exact garment color/cut/details> from the uploaded product images. [0s-{half}s]: {char_tag} takes steady steps forward and pivots smoothly to show the balanced silhouette and natural fabric movement of the <garment>. [{half}s-{dur}s]: {char_tag} pauses in a neat upright stance facing the camera with a calm, composed expression. Clean image, no text, no watermarks.`
