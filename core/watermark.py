@@ -540,7 +540,7 @@ def cover_logo_with_subscribe(
 
     # Default clean YouTube Shorts (9:16) / Landscape (16:9) badge size covering bottom-right logo area
     is_landscape = info.width > info.height
-    base_pct = 0.22 if is_landscape else 0.34
+    base_pct = 0.18 if is_landscape else 0.30
     w = max(80, min(info.width - 16, int(round(info.width * base_pct * scale)) & ~1))
     h = max(24, int(round(w / aspect)) & ~1)
     # Anchor near bottom-right corner (higher up on landscape where Gemini/Veo sparkle sits)
@@ -550,7 +550,7 @@ def cover_logo_with_subscribe(
     y = max(0, info.height - h - margin_y)
     logo_x, logo_y, score = x, y, 1.0
 
-    # If a Gemini sparkle is detectable, place the solid grey pill (left 78% of badge) directly over it
+    # If a Gemini sparkle is detectable, center the solid red ▶ Đăng ký badge directly over it
     try:
         found = _find_logo(src, force=False)
         logo_x, logo_y, score = found.x, found.y, found.score
@@ -566,16 +566,13 @@ def cover_logo_with_subscribe(
         if h < sh + 12:
             h = (sh + 14) & ~1
             w = min(info.width - 8, int(round(h * aspect)) & ~1)
-        # Center the sparkle inside the solid grey pill (x..x+0.78*w, y..y+h), avoiding the gap before the bell
-        pill_w = int(round(w * 0.78))
         scx, scy = (sx1 + sx2) / 2.0, (sy1 + sy2) / 2.0
-        x = int(round(scx - pill_w * 0.60))
+        x = int(round(scx - w / 2.0))
         y = int(round(scy - h / 2.0))
-        # Ensure sparkle bounding box stays strictly inside the pill
         if x > sx1 - 6:
             x = sx1 - 6
-        if x + pill_w < sx2 + 6:
-            x = sx2 + 6 - pill_w
+        if x + w < sx2 + 6:
+            x = sx2 + 6 - w
         if y > sy1 - 4:
             y = sy1 - 4
         if y + h < sy2 + 4:
