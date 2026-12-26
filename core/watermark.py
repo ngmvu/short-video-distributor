@@ -84,18 +84,22 @@ def _resize(mask: np.ndarray, size: int) -> np.ndarray:
 
 
 def _mask_for(width: int, height: int) -> tuple[np.ndarray, int, int]:
-    """Opacity map and its expected top-left corner for this frame size."""
+    """Opacity map and its expected top-left corner for this frame size (portrait or landscape)."""
     if (width, height) in PROFILES:
         name, (x, y) = PROFILES[(width, height)]
         return np.load(WATERMARKS_DIR / name), x, y
-    ref_w, ref_h = min(PROFILES, key=lambda size: abs(size[0] - width))
+    short_side = min(width, height)
+    ref_w, ref_h = min(PROFILES, key=lambda size: abs(min(size) - short_side))
     name, (ref_x, ref_y) = PROFILES[(ref_w, ref_h)]
     ref = np.load(WATERMARKS_DIR / name)
-    scale = width / ref_w
+    scale = short_side / min(ref_w, ref_h)
     size = max(8, int(round(ref.shape[0] * scale / 2)) * 2)
-    center_x = (ref_x + ref.shape[0] / 2) * scale
-    center_y = (ref_y + ref.shape[0] / 2) * height / ref_h
-    return _resize(ref, size), int(round(center_x - size / 2)), int(round(center_y - size / 2))
+    # The Gemini sparkle stays anchored at a fixed distance from the bottom-right corner scaled by short_side
+    right_margin = (ref_w - (ref_x + ref.shape[1])) * scale
+    bottom_margin = (ref_h - (ref_y + ref.shape[0])) * scale
+    x = int(round(width - right_margin - size))
+    y = int(round(height - bottom_margin - size))
+    return _resize(ref, size), max(0, x), max(0, y)
 
 
 def _box_sum(values: np.ndarray, radius: int) -> np.ndarray:
@@ -534,31 +538,48 @@ def cover_logo_with_subscribe(
     rgba = _read_rgba(badge_path)
     aspect = rgba.shape[1] / max(1, rgba.shape[0])
 
-    # Default clean YouTube Shorts/Video badge width covering bottom-right logo area
-    base_pct = 0.20 if info.width > info.height else 0.34
+    # Default clean YouTube Shorts (9:16) / Landscape (16:9) badge size covering bottom-right logo area
+    is_landscape = info.width > info.height
+    base_pct = 0.22 if is_landscape else 0.34
     w = max(80, min(info.width - 16, int(round(info.width * base_pct * scale)) & ~1))
     h = max(24, int(round(w / aspect)) & ~1)
-    margin_x = max(12, int(round(info.width * 0.02)))
-    margin_y = max(12, int(round(info.height * 0.018)))
+    # Anchor near bottom-right corner (higher up on landscape where Gemini/Veo sparkle sits)
+    margin_x = max(12, int(round(info.width * (0.025 if is_landscape else 0.02))))
+    margin_y = max(12, int(round(info.height * (0.09 if is_landscape else 0.018))))
     x = max(0, info.width - w - margin_x)
     y = max(0, info.height - h - margin_y)
     logo_x, logo_y, score = x, y, 1.0
 
-    # If a Gemini sparkle is detectable, ensure the badge covers it completely
+    # If a Gemini sparkle is detectable, place the solid grey pill (left 78% of badge) directly over it
     try:
         found = _find_logo(src, force=False)
         logo_x, logo_y, score = found.x, found.y, found.score
-        lh, lw = found.mask.shape
-        if w < lw + 12 or h < lh + 12:
-            h = max(h, (lh + 16) & ~1)
-            w = min(info.width - 8, max(w, int(round(h * aspect)) & ~1))
-        # Shift so the badge covers the entire sparkle bounding box while staying inside frame
-        x = min(x, logo_x - 4)
-        y = min(y, logo_y - 4)
-        if x + w < logo_x + lw + 4:
-            x = logo_x + lw + 4 - w
-        if y + h < logo_y + lh + 4:
-            y = logo_y + lh + 4 - h
+        support = _grow(found.mask > 0.05, 1)
+        ys, xs = np.where(support)
+        if len(ys) and len(xs):
+            sx1, sx2 = logo_x + int(xs.min()), logo_x + int(xs.max()) + 1
+            sy1, sy2 = logo_y + int(ys.min()), logo_y + int(ys.max()) + 1
+        else:
+            sx1, sy1 = logo_x, logo_y
+            sx2, sy2 = logo_x + found.mask.shape[1], logo_y + found.mask.shape[0]
+        sw, sh = sx2 - sx1, sy2 - sy1
+        if h < sh + 12:
+            h = (sh + 14) & ~1
+            w = min(info.width - 8, int(round(h * aspect)) & ~1)
+        # Center the sparkle inside the solid grey pill (x..x+0.78*w, y..y+h), avoiding the gap before the bell
+        pill_w = int(round(w * 0.78))
+        scx, scy = (sx1 + sx2) / 2.0, (sy1 + sy2) / 2.0
+        x = int(round(scx - pill_w * 0.60))
+        y = int(round(scy - h / 2.0))
+        # Ensure sparkle bounding box stays strictly inside the pill
+        if x > sx1 - 6:
+            x = sx1 - 6
+        if x + pill_w < sx2 + 6:
+            x = sx2 + 6 - pill_w
+        if y > sy1 - 4:
+            y = sy1 - 4
+        if y + h < sy2 + 4:
+            y = sy2 + 4 - h
         x = max(0, min(info.width - w, int(x)))
         y = max(0, min(info.height - h, int(y)))
     except WatermarkError:
