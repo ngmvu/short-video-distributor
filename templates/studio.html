@@ -145,7 +145,14 @@
               ← Tất cả dự án
             </button>
             <div class="min-w-0">
-              <h2 id="wsTitle" class="text-lg font-bold text-white truncate">Project</h2>
+              <div class="flex items-center gap-2">
+                <h2 id="wsTitle" class="text-lg font-bold text-white truncate">Project</h2>
+                <button type="button" onclick="renameCurrentProject()"
+                        class="px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] text-cyan-300 border border-white/10 shrink-0"
+                        title="Đổi tên phim / tên dự án (dùng cho Caption)">
+                  ✏️ Đổi tên phim
+                </button>
+              </div>
               <div id="wsMeta" class="text-xs text-slate-400"></div>
             </div>
           </div>
@@ -885,6 +892,29 @@
         btn.disabled = false;
       }
     });
+
+    async function renameCurrentProject() {
+      if (!currentJobId || !currentJobData) return;
+      const current = currentJobData.title || "";
+      const next = prompt("Nhập tên phim / tên dự án (sẽ tự dùng cho Caption Tập 1 + Tập 2 | <Tên phim>):", current);
+      if (next === null) return;
+      const trimmed = next.trim();
+      if (!trimmed) return;
+      const res = await fetch(`/api/studio/jobs/${currentJobId}/title`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": CSRF_TOKEN },
+        body: JSON.stringify({ title: trimmed }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        currentJobData.title = data.title;
+        document.getElementById("wsTitle").textContent = data.title;
+        fetchJobStatus();
+        loadProjectsHistory();
+      } else {
+        alert(data.detail || "Không đổi được tên phim.");
+      }
+    }
 
     async function runAllSteps() {
       if (!currentJobId) return;

@@ -154,7 +154,8 @@ def _run_step1_download(job_id: str) -> None:
             )
             with _JOBS_LOCK:
                 job["source_video"] = str(video_path)
-                job["title"] = dl_meta.get("title") or video_path.stem
+                if not job.get("custom_title"):
+                    job["title"] = dl_meta.get("title") or video_path.stem
         else:
             _log(job_id, f"[Bước 1/4] Đã nhận file tải lên: {video_path.name}", progress=50, status="downloading")
 
@@ -694,6 +695,7 @@ def studio_jobs_collection():
         _JOBS[job_id] = {
             "job_id": job_id,
             "title": title,
+            "custom_title": bool(project_name),
             "created_at": now_ts,
             "updated_at": now_ts,
             "status": "queued",
@@ -785,6 +787,28 @@ def studio_stream_clip_source(job_id: str, clip_index: int):
     if not path.is_file():
         return jsonify({"detail": "Không tìm thấy file video gốc."}), 404
     return send_file(str(path), conditional=True)
+
+
+@studio_bp.route("/api/studio/jobs/<job_id>/title", methods=["PUT"])
+def studio_rename_project(job_id: str):
+    """Đổi tên phim / tên dự án để dùng trong Caption (Tập 1 + Tập 2 | <Tên phim>)."""
+    payload = request.get_json(silent=True) or {}
+    new_title = str(payload.get("title") or "").strip()[:150]
+    if not new_title:
+        return jsonify({"detail": "Tên phim / dự án không được để trống."}), 400
+    with _JOBS_LOCK:
+        job = _JOBS.get(job_id)
+        if not job:
+            return jsonify({"detail": "Không tìm thấy project."}), 404
+        old_title = str(job.get("title") or "")
+        job["title"] = new_title
+        job["custom_title"] = True
+        job["updated_at"] = int(time.time())
+        for m in job.get("merged_videos") or []:
+            if old_title and old_title in str(m.get("caption") or ""):
+                m["caption"] = str(m["caption"]).replace(old_title, new_title)
+        _save_projects_unlocked()
+    return jsonify({"ok": True, "title": new_title})
 
 
 @studio_bp.route("/api/studio/jobs/<job_id>", methods=["GET", "DELETE"])
