@@ -105,6 +105,7 @@ def plan_clips(
     *,
     target_min: float = 60.0,
     target_max: float = 90.0,
+    start_index: int = 1,
     generate_llm_captions: bool = True,
     log_cb: Optional[Callable[[str], None]] = None,
 ) -> list[dict]:
@@ -112,7 +113,7 @@ def plan_clips(
     if not segments:
         clips: list[dict] = []
         cur = 0.0
-        idx = 1
+        idx = max(1, int(start_index))
         dur = max(1.0, total_duration)
         while cur < dur:
             end = min(dur, cur + target_max)
@@ -135,7 +136,7 @@ def plan_clips(
     clips = []
     bucket: list[dict] = []
     clip_start = max(0.0, float(segments[0]["start"]) - 0.15)
-    clip_idx = 1
+    clip_idx = max(1, int(start_index))
 
     def _flush(buf: list[dict], start_t: float, end_t: float) -> None:
         nonlocal clip_idx
