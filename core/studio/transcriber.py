@@ -1,10 +1,11 @@
 """Tách audio bằng FFmpeg, nhận diện thoại bằng faster-whisper (auto CUDA / CPU int8) và xuất SRT."""
 from __future__ import annotations
 
+import ctypes
 import os
 import subprocess
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 import ctranslate2
 from faster_whisper import WhisperModel
@@ -12,15 +13,28 @@ from faster_whisper import WhisperModel
 _MODEL_CACHE: dict[tuple[str, str, str], WhisperModel] = {}
 
 
+def _cuda_libs_available() -> bool:
+    """Trên Windows kiểm tra cublas64_12.dll thực sự load được trước khi dùng CUDA."""
+    if os.name != "nt":
+        return True
+    try:
+        ctypes.WinDLL("cublas64_12.dll")
+        return True
+    except OSError:
+        return False
+
+
 def detect_whisper_device(preferred: str = "auto") -> tuple[str, str]:
-    """Tự động phát hiện GPU CUDA; fallback CPU int8 nếu không có GPU."""
+    """Tự động phát hiện GPU CUDA (có đủ cublas64_12.dll); fallback CPU int8 nếu thiếu."""
     pref = (preferred or os.getenv("WHISPER_DEVICE", "auto")).strip().lower()
-    if pref == "cuda":
-        return "cuda", "float16"
     if pref == "cpu":
         return "cpu", "int8"
+    if pref == "cuda":
+        if _cuda_libs_available():
+            return "cuda", "float16"
+        return "cpu", "int8"
     try:
-        if ctranslate2.get_cuda_device_count() > 0:
+        if ctranslate2.get_cuda_device_count() > 0 and _cuda_libs_available():
             return "cuda", "float16"
     except Exception:
         pass
@@ -95,26 +109,41 @@ def transcribe_video(
 
     if log_cb:
         log_cb("Đang nhận diện lời thoại kèm timestamp...")
-    raw_segments, info = model.transcribe(
-        str(wav_path),
-        language=language or None,
-        vad_filter=True,
-        vad_parameters={"min_silence_duration_ms": 400},
-        beam_size=5,
-    )
 
-    segments: list[dict] = []
-    for idx, seg in enumerate(raw_segments, start=1):
-        txt = (seg.text or "").strip()
-        if not txt:
-            continue
-        segments.append({
-            "id": idx,
-            "start": round(float(seg.start), 3),
-            "end": round(float(seg.end), 3),
-            "text": txt,
-            "vi_text": txt,
-        })
+    def _run_transcribe(m: WhisperModel) -> tuple[list[dict], Any]:
+        raw_segments, info_obj = m.transcribe(
+            str(wav_path),
+            language=language or None,
+            vad_filter=True,
+            vad_parameters={"min_silence_duration_ms": 400},
+            beam_size=5,
+        )
+        items: list[dict] = []
+        for idx, seg in enumerate(raw_segments, start=1):
+            txt = (seg.text or "").strip()
+            if not txt:
+                continue
+            items.append({
+                "id": idx,
+                "start": round(float(seg.start), 3),
+                "end": round(float(seg.end), 3),
+                "text": txt,
+                "vi_text": txt,
+            })
+        return items, info_obj
+
+    try:
+        segments, info = _run_transcribe(model)
+    except RuntimeError as exc:
+        low = str(exc).lower()
+        if device == "cuda" and any(k in low for k in ("cublas", "cudnn", "cuda", "dll")):
+            if log_cb:
+                log_cb(f"⚠️ CUDA thiếu thư viện ({exc}) → tự chuyển sang CPU (int8)...")
+            device, compute_type = "cpu", "int8"
+            model = _get_model(model_size, device, compute_type)
+            segments, info = _run_transcribe(model)
+        else:
+            raise
 
     srt_path = write_srt(segments, temp_dir / "original.srt", text_key="text")
     meta = {
