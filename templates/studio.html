@@ -167,6 +167,21 @@
 
         <!-- Thanh 4 Quy Trình tương tác -->
         <div class="glass rounded-2xl p-5 space-y-4">
+          <!-- Thêm tập tiếp theo (Tập 2, Tập 3...) ngay trong cùng dự án -->
+          <form id="addEpisodeForm" class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pb-3 border-b border-white/10">
+            <input type="url" id="nextEpisodeUrl" name="video_url"
+                   placeholder="➕ Dán link tập tiếp theo vào dự án này (vd: Tập 2 v.qq.com / Douyin)..."
+                   class="flex-1 bg-slate-950/70 border border-cyan-400/30 rounded-xl px-3.5 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400" />
+            <label class="flex items-center gap-1.5 text-[11px] text-emerald-300 shrink-0 cursor-pointer px-2">
+              <input type="checkbox" id="nextEpAutoAll" name="run_all_steps" value="true" checked class="w-3.5 h-3.5 accent-emerald-500" />
+              Chạy Full 4 bước
+            </label>
+            <button type="submit" id="btnAddEpisode"
+                    class="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-xs font-bold text-white shrink-0 transition">
+              ➕ Thêm Tập tiếp theo
+            </button>
+          </form>
+
           <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <!-- Bước 1 -->
             <div id="stageCard_download" class="rounded-2xl p-3.5 bg-slate-900/70 border border-white/10 flex flex-col justify-between gap-2">
@@ -777,6 +792,38 @@
       return [];
     }
 
+    document.getElementById("addEpisodeForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!currentJobId) return;
+      const urlInp = document.getElementById("nextEpisodeUrl");
+      const urlVal = (urlInp.value || "").trim();
+      if (!urlVal) {
+        alert("Hãy dán link video tập tiếp theo (vd: v.qq.com / Douyin)!");
+        return;
+      }
+      const btn = document.getElementById("btnAddEpisode");
+      btn.disabled = true;
+      try {
+        const fd = new FormData();
+        fd.append("video_url", urlVal);
+        fd.append("run_all_steps", document.getElementById("nextEpAutoAll").checked ? "true" : "false");
+        const res = await fetch(`/api/studio/jobs/${currentJobId}/add-episode`, {
+          method: "POST",
+          headers: { "X-CSRF-Token": CSRF_TOKEN },
+          body: fd,
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Không thêm được tập mới");
+        urlInp.value = "";
+        lastClipsRenderSig = "";
+        startPolling();
+      } catch (err) {
+        alert(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
     async function runAllSteps() {
       if (!currentJobId) return;
       const btn = document.getElementById("btnRunAll");
@@ -999,7 +1046,7 @@
              </a>`
           : "";
 
-        const beforeSrc = `/api/studio/jobs/${job.job_id}/source#t=${c.start.toFixed(1)},${c.end.toFixed(1)}`;
+        const beforeSrc = `/api/studio/jobs/${job.job_id}/clips/${c.index}/source#t=${c.start.toFixed(1)},${c.end.toFixed(1)}`;
         const afterHtml = c.rendered
           ? `<video controls preload="metadata"
                     src="/api/studio/jobs/${job.job_id}/preview/${c.filename}?t=${c.rendered_at || ''}"

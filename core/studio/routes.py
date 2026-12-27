@@ -337,9 +337,10 @@ def _run_render_pipeline(job_id: str, clip_indices: list[int], render_cfg: dict)
                 )
 
             out_mp4 = job_out / clip["filename"]
+            clip_src = Path(str(clip.get("source_video") or source_video))
             _log(job_id, f"Clip #{c_idx}: đang render FFmpeg ({render_cfg.get('aspect_ratio')}, {render_cfg.get('sub_style')})...")
             render_clip(
-                source_video,
+                clip_src,
                 out_mp4,
                 start=float(clip["start"]),
                 end=float(clip["end"]),
@@ -463,6 +464,119 @@ def _run_full_4steps(job_id: str) -> None:
         "merge_video_path": saved_cfg.get("merge_video_path", ""),
     }
     _run_render_pipeline(job_id, [], render_cfg)
+
+
+def _run_add_episode_pipeline(
+    job_id: str,
+    *,
+    video_url: str = "",
+    uploaded_video: Optional[Path] = None,
+    run_all_steps: bool = True,
+) -> None:
+    """Thêm Tập tiếp theo (link hoặc file .mp4) vào ngay trong Project hiện tại, tự đánh số Tập N+1 liên tiếp."""
+    saved_cfg = load_studio_config()
+    with _JOBS_LOCK:
+        job = _JOBS.get(job_id)
+        if not job:
+            return
+        existing_clips = list(job.get("clips") or [])
+        next_idx = max([int(c.get("index", 0)) for c in existing_clips], default=0) + 1
+        cfg = dict(job.get("config") or {})
+
+    job_temp = TEMP_DIR / job_id / f"ep_{next_idx:02d}"
+    job_temp.mkdir(parents=True, exist_ok=True)
+
+    try:
+        _log(job_id, f"➕ [Tập {next_idx}] Bắt đầu thêm video mới vào dự án...", progress=10, status="downloading")
+        if uploaded_video is not None and uploaded_video.is_file():
+            ep_video = uploaded_video
+            ep_title = uploaded_video.stem
+        else:
+            cookie_file = Path(cfg["cookies_file"]) if cfg.get("cookies_file") else None
+            ep_video, dl_meta = download_from_url(
+                video_url,
+                INPUT_DIR,
+                cookie_browser=str(cfg.get("cookie_browser") or saved_cfg.get("cookie_browser") or ""),
+                cookies_file=cookie_file,
+                log_cb=lambda m: _log(job_id, m),
+            )
+            ep_title = str(dl_meta.get("title") or ep_video.stem)
+
+        info = probe_video_info(ep_video)
+        _log(
+            job_id,
+            f"✅ [Tập {next_idx}] Đã tải xong: {ep_video.name} ({info['width']}x{info['height']}, {info['duration']:.1f}s). Đang tách thoại Whisper...",
+            progress=30,
+            status="selecting",
+        )
+
+        whisper_model = str(cfg.get("whisper_model") or saved_cfg.get("whisper_model", "small"))
+        duration_preset = str(cfg.get("duration_preset") or saved_cfg.get("duration_preset", "60-90"))
+        target_min, target_max = (180.0, 300.0) if duration_preset == "180-300" else (60.0, 90.0)
+
+        segments, _srt_path, w_meta = transcribe_video(
+            ep_video,
+            job_temp,
+            model_size=whisper_model,
+            log_cb=lambda m: _log(job_id, m),
+        )
+        new_clips = plan_clips(
+            segments,
+            total_duration=info.get("duration") or w_meta.get("duration", 0.0),
+            target_min=target_min,
+            target_max=target_max,
+            start_index=next_idx,
+            generate_llm_captions=False,
+            log_cb=lambda m: _log(job_id, m),
+        )
+        new_indices: list[int] = []
+        for nc in new_clips:
+            nc["source_video"] = str(ep_video.resolve())
+            nc["episode_title"] = ep_title
+            nc["selected"] = True
+            nc["vietsub_done"] = False
+            new_indices.append(int(nc["index"]))
+
+        with _JOBS_LOCK:
+            job = _JOBS[job_id]
+            # Bỏ chọn các tập cũ đã xong để tập mới nổi bật, giữ nguyên lịch sử clip cũ
+            for old_c in job.get("clips", []):
+                old_c["selected"] = False
+            job["clips"].extend(new_clips)
+            if not job.get("source_video"):
+                job["source_video"] = str(ep_video.resolve())
+                job["video_info"] = info
+            job["status"] = "clips_ready"
+            job["progress"] = 55
+            _save_projects_unlocked()
+
+        _log(job_id, f"✅ Đã thêm {len(new_clips)} clip mới (Tập {', '.join(str(i) for i in new_indices)}) vào dự án!")
+
+        if run_all_steps and new_indices:
+            _run_step3_vietsub(job_id, new_indices)
+            with _JOBS_LOCK:
+                if _JOBS[job_id].get("status") == "error":
+                    return
+            render_cfg = {
+                "aspect_ratio": saved_cfg.get("aspect_ratio", "9:16"),
+                "sub_style": saved_cfg.get("sub_style", "fb_bold_outline"),
+                "burn_subtitles": saved_cfg.get("burn_subtitles", True),
+                "use_translated_sub": saved_cfg.get("enable_translate", True),
+                "enable_tts": saved_cfg.get("enable_tts", True),
+                "tts_engine": saved_cfg.get("tts_engine", "elevenlabs_api"),
+                "elevenlabs_voice": saved_cfg.get("elevenlabs_voice_id", ""),
+                "elevenlabs_model_id": saved_cfg.get("elevenlabs_model_id", "eleven_flash_v2_5"),
+                "auto_role_voices": saved_cfg.get("auto_role_voices", True),
+                "auto_send_telegram_approve": saved_cfg.get("auto_send_telegram_approve", True),
+                "merge_position": saved_cfg.get("merge_position", "none"),
+                "merge_video_path": saved_cfg.get("merge_video_path", ""),
+            }
+            _run_render_pipeline(job_id, new_indices, render_cfg)
+    except (DownloadError, Exception) as exc:  # noqa: BLE001
+        LOGGER.exception("Add episode to job %s failed", job_id)
+        _log(job_id, f"❌ Lỗi thêm tập mới: {exc}", status="error")
+        with _JOBS_LOCK:
+            _JOBS[job_id]["error"] = str(exc)
 
 
 @studio_bp.route("/studio")
@@ -626,6 +740,51 @@ def studio_run_all_steps(job_id: str):
             return jsonify({"detail": "Không tìm thấy project."}), 404
     _executor.submit(_run_full_4steps, job_id)
     return jsonify({"ok": True})
+
+
+@studio_bp.route("/api/studio/jobs/<job_id>/add-episode", methods=["POST"])
+def studio_add_episode(job_id: str):
+    """Dán thêm link video (vd Tập 2, Tập 3...) hoặc upload file .mp4 nối tiếp vào ngay Project này."""
+    with _JOBS_LOCK:
+        if job_id not in _JOBS:
+            return jsonify({"detail": "Không tìm thấy project."}), 404
+
+    video_url = (request.form.get("video_url") or "").strip()
+    video_file = request.files.get("video_file")
+    run_all_steps = str(request.form.get("run_all_steps", "true")).lower() in ("true", "1", "on", "yes")
+    has_upload = bool(video_file and video_file.filename)
+    if not has_upload and not video_url:
+        return jsonify({"detail": "Hãy dán link video tập tiếp theo hoặc chọn file .mp4."}), 400
+
+    saved_video: Optional[Path] = None
+    if has_upload and video_file is not None:
+        saved_video = save_uploaded_file(video_file.stream, video_file.filename or "episode.mp4", INPUT_DIR)
+
+    _executor.submit(
+        _run_add_episode_pipeline,
+        job_id,
+        video_url=video_url,
+        uploaded_video=saved_video,
+        run_all_steps=run_all_steps,
+    )
+    return jsonify({"ok": True})
+
+
+@studio_bp.route("/api/studio/jobs/<job_id>/clips/<int:clip_index>/source")
+def studio_stream_clip_source(job_id: str, clip_index: int):
+    """Stream video gốc của đúng tập chứa clip_index (hỗ trợ nhiều tập trong 1 project)."""
+    with _JOBS_LOCK:
+        job = _JOBS.get(job_id)
+        if not job:
+            return jsonify({"detail": "Không tìm thấy project."}), 404
+        clip = next((c for c in job.get("clips", []) if c["index"] == clip_index), None)
+        src = str((clip or {}).get("source_video") or job.get("source_video") or "")
+    if not src:
+        return jsonify({"detail": "Video gốc chưa sẵn sàng."}), 404
+    path = Path(src)
+    if not path.is_file():
+        return jsonify({"detail": "Không tìm thấy file video gốc."}), 404
+    return send_file(str(path), conditional=True)
 
 
 @studio_bp.route("/api/studio/jobs/<job_id>", methods=["GET", "DELETE"])
