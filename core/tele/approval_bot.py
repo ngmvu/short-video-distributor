@@ -46,6 +46,7 @@ from core.tele import (
     schedule_bot,
     showcase_bot,
     skill_bot,
+    studio_approve_bot,
     system_bot,
     transcribe_bot,
     vibe_bot,
@@ -2812,6 +2813,12 @@ def register_approval_handler(application: Any) -> None:
     )
     application.add_handler(
         CallbackQueryHandler(handle_watermark_callback, pattern=rf"^{watermark_bot.CALLBACK_PREFIX}")
+    )
+    application.add_handler(
+        CallbackQueryHandler(
+            lambda update, context: studio_approve_bot.handle_callback(update.callback_query),
+            pattern=rf"^{studio_approve_bot.CALLBACK_PREFIX}",
+        )
     )
     application.add_handler(
         MessageHandler(filters.VIDEO | filters.ANIMATION | filters.Document.VIDEO, handle_video_message)
