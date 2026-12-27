@@ -188,7 +188,7 @@ def build_clip_voiceover(
     if model_id == "eleven_multilingual_v2":
         model_id = "eleven_flash_v2_5"
 
-    items: list[tuple[int, float, float, str, str, Path]] = []
+    items: list[tuple[int, float, float, str, str, Path, dict]] = []
     for idx, seg in enumerate(clip_segments, start=1):
         txt = (seg.get("dub_text") or seg.get("vi_text") or seg.get("text") or "").strip()
         if not txt:
@@ -198,7 +198,7 @@ def build_clip_voiceover(
             role = "narrator"
         start_s = max(0.0, float(seg["start"]))
         end_s = max(start_s + 0.3, float(seg["end"]))
-        items.append((idx, start_s, end_s, txt, role, work_dir / f"line_{idx:03d}.mp3"))
+        items.append((idx, start_s, end_s, txt, role, work_dir / f"line_{idx:03d}.mp3", seg))
 
     if not items:
         return None
@@ -208,7 +208,7 @@ def build_clip_voiceover(
         engine = "elevenlabs_api"
 
     if log_cb:
-        counts = Counter(r for _, _, _, _, r, _ in items)
+        counts = Counter(r for _, _, _, _, r, _, _ in items)
         summary = ", ".join(f"{r}×{n}" for r, n in counts.most_common())
         log_cb(
             f"🎙️ ElevenLabs [{engine} | {model_id}] — "
@@ -226,7 +226,7 @@ def build_clip_voiceover(
                 "text": txt,
                 "output_path": str(raw_mp3.resolve()),
             }
-            for idx, _s, _e, txt, role, raw_mp3 in items
+            for idx, _s, _e, txt, role, raw_mp3, _seg in items
         ]
         mcp_files = _synth_clip_via_elevenlabs_mcp(spec, work_dir, model_id=model_id, log_cb=log_cb)
         if not mcp_files:
@@ -235,7 +235,7 @@ def build_clip_voiceover(
         raise RuntimeError("Thiếu ELEVENLABS_API_KEY trong file .env để chạy thuyết minh ElevenLabs.")
 
     rendered_lines: list[tuple[float, Path]] = []
-    for idx, start_s, end_s, txt, role, raw_mp3 in items:
+    for idx, start_s, end_s, txt, role, raw_mp3, seg_ref in items:
         fit_wav = work_dir / f"line_{idx:03d}.wav"
         src_audio = mcp_files.get(idx)
         if src_audio is None:
@@ -246,6 +246,8 @@ def build_clip_voiceover(
 
         pitch_factor = ELEVENLABS_ROLE_PITCH.get(role, 1.0) if auto_role else 1.0
         _fit_tempo_and_pitch(src_audio, fit_wav, target_dur=end_s - start_s, pitch_factor=pitch_factor)
+        # Lưu lại thời lượng đọc thực tế để phụ đề Karaoke highlight khớp từng chữ
+        seg_ref["_tts_duration"] = round(_probe_duration(fit_wav), 3)
         rendered_lines.append((start_s, fit_wav))
 
     if not rendered_lines:
