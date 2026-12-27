@@ -61,6 +61,7 @@ PROMPTS = {
 }
 PROMPT_TAIL = (
     "📎 Gửi video vào đây (dạng video hoặc file, tối đa 1 GB),\n"
+    "dán <b>link video Facebook / TikTok / YouTube</b> (bot tự tải về rồi xử lý),\n"
     "hoặc gửi tên / đường dẫn file trong <code>storage/downloads</code>.\n"
     "Bấm ✅ Xong khi không cần nữa."
 )
@@ -171,16 +172,24 @@ def _video_attachment(message: Any) -> Any | None:
 
 
 async def handle_text(message: Any, text: str) -> bool:
-    """While waiting: a pasted file name/path. Returns True when the message was consumed."""
+    """While waiting: a pasted FB/TT/YT link or file name/path. Returns True when consumed."""
     if not is_waiting(message.chat_id):
         return False
+    from core.link_transcriber import extract_video_links
+
+    links = extract_video_links(text or "")[0]
+    if links:
+        mode = mode_of(message.chat_id)
+        for url in links[:3]:
+            start_job(message, source_url=url, mode=mode)
+        return True
     path = resolve_local_video(text)
     if path is None:
         await message.reply_text(
-            "⚠️ Không thấy file video đó trong <code>storage/</code>. Gửi video trực tiếp, "
-            "hoặc gửi đúng tên file (vd: <code>abc-scene3.mp4</code>).",
+            "⚠️ Không thấy link video (Facebook / TikTok / YouTube) hoặc file video đó trong <code>storage/</code>.\n"
+            "Hãy gửi video trực tiếp, dán link Facebook/TikTok/YouTube, hoặc gửi đúng tên file (vd: <code>abc-scene3.mp4</code>).",
             parse_mode=ParseMode.HTML,
-            reply_markup=_done_markup(),
+            reply_markup=_done_markup(mode_of(message.chat_id)),
         )
         return True
     start_job(message, local_path=path, mode=mode_of(message.chat_id))
@@ -232,13 +241,21 @@ async def handle_video(message: Any, force: bool = False, mode: str | None = Non
 
 
 async def handle_command(message: Any, args: list[str], mode: str = "remove") -> None:
-    """/xoalogo or /chelogo [file] — with a file: run now; replying to a video: run on it;
-    else open the mode."""
+    """/xoalogo, /chelogo, /chedangky, /chuyen916, /chuyen169, /doikhung [file hoặc link FB/TT/YT]."""
     if args:
-        path = resolve_local_video(" ".join(args))
+        raw_arg = " ".join(args)
+        from core.link_transcriber import extract_video_links
+
+        links = extract_video_links(raw_arg)[0]
+        if links:
+            for url in links[:3]:
+                start_job(message, source_url=url, mode=mode)
+            return
+        path = resolve_local_video(raw_arg)
         if path is None:
             await message.reply_text(
-                "⚠️ Không thấy file video đó trong <code>storage/</code>.", parse_mode=ParseMode.HTML
+                "⚠️ Không thấy link video hoặc file video đó trong <code>storage/</code>.",
+                parse_mode=ParseMode.HTML,
             )
             return
         start_job(message, local_path=path, mode=mode)
@@ -247,6 +264,14 @@ async def handle_command(message: Any, args: list[str], mode: str = "remove") ->
     if _video_attachment(reply) is not None:
         await handle_video(reply, force=True, mode=mode)
         return
+    if reply is not None:
+        reply_text = str(getattr(reply, "text", "") or getattr(reply, "caption", "") or "")
+        from core.link_transcriber import extract_video_links
+
+        reply_links = extract_video_links(reply_text)[0]
+        if reply_links:
+            start_job(message, source_url=reply_links[0], mode=mode)
+            return
     await start_mode(message, mode)
 
 
@@ -255,11 +280,12 @@ def start_job(
     *,
     local_path: Path | None = None,
     attachment: Any = None,
+    source_url: str | None = None,
     markup_for: Callable[[Path], InlineKeyboardMarkup | None] | None = None,
     mode: str = "remove",
 ) -> None:
-    """Run the removal (or sticker cover) in the background; `markup_for(output)` adds buttons."""
-    task = asyncio.create_task(_run_and_reply(message, local_path, attachment, markup_for, mode))
+    """Run the job in the background; `markup_for(output)` adds buttons."""
+    task = asyncio.create_task(_run_and_reply(message, local_path, attachment, source_url, markup_for, mode))
     _background_tasks.add(task)
     task.add_done_callback(_background_tasks.discard)
 
@@ -268,6 +294,7 @@ async def _run_and_reply(
     message: Any,
     local_path: Path | None,
     attachment: Any,
+    source_url: str | None,
     markup_for: Callable[[Path], InlineKeyboardMarkup | None] | None = None,
     mode: str = "remove",
 ) -> None:
@@ -296,7 +323,20 @@ async def _run_and_reply(
     status = await message.reply_text(f"⏳ Đang {verb}…{queued}")
     async with _job_lock:
         try:
-            if local_path is None:
+            if local_path is None and source_url:
+                from core.link_transcriber import PLATFORM_LABELS, TranscribeError, download_video, video_platform
+
+                label = PLATFORM_LABELS.get(video_platform(source_url) or "", "video")
+                await _edit(
+                    status,
+                    f"⏳ Đang tải video {label} từ link…\n<code>{html.escape(source_url[:200])}</code>",
+                )
+                try:
+                    local_path, _info = await asyncio.to_thread(download_video, source_url, DOWNLOADS_DIR)
+                except TranscribeError as exc:
+                    raise WatermarkError(str(exc)) from exc
+                await _edit(status, f"⏳ Đã tải <code>{html.escape(local_path.name)}</code> — đang {verb}…")
+            elif local_path is None:
                 raw_name = str(getattr(attachment, "file_name", "") or "").strip()
                 matched_local = resolve_local_video(raw_name) if raw_name else None
                 if matched_local is not None:
