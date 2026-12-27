@@ -1,6 +1,7 @@
 """Flask Blueprint cho FB Clip Studio (/studio và /api/studio/*), chạy nền bằng ThreadPoolExecutor."""
 from __future__ import annotations
 
+import json
 import logging
 import os
 import secrets
@@ -16,7 +17,7 @@ from flask import Blueprint, jsonify, render_template, request, send_file, sessi
 
 from core import antigravity_bridge as ag
 from core.config import STORAGE_DIR
-from core.studio.clip_planner import plan_clips
+from core.studio.clip_planner import generate_clip_caption, plan_clips
 from core.studio.config import STUDIO_CONFIG_FILE, load_studio_config, save_studio_config
 from core.studio.downloader import DownloadError, download_from_url, save_uploaded_file
 from core.studio.transcriber import detect_whisper_device, transcribe_video, write_srt
@@ -29,6 +30,7 @@ LOGGER = logging.getLogger("short_video_distributor.studio")
 INPUT_DIR = STORAGE_DIR / "input"
 TEMP_DIR = STORAGE_DIR / "temp"
 OUTPUT_DIR = STORAGE_DIR / "output"
+PROJECTS_FILE = STORAGE_DIR / "studio_projects.json"
 for _d in (INPUT_DIR, TEMP_DIR, OUTPUT_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 
@@ -36,6 +38,47 @@ studio_bp = Blueprint("studio", __name__)
 _executor = ThreadPoolExecutor(max_workers=2)
 _JOBS: dict[str, dict[str, Any]] = {}
 _JOBS_LOCK = threading.Lock()
+
+
+def _save_projects_unlocked() -> None:
+    """Lưu danh sách project ra storage/studio_projects.json (gọi khi đã giữ _JOBS_LOCK)."""
+    try:
+        tmp = PROJECTS_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(_JOBS, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, PROJECTS_FILE)
+    except Exception:
+        LOGGER.exception("Failed to save studio projects to %s", PROJECTS_FILE)
+
+
+def _load_projects() -> None:
+    """Nạp lịch sử project từ storage/studio_projects.json khi khởi động."""
+    if not PROJECTS_FILE.is_file():
+        return
+    try:
+        data = json.loads(PROJECTS_FILE.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return
+        for jid, job in data.items():
+            if not isinstance(job, dict):
+                continue
+            # Nếu server tắt ngang khi đang chạy, chuyển trạng thái running sang trạng thái an toàn
+            stages = job.get("stages") or {}
+            for k, v in list(stages.items()):
+                if v == "running":
+                    stages[k] = "error"
+            if job.get("status") in ("queued", "downloading", "selecting", "translating", "rendering"):
+                job["status"] = "error"
+            # Kiểm tra lại file đã xuất còn tồn tại không
+            for clip in job.get("clips") or []:
+                fname = clip.get("filename")
+                if fname and not (OUTPUT_DIR / jid / Path(fname).name).is_file():
+                    clip["rendered"] = False
+            _JOBS[jid] = job
+    except Exception:
+        LOGGER.exception("Failed to load studio projects from %s", PROJECTS_FILE)
+
+
+_load_projects()
 
 
 def check_environment() -> dict[str, Any]:
@@ -59,13 +102,33 @@ def _log(job_id: str, msg: str, progress: Optional[int] = None, status: Optional
         if not job:
             return
         job["logs"].append(f"[{stamp}] {msg}")
+        job["updated_at"] = int(time.time())
         if progress is not None:
             job["progress"] = progress
         if status is not None:
             job["status"] = status
+        if status in ("downloaded", "clips_ready", "vietsub_ready", "ready", "done", "error"):
+            _save_projects_unlocked()
 
 
-def _run_analysis_pipeline(job_id: str) -> None:
+def _set_stage(job_id: str, stage_key: str, state: str, step_num: Optional[int] = None) -> None:
+    with _JOBS_LOCK:
+        job = _JOBS.get(job_id)
+        if not job:
+            return
+        stages = job.setdefault(
+            "stages",
+            {"download": "pending", "select_clips": "pending", "vietsub": "pending", "dub_export": "pending"},
+        )
+        stages[stage_key] = state
+        job["updated_at"] = int(time.time())
+        if step_num is not None:
+            job["current_step"] = step_num
+        _save_projects_unlocked()
+
+
+def _run_step1_download(job_id: str) -> None:
+    """Quy trình 1: Tải video về (hoặc đọc file upload) và lấy thông tin video gốc."""
     with _JOBS_LOCK:
         job = _JOBS[job_id]
         cfg = dict(job["config"])
@@ -74,11 +137,12 @@ def _run_analysis_pipeline(job_id: str) -> None:
     job_out = OUTPUT_DIR / job_id
     job_temp.mkdir(parents=True, exist_ok=True)
     job_out.mkdir(parents=True, exist_ok=True)
+    _set_stage(job_id, "download", "running", step_num=1)
 
     try:
         video_path = Path(job["source_video"]) if job.get("source_video") else None
         if video_path is None:
-            _log(job_id, "Bắt đầu tải video từ link qua yt-dlp...", progress=10, status="downloading")
+            _log(job_id, "[Bước 1/4] Bắt đầu tải video từ link qua yt-dlp...", progress=25, status="downloading")
             cookie_file = Path(cfg["cookies_file"]) if cfg.get("cookies_file") else None
             video_path, dl_meta = download_from_url(
                 cfg["video_url"],
@@ -90,53 +154,148 @@ def _run_analysis_pipeline(job_id: str) -> None:
             with _JOBS_LOCK:
                 job["source_video"] = str(video_path)
                 job["title"] = dl_meta.get("title") or video_path.stem
+        else:
+            _log(job_id, f"[Bước 1/4] Đã nhận file tải lên: {video_path.name}", progress=50, status="downloading")
 
         info = probe_video_info(video_path)
+        with _JOBS_LOCK:
+            job["video_info"] = info
+            job["status"] = "downloaded"
+            job["progress"] = 100
+        _set_stage(job_id, "download", "done", step_num=1)
         _log(
             job_id,
-            f"Video nguồn: {video_path.name} ({info['width']}x{info['height']}, {info['duration']:.1f}s)",
-            progress=25,
+            f"✅ [Bước 1/4] Hoàn tất tải về: {video_path.name} ({info['width']}x{info['height']}, {info['duration']:.1f}s). "
+            "Hãy bấm Bước 2 để phân tích & chọn phân đoạn hay nhất.",
         )
+    except (DownloadError, Exception) as exc:  # noqa: BLE001
+        LOGGER.exception("Studio step 1 download job %s failed", job_id)
+        _set_stage(job_id, "download", "error", step_num=1)
+        _log(job_id, f"❌ [Bước 1/4] Lỗi tải video: {exc}", status="error")
+        with _JOBS_LOCK:
+            _JOBS[job_id]["error"] = str(exc)
 
-        _log(job_id, "Bắt đầu tách audio & chạy faster-whisper...", progress=35, status="transcribing")
+
+def _run_step2_select_clips(job_id: str, whisper_model: str, duration_preset: str) -> None:
+    """Quy trình 2: Tách lời thoại Whisper & Smart Split chọn phân đoạn hay nhất."""
+    with _JOBS_LOCK:
+        job = _JOBS[job_id]
+        source_video = Path(job["source_video"])
+        info = dict(job.get("video_info") or {})
+
+    job_temp = TEMP_DIR / job_id
+    job_temp.mkdir(parents=True, exist_ok=True)
+    target_min, target_max = (180.0, 300.0) if duration_preset == "180-300" else (60.0, 90.0)
+    _set_stage(job_id, "select_clips", "running", step_num=2)
+
+    try:
+        if not info.get("duration"):
+            info = probe_video_info(source_video)
+        _log(job_id, f"[Bước 2/4] Bắt đầu tách audio & chạy faster-whisper ({whisper_model})...", progress=25, status="selecting")
         segments, srt_path, w_meta = transcribe_video(
-            video_path,
+            source_video,
             job_temp,
-            model_size=cfg.get("whisper_model", "small"),
+            model_size=whisper_model,
             log_cb=lambda m: _log(job_id, m),
         )
         with _JOBS_LOCK:
             job["whisper_meta"] = w_meta
             job["original_srt"] = srt_path.name
 
-        if cfg.get("enable_translate"):
-            _log(job_id, "Đang dịch Vietsub theo văn phong hài/hoạt hình...", progress=62, status="translating")
-            segments = translate_segments(segments, log_cb=lambda m: _log(job_id, m))
-            write_srt(segments, job_temp / "vietsub.srt", text_key="vi_text")
-
-        _log(job_id, "Đang phân tích Smart Split & sinh caption Fanpage...", progress=82, status="planning")
+        _log(job_id, "[Bước 2/4] Đang chạy Smart Split & chấm điểm tìm phân đoạn hay nhất...", progress=78, status="selecting")
         clips = plan_clips(
             segments,
-            total_duration=info["duration"] or w_meta.get("duration", 0.0),
-            target_min=float(cfg.get("target_min", 60)),
-            target_max=float(cfg.get("target_max", 90)),
-            generate_llm_captions=llm_is_configured(),
+            total_duration=info.get("duration") or w_meta.get("duration", 0.0),
+            target_min=target_min,
+            target_max=target_max,
+            generate_llm_captions=False,
             log_cb=lambda m: _log(job_id, m),
         )
 
+        # Đánh dấu phân đoạn có điểm cao nhất và tự động chọn nó
+        if clips:
+            best_score = max(int(c.get("score", 0)) for c in clips)
+            best_marked = False
+            for c in clips:
+                is_best = (int(c.get("score", 0)) == best_score) and not best_marked
+                if is_best:
+                    best_marked = True
+                c["is_best"] = is_best
+                c["selected"] = is_best
+                c["vietsub_done"] = False
+
         with _JOBS_LOCK:
             job["clips"] = clips
-            job["status"] = "ready"
+            job["status"] = "clips_ready"
             job["progress"] = 100
-        _log(job_id, f"✅ Hoàn tất phân tích! Chia được {len(clips)} clip. Bạn có thể sửa sub/caption rồi bấm Xuất clip.")
-    except (DownloadError, Exception) as exc:  # noqa: BLE001
-        LOGGER.exception("Studio analysis job %s failed", job_id)
-        _log(job_id, f"❌ Lỗi: {exc}", status="error")
+        _set_stage(job_id, "select_clips", "done", step_num=2)
+        _log(
+            job_id,
+            f"✅ [Bước 2/4] Đã tìm thấy {len(clips)} phân đoạn và tự chọn phân đoạn hay nhất! "
+            "Bạn có thể xem trước video gốc, tick chọn phân đoạn muốn làm rồi bấm Bước 3 (Vietsub).",
+        )
+    except Exception as exc:  # noqa: BLE001
+        LOGGER.exception("Studio step 2 select_clips job %s failed", job_id)
+        _set_stage(job_id, "select_clips", "error", step_num=2)
+        _log(job_id, f"❌ [Bước 2/4] Lỗi phân tích phân đoạn: {exc}", status="error")
+        with _JOBS_LOCK:
+            _JOBS[job_id]["error"] = str(exc)
+
+
+def _run_step3_vietsub(job_id: str, clip_indices: list[int]) -> None:
+    """Quy trình 3: Dịch Vietsub, viết lời lồng tiếng tự nhiên & sinh Caption cho các phân đoạn đã chọn."""
+    with _JOBS_LOCK:
+        job = _JOBS[job_id]
+        clips = [dict(c) for c in job.get("clips", [])]
+
+    job_temp = TEMP_DIR / job_id
+    job_temp.mkdir(parents=True, exist_ok=True)
+    targets = [c for c in clips if c["index"] in clip_indices] if clip_indices else [c for c in clips if c.get("selected")]
+    if not targets:
+        targets = clips[:1]
+    if not targets:
+        _log(job_id, "⚠️ Chưa có phân đoạn nào để chạy Vietsub.", status="clips_ready")
+        return
+
+    _set_stage(job_id, "vietsub", "running", step_num=3)
+    try:
+        _log(job_id, f"[Bước 3/4] Bắt đầu dịch Vietsub & lời lồng tiếng cho {len(targets)} phân đoạn...", progress=15, status="translating")
+        for idx_pos, clip in enumerate(targets, start=1):
+            c_idx = clip["index"]
+            segs = [dict(s) for s in (clip.get("segments") or [])]
+            if segs:
+                _log(job_id, f"Clip #{c_idx}: đang dịch {len(segs)} câu thoại sang tiếng Việt tự nhiên...")
+                translated = translate_segments(segs, log_cb=lambda m: _log(job_id, m))
+                write_srt(translated, job_temp / f"clip_{c_idx:02d}_vietsub.srt", text_key="vi_text")
+            else:
+                translated = []
+
+            caption = generate_clip_caption(c_idx, translated, use_llm=llm_is_configured())
+            pct = 15 + int((idx_pos / len(targets)) * 85)
+            with _JOBS_LOCK:
+                for orig in _JOBS[job_id]["clips"]:
+                    if orig["index"] == c_idx:
+                        orig["segments"] = translated
+                        orig["caption"] = caption
+                        orig["vietsub_done"] = True
+                        orig["selected"] = True
+            _log(job_id, f"✅ Clip #{c_idx}: đã xong Vietsub & lời lồng tiếng!", progress=pct)
+
+        with _JOBS_LOCK:
+            _JOBS[job_id]["status"] = "vietsub_ready"
+            _JOBS[job_id]["progress"] = 100
+        _set_stage(job_id, "vietsub", "done", step_num=3)
+        _log(job_id, "✅ [Bước 3/4] Hoàn tất Vietsub! Bạn có thể sửa nhanh phụ đề/lời thoại rồi bấm Bước 4 (Thuyết minh & Xuất).")
+    except Exception as exc:  # noqa: BLE001
+        LOGGER.exception("Studio step 3 vietsub job %s failed", job_id)
+        _set_stage(job_id, "vietsub", "error", step_num=3)
+        _log(job_id, f"❌ [Bước 3/4] Lỗi dịch Vietsub: {exc}", status="error")
         with _JOBS_LOCK:
             _JOBS[job_id]["error"] = str(exc)
 
 
 def _run_render_pipeline(job_id: str, clip_indices: list[int], render_cfg: dict) -> None:
+    """Quy trình 4: Thuyết minh (TTS + Ducking) & Xuất video (.mp4)."""
     with _JOBS_LOCK:
         job = _JOBS[job_id]
         source_video = Path(job["source_video"])
@@ -146,13 +305,16 @@ def _run_render_pipeline(job_id: str, clip_indices: list[int], render_cfg: dict)
     job_out = OUTPUT_DIR / job_id
     job_out.mkdir(parents=True, exist_ok=True)
 
-    targets = [c for c in clips if c["index"] in clip_indices] if clip_indices else clips
+    targets = [c for c in clips if c["index"] in clip_indices] if clip_indices else [c for c in clips if c.get("selected")]
     if not targets:
-        _log(job_id, "⚠️ Không có clip nào được chọn để xuất.", status="ready")
+        targets = clips
+    if not targets:
+        _log(job_id, "⚠️ Không có clip nào được chọn để thuyết minh & xuất.", status="vietsub_ready")
         return
 
+    _set_stage(job_id, "dub_export", "running", step_num=4)
     try:
-        _log(job_id, f"Bắt đầu xuất {len(targets)} clip...", progress=10, status="rendering")
+        _log(job_id, f"[Bước 4/4] Bắt đầu thuyết minh & xuất {len(targets)} clip...", progress=10, status="rendering")
         for idx_pos, clip in enumerate(targets, start=1):
             c_idx = clip["index"]
             c_work = job_temp / f"clip_{c_idx:02d}"
@@ -169,6 +331,8 @@ def _run_render_pipeline(job_id: str, clip_indices: list[int], render_cfg: dict)
                     voice=render_cfg.get("tts_voice", "vi-VN-HoaiMyNeural"),
                     tts_engine=tts_engine,
                     elevenlabs_voice=str(render_cfg.get("elevenlabs_voice") or ""),
+                    elevenlabs_model_id=str(render_cfg.get("elevenlabs_model_id") or ""),
+                    auto_role_voices=render_cfg.get("auto_role_voices"),
                     use_elevenlabs=bool(render_cfg.get("use_elevenlabs", False)),
                     log_cb=lambda m: _log(job_id, m),
                 )
@@ -202,12 +366,15 @@ def _run_render_pipeline(job_id: str, clip_indices: list[int], render_cfg: dict)
                     if orig["index"] == c_idx:
                         orig["rendered"] = True
                         orig["size_mb"] = size_mb
+                        orig["rendered_at"] = int(time.time())
             _log(job_id, f"✅ Đã xuất xong {clip['filename']} ({size_mb} MB)", progress=pct)
 
-        _log(job_id, "🎉 Hoàn tất xuất tất cả clip đã chọn!", progress=100, status="done")
+        _set_stage(job_id, "dub_export", "done", step_num=4)
+        _log(job_id, "🎉 [Bước 4/4] Hoàn tất thuyết minh & xuất tất cả clip đã chọn!", progress=100, status="done")
     except Exception as exc:  # noqa: BLE001
         LOGGER.exception("Studio render job %s failed", job_id)
-        _log(job_id, f"❌ Lỗi render: {exc}", status="error")
+        _set_stage(job_id, "dub_export", "error", step_num=4)
+        _log(job_id, f"❌ [Bước 4/4] Lỗi thuyết minh/render: {exc}", status="error")
         with _JOBS_LOCK:
             _JOBS[job_id]["error"] = str(exc)
 
@@ -250,19 +417,55 @@ def studio_sync_bridge():
     return jsonify({"ok": bool(res.get("saved") or bridge_is_ready()), "message": res.get("message", ""), "env": check_environment()})
 
 
-@studio_bp.route("/api/studio/jobs", methods=["POST"])
-def studio_create_job():
+@studio_bp.route("/api/studio/jobs", methods=["GET", "POST"])
+def studio_jobs_collection():
+    if request.method == "GET":
+        with _JOBS_LOCK:
+            items = list(_JOBS.values())
+        items.sort(key=lambda x: int(x.get("created_at") or 0), reverse=True)
+        summaries = []
+        for j in items:
+            clips = j.get("clips") or []
+            rendered_clips = [c for c in clips if c.get("rendered")]
+            first_rendered = rendered_clips[0] if rendered_clips else None
+            summaries.append({
+                "job_id": j.get("job_id"),
+                "title": j.get("title") or "Untitled Project",
+                "status": j.get("status") or "queued",
+                "current_step": j.get("current_step") or 1,
+                "stages": j.get("stages") or {},
+                "progress": j.get("progress") or 0,
+                "created_at": j.get("created_at") or 0,
+                "updated_at": j.get("updated_at") or 0,
+                "has_source": bool(j.get("source_video") and Path(str(j.get("source_video"))).is_file()),
+                "video_info": j.get("video_info") or {},
+                "clip_count": len(clips),
+                "rendered_count": len(rendered_clips),
+                "first_rendered_filename": first_rendered.get("filename") if first_rendered else "",
+                "first_rendered_at": first_rendered.get("rendered_at") if first_rendered else 0,
+                "first_clip_start": first_rendered.get("start") if first_rendered else (clips[0].get("start") if clips else 0),
+                "first_clip_end": first_rendered.get("end") if first_rendered else (clips[0].get("end") if clips else 0),
+            })
+        return jsonify({"ok": True, "projects": summaries})
+
     env = check_environment()
     if not env["ffmpeg"]:
         return jsonify({"detail": "Thiếu FFmpeg trên PATH. Hãy cài đặt FFmpeg trước."}), 400
 
+    saved_cfg = load_studio_config()
     video_file = request.files.get("video_file")
     cookies_file = request.files.get("cookies_file")
+    project_name = (request.form.get("project_name") or "").strip()
     video_url = (request.form.get("video_url") or "").strip()
-    cookie_browser = (request.form.get("cookie_browser") or "").strip()
-    whisper_model = (request.form.get("whisper_model") or "small").strip()
-    duration_preset = (request.form.get("duration_preset") or "60-90").strip()
-    enable_translate = str(request.form.get("enable_translate", "true")).lower() in ("true", "1", "on", "yes")
+    cookie_browser = (request.form.get("cookie_browser") or saved_cfg.get("cookie_browser") or "").strip()
+    whisper_model = (request.form.get("whisper_model") or saved_cfg.get("whisper_model") or "small").strip()
+    duration_preset = (request.form.get("duration_preset") or saved_cfg.get("duration_preset") or "60-90").strip()
+    raw_translate = request.form.get("enable_translate")
+    enable_translate = (
+        str(raw_translate).lower() in ("true", "1", "on", "yes")
+        if raw_translate is not None
+        else bool(saved_cfg.get("enable_translate", True))
+    )
 
     has_upload = bool(video_file and video_file.filename)
     if not has_upload and not video_url:
@@ -273,10 +476,11 @@ def studio_create_job():
     job_temp.mkdir(parents=True, exist_ok=True)
 
     saved_video: Optional[Path] = None
-    title = video_url[:80]
+    title = project_name or video_url[:80]
     if has_upload and video_file is not None:
         saved_video = save_uploaded_file(video_file.stream, video_file.filename or "upload.mp4", INPUT_DIR)
-        title = saved_video.stem
+        if not project_name:
+            title = saved_video.stem
 
     saved_cookie: Optional[Path] = None
     if cookies_file and cookies_file.filename:
@@ -284,39 +488,97 @@ def studio_create_job():
         cookies_file.save(str(saved_cookie))
 
     target_min, target_max = (180.0, 300.0) if duration_preset == "180-300" else (60.0, 90.0)
+    now_ts = int(time.time())
 
     with _JOBS_LOCK:
         _JOBS[job_id] = {
             "job_id": job_id,
             "title": title,
+            "created_at": now_ts,
+            "updated_at": now_ts,
             "status": "queued",
+            "current_step": 1,
+            "stages": {
+                "download": "pending",
+                "select_clips": "pending",
+                "vietsub": "pending",
+                "dub_export": "pending",
+            },
             "progress": 5,
             "error": "",
             "source_video": str(saved_video) if saved_video else "",
+            "video_info": {},
             "clips": [],
-            "logs": [f"[{time.strftime('%H:%M:%S')}] Đã khởi tạo job {job_id}."],
+            "logs": [f"[{time.strftime('%H:%M:%S')}] Đã khởi tạo project {job_id} — Quy trình 1: Tải video về."],
             "config": {
                 "video_url": video_url,
                 "cookie_browser": cookie_browser,
                 "cookies_file": str(saved_cookie) if saved_cookie else "",
                 "whisper_model": whisper_model,
+                "duration_preset": duration_preset,
                 "target_min": target_min,
                 "target_max": target_max,
                 "enable_translate": enable_translate,
             },
         }
+        _save_projects_unlocked()
 
-    _executor.submit(_run_analysis_pipeline, job_id)
+    _executor.submit(_run_step1_download, job_id)
     return jsonify({"job_id": job_id})
 
 
-@studio_bp.route("/api/studio/jobs/<job_id>")
-def studio_get_job(job_id: str):
+@studio_bp.route("/api/studio/jobs/<job_id>", methods=["GET", "DELETE"])
+def studio_job_item(job_id: str):
+    if request.method == "DELETE":
+        with _JOBS_LOCK:
+            job = _JOBS.pop(job_id, None)
+            if not job:
+                return jsonify({"detail": "Không tìm thấy project."}), 404
+            _save_projects_unlocked()
+        shutil.rmtree(TEMP_DIR / job_id, ignore_errors=True)
+        shutil.rmtree(OUTPUT_DIR / job_id, ignore_errors=True)
+        return jsonify({"ok": True})
+
     with _JOBS_LOCK:
         job = _JOBS.get(job_id)
         if not job:
-            return jsonify({"detail": "Không tìm thấy job."}), 404
+            return jsonify({"detail": "Không tìm thấy project."}), 404
         return jsonify(job)
+
+
+@studio_bp.route("/api/studio/jobs/<job_id>/split", methods=["POST"])
+def studio_step2_split(job_id: str):
+    """Quy trình 2: Chạy Whisper + Smart Split để tìm & chọn phân đoạn hay nhất."""
+    payload = request.get_json(silent=True) or {}
+    saved_cfg = load_studio_config()
+    with _JOBS_LOCK:
+        job = _JOBS.get(job_id)
+        if not job or not job.get("source_video"):
+            return jsonify({"detail": "Chưa có video gốc. Hãy hoàn tất Bước 1 (Tải về) trước."}), 400
+        whisper_model = str(payload.get("whisper_model") or saved_cfg.get("whisper_model") or job["config"].get("whisper_model") or "small").strip()
+        duration_preset = str(payload.get("duration_preset") or saved_cfg.get("duration_preset") or job["config"].get("duration_preset") or "60-90").strip()
+        job["config"]["whisper_model"] = whisper_model
+        job["config"]["duration_preset"] = duration_preset
+        _save_projects_unlocked()
+    _executor.submit(_run_step2_select_clips, job_id, whisper_model, duration_preset)
+    return jsonify({"ok": True})
+
+
+@studio_bp.route("/api/studio/jobs/<job_id>/vietsub", methods=["POST"])
+def studio_step3_vietsub(job_id: str):
+    """Quy trình 3: Chạy Vietsub & viết lời thoại lồng tiếng cho các phân đoạn đã chọn."""
+    payload = request.get_json(silent=True) or {}
+    with _JOBS_LOCK:
+        job = _JOBS.get(job_id)
+        if not job or not job.get("clips"):
+            return jsonify({"detail": "Chưa có phân đoạn nào. Hãy chạy Bước 2 (Chọn phân đoạn hay nhất) trước."}), 400
+        clip_indices = [int(x) for x in (payload.get("clip_indices") or [])]
+        if clip_indices:
+            for c in job["clips"]:
+                c["selected"] = c["index"] in clip_indices
+        _save_projects_unlocked()
+    _executor.submit(_run_step3_vietsub, job_id, clip_indices)
+    return jsonify({"ok": True})
 
 
 @studio_bp.route("/api/studio/jobs/<job_id>/clips/<int:clip_index>", methods=["PUT"])
@@ -328,9 +590,13 @@ def studio_update_clip(job_id: str, clip_index: int):
             return jsonify({"detail": "Không tìm thấy job."}), 404
         for clip in job["clips"]:
             if clip["index"] == clip_index:
-                clip["caption"] = str(payload.get("caption") or "")
+                if "caption" in payload:
+                    clip["caption"] = str(payload.get("caption") or "")
+                if "selected" in payload:
+                    clip["selected"] = bool(payload.get("selected"))
                 if isinstance(payload.get("segments"), list):
                     clip["segments"] = payload["segments"]
+                _save_projects_unlocked()
                 return jsonify({"ok": True})
     return jsonify({"detail": "Không tìm thấy clip."}), 404
 
@@ -338,13 +604,51 @@ def studio_update_clip(job_id: str, clip_index: int):
 @studio_bp.route("/api/studio/jobs/<job_id>/render", methods=["POST"])
 def studio_start_render(job_id: str):
     payload = request.get_json(silent=True) or {}
+    saved_cfg = load_studio_config()
     with _JOBS_LOCK:
         job = _JOBS.get(job_id)
         if not job or not job.get("clips"):
             return jsonify({"detail": "Job chưa sẵn sàng để render."}), 400
+    merged = {
+        "aspect_ratio": payload.get("aspect_ratio") or saved_cfg.get("aspect_ratio", "9:16"),
+        "sub_style": payload.get("sub_style") or saved_cfg.get("sub_style", "fb_bold_outline"),
+        "burn_subtitles": payload.get("burn_subtitles") if "burn_subtitles" in payload else saved_cfg.get("burn_subtitles", True),
+        "use_translated_sub": payload.get("use_translated_sub") if "use_translated_sub" in payload else saved_cfg.get("enable_translate", True),
+        "enable_tts": payload.get("enable_tts") if "enable_tts" in payload else saved_cfg.get("enable_tts", True),
+        "tts_engine": payload.get("tts_engine") or saved_cfg.get("tts_engine", "elevenlabs_api"),
+        "tts_voice": payload.get("tts_voice") or saved_cfg.get("tts_voice", "vi-VN-HoaiMyNeural"),
+        "elevenlabs_voice": payload.get("elevenlabs_voice") if "elevenlabs_voice" in payload else saved_cfg.get("elevenlabs_voice_id", ""),
+        "elevenlabs_model_id": payload.get("elevenlabs_model_id") or saved_cfg.get("elevenlabs_model_id", "eleven_flash_v2_5"),
+        "auto_role_voices": payload.get("auto_role_voices") if "auto_role_voices" in payload else saved_cfg.get("auto_role_voices", True),
+        "use_elevenlabs": payload.get("use_elevenlabs") if "use_elevenlabs" in payload else (saved_cfg.get("tts_engine", "elevenlabs_api") != "edge_tts"),
+    }
     clip_indices = [int(x) for x in (payload.get("clip_indices") or [])]
-    _executor.submit(_run_render_pipeline, job_id, clip_indices, payload)
+    _executor.submit(_run_render_pipeline, job_id, clip_indices, merged)
     return jsonify({"ok": True})
+
+
+@studio_bp.route("/api/studio/jobs/<job_id>/source")
+def studio_stream_source(job_id: str):
+    """Stream video gốc (trước khi xuất) để xem trước trong trình duyệt."""
+    with _JOBS_LOCK:
+        job = _JOBS.get(job_id)
+        src = str(job.get("source_video") or "") if job else ""
+    if not src:
+        return jsonify({"detail": "Video gốc chưa sẵn sàng."}), 404
+    target = Path(src).resolve()
+    if not target.is_file():
+        return jsonify({"detail": "File video gốc không tồn tại."}), 404
+    return send_file(str(target), conditional=True)
+
+
+@studio_bp.route("/api/studio/jobs/<job_id>/preview/<filename>")
+def studio_preview_output(job_id: str, filename: str):
+    """Stream video thành phẩm (sau khi xuất) để xem trước trực tiếp."""
+    safe_name = Path(filename).name
+    target = (OUTPUT_DIR / job_id / safe_name).resolve()
+    if target.parent != (OUTPUT_DIR / job_id).resolve() or not target.is_file():
+        return jsonify({"detail": "File chưa tồn tại."}), 404
+    return send_file(str(target), conditional=True)
 
 
 @studio_bp.route("/api/studio/jobs/<job_id>/download/<filename>")

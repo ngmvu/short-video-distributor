@@ -13,6 +13,14 @@ from core.config import STORAGE_DIR
 STUDIO_CONFIG_FILE = STORAGE_DIR / "studio_config.json"
 _LOCK = threading.Lock()
 
+DEFAULT_ELEVENLABS_VOICES: dict[str, str] = {
+    "male": "TX3LPaxmHKxFdv7VOQHJ",      # Liam (Nam trẻ năng động)
+    "female": "EXAVITQu4vr4xnSDxMaL",    # Sarah (Nữ ấm áp)
+    "child": "cgSgspJ2msm6clMCkdW9",     # Jessica (Sáng vui + nâng tone trẻ nhỏ)
+    "elder": "JBFqnCBsd6RMkjVDRZzb",     # George (Trầm ấm + hạ tone người già)
+    "narrator": "cjVigY5qzO86Huf0OWal",  # Eric (Dẫn chuyện)
+}
+
 DEFAULT_STUDIO_CONFIG: dict[str, Any] = {
     "whisper_model": "small",
     "whisper_device": "auto",  # auto | cpu | cuda
@@ -22,10 +30,12 @@ DEFAULT_STUDIO_CONFIG: dict[str, Any] = {
     "sub_style": "fb_bold_outline",
     "burn_subtitles": True,
     "enable_tts": True,
+    "auto_role_voices": True,  # Tự phân biệt giọng Nam / Nữ / Trẻ nhỏ / Người già
     "tts_engine": "edge_tts",  # edge_tts | elevenlabs_api | elevenlabs_mcp | auto
     "tts_voice": "vi-VN-HoaiMyNeural",
-    "elevenlabs_voice_id": "pNInz6obpgDQGcFmaJgB",
-    "elevenlabs_model_id": "eleven_multilingual_v2",
+    "elevenlabs_voice_id": "EXAVITQu4vr4xnSDxMaL",
+    "elevenlabs_model_id": "eleven_flash_v2_5",  # Model hỗ trợ tiếng Việt (has_vi=True)
+    "elevenlabs_voices": dict(DEFAULT_ELEVENLABS_VOICES),
     "openai_base_url": "https://api.openai.com/v1",
     "openai_model": "gpt-4o-mini",
     "cookie_browser": "",
@@ -36,6 +46,8 @@ DEFAULT_STUDIO_CONFIG: dict[str, Any] = {
 def load_studio_config() -> dict[str, Any]:
     """Đọc cấu hình từ storage/studio_config.json, tự tạo file mặc định nếu chưa có."""
     cfg = dict(DEFAULT_STUDIO_CONFIG)
+    cfg["elevenlabs_voices"] = dict(DEFAULT_ELEVENLABS_VOICES)
+    changed = False
     with _LOCK:
         if STUDIO_CONFIG_FILE.is_file():
             try:
@@ -43,11 +55,23 @@ def load_studio_config() -> dict[str, Any]:
                 if isinstance(raw, dict):
                     for k in DEFAULT_STUDIO_CONFIG:
                         if k in raw and raw[k] is not None:
-                            cfg[k] = raw[k]
+                            if k == "elevenlabs_voices" and isinstance(raw[k], dict):
+                                merged = dict(DEFAULT_ELEVENLABS_VOICES)
+                                merged.update({rk: str(rv).strip() for rk, rv in raw[k].items() if str(rv).strip()})
+                                cfg[k] = merged
+                            else:
+                                cfg[k] = raw[k]
+                    # Tự nâng cấp model cũ eleven_multilingual_v2 (không hỗ trợ tiếng Việt) -> eleven_flash_v2_5
+                    if cfg.get("elevenlabs_model_id") == "eleven_multilingual_v2":
+                        cfg["elevenlabs_model_id"] = "eleven_flash_v2_5"
+                        changed = True
+                    if "elevenlabs_voices" not in raw or "auto_role_voices" not in raw:
+                        changed = True
             except Exception:
                 pass
+            if changed:
+                _write_unlocked(cfg)
         else:
-            # Nếu máy có biến cũ trong .env thì lấy làm giá trị khởi tạo 1 lần rồi lưu sang studio_config.json
             if os.getenv("ELEVENLABS_VOICE_ID"):
                 cfg["elevenlabs_voice_id"] = os.getenv("ELEVENLABS_VOICE_ID", "").strip()
             if os.getenv("ELEVENLABS_API_KEY"):
@@ -67,15 +91,23 @@ def save_studio_config(updates: dict[str, Any]) -> dict[str, Any]:
     """Cập nhật và lưu cấu hình vào storage/studio_config.json (không đụng tới .env)."""
     with _LOCK:
         cfg = dict(DEFAULT_STUDIO_CONFIG)
+        cfg["elevenlabs_voices"] = dict(DEFAULT_ELEVENLABS_VOICES)
         if STUDIO_CONFIG_FILE.is_file():
             try:
                 raw = json.loads(STUDIO_CONFIG_FILE.read_text(encoding="utf-8"))
                 if isinstance(raw, dict):
-                    cfg.update({k: raw[k] for k in DEFAULT_STUDIO_CONFIG if k in raw})
+                    for k in DEFAULT_STUDIO_CONFIG:
+                        if k in raw and raw[k] is not None:
+                            cfg[k] = raw[k]
             except Exception:
                 pass
         for k, v in (updates or {}).items():
             if k in DEFAULT_STUDIO_CONFIG and v is not None:
-                cfg[k] = v
+                if k == "elevenlabs_voices" and isinstance(v, dict):
+                    merged = dict(cfg.get("elevenlabs_voices") or DEFAULT_ELEVENLABS_VOICES)
+                    merged.update({rk: str(rv).strip() for rk, rv in v.items() if str(rv).strip()})
+                    cfg[k] = merged
+                else:
+                    cfg[k] = v
         _write_unlocked(cfg)
         return cfg

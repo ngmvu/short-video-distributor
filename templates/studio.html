@@ -3,192 +3,404 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FB Clip Studio — Kaleidly-style Video Automation</title>
+  <title>FB Clip Studio — AI Video Clipping Workspace</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <style>
-    body { background: radial-gradient(circle at top left, #171c2e, #0b0e17 65%); }
-    .glass { background: rgba(20, 25, 42, 0.80); backdrop-filter: blur(12px); border: 1px solid rgba(255,255,255,0.08); }
+    body { background: radial-gradient(circle at 20% 0%, #1a1f38 0%, #0b0e17 60%); }
+    .glass { background: rgba(20, 25, 42, 0.78); backdrop-filter: blur(14px); border: 1px solid rgba(255,255,255,0.08); }
+    .drop-active { border-color: rgba(167, 139, 250, 0.85) !important; background: rgba(139, 92, 246, 0.12) !important; }
   </style>
 </head>
 <body class="text-slate-100 min-h-screen font-sans">
-  <!-- Thanh trạng thái môi trường -->
-  <header class="border-b border-white/10 px-6 py-4 flex flex-wrap items-center justify-between gap-4">
-    <div class="flex items-center gap-3">
-      <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-violet-500 to-cyan-400 flex items-center justify-center font-bold text-slate-950">FC</div>
-      <div>
-        <h1 class="text-lg font-bold tracking-tight">FB Clip Studio</h1>
-        <p class="text-xs text-slate-400">Smart Split • Vietsub &amp; Lồng tiếng qua Antigravity Bridge • Reframe Fanpage</p>
+  <!-- Header điều hướng kiểu Kaleidly -->
+  <header class="sticky top-0 z-30 border-b border-white/10 bg-[#0d111f]/85 backdrop-blur-md px-6 py-3.5">
+    <div class="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4">
+      <div class="flex items-center gap-3 cursor-pointer" onclick="switchTab('projects', true)">
+        <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-violet-500 via-fuchsia-500 to-cyan-400 flex items-center justify-center font-extrabold text-slate-950 shadow-lg shadow-violet-500/20">FC</div>
+        <div>
+          <h1 class="text-base font-bold tracking-tight leading-tight">FB Clip Studio</h1>
+          <p class="text-[11px] text-slate-400">1. Tải về → 2. Chọn đoạn hay → 3. Vietsub → 4. Thuyết minh</p>
+        </div>
       </div>
-    </div>
-    <div class="flex flex-wrap items-center gap-2 text-xs">
-      <a href="/" class="px-3 py-1 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-200 transition">← Dashboard chính</a>
-      <span class="px-3 py-1 rounded-full {{ 'bg-emerald-500/20 text-emerald-300' if env.ffmpeg else 'bg-rose-500/20 text-rose-300' }}">
-        FFmpeg: {{ 'OK' if env.ffmpeg else 'THIẾU PATH' }}
-      </span>
-      <span class="px-3 py-1 rounded-full bg-indigo-500/20 text-indigo-300">Whisper: {{ env.whisper_device }}</span>
-      <span id="bridgeBadge" class="px-3 py-1 rounded-full {{ 'bg-emerald-500/20 text-emerald-300' if env.antigravity_bridge else 'bg-amber-500/20 text-amber-300' }}">
-        🤖 Antigravity Bridge: {{ 'Đã kết nối' if env.antigravity_bridge else 'Chưa kết nối' }}
-      </span>
-      <button type="button" onclick="syncBridge()" class="px-2.5 py-1 rounded-full bg-violet-600/30 hover:bg-violet-600/50 text-violet-200 border border-violet-400/30">
-        🔄 Đồng bộ Bridge
-      </button>
+
+      <!-- Tabs chính: Dự án & Cấu hình -->
+      <nav class="flex items-center gap-1.5 bg-slate-900/90 border border-white/10 rounded-xl p-1">
+        <button id="tabBtn_projects" type="button" onclick="switchTab('projects', true)"
+                class="px-4 py-1.5 rounded-lg text-xs font-semibold transition bg-violet-600 text-white">
+          🎬 Dự án (Projects)
+        </button>
+        <button id="tabBtn_settings" type="button" onclick="switchTab('settings')"
+                class="px-4 py-1.5 rounded-lg text-xs font-semibold transition text-slate-300 hover:text-white hover:bg-white/5">
+          ⚙️ Cấu hình
+        </button>
+      </nav>
+
+      <div class="flex items-center gap-2 text-xs">
+        <span id="bridgeBadgeTop" class="hidden sm:inline-flex items-center gap-1 px-2.5 py-1 rounded-full {{ 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/20' if env.antigravity_bridge else 'bg-amber-500/15 text-amber-300 border border-amber-500/20' }}">
+          🤖 {{ 'Bridge OK' if env.antigravity_bridge else 'Bridge chưa kết nối' }}
+        </span>
+        <a href="/" class="px-3 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-200 border border-white/10 transition">← Dashboard</a>
+      </div>
     </div>
   </header>
 
-  <main class="max-w-7xl mx-auto p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
-    <!-- Cột trái: Import & Cấu hình -->
-    <section class="lg:col-span-4 space-y-5">
-      <form id="analyzeForm" class="glass rounded-2xl p-5 space-y-4">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-        <h2 class="font-semibold text-base text-violet-300">1. Import Video &amp; Phân tích</h2>
+  <main class="max-w-7xl mx-auto px-6 py-8">
+    <!-- =========================================================
+         TAB 1: DỰ ÁN (KALEIDLY-STYLE HOME + PROJECT WORKSPACE)
+    ========================================================== -->
+    <section id="viewProjects" class="space-y-8">
+      <!-- A. TRANG CHÍNH: TẠO PROJECT MỚI & LỊCH SỬ DỰ ÁN -->
+      <div id="projectsHome" class="space-y-10">
+        <!-- Hero tạo project kiểu Kaleidly -->
+        <div class="max-w-3xl mx-auto text-center space-y-5 pt-2">
+          <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-violet-500/15 border border-violet-400/25 text-violet-200 text-xs font-medium">
+            ✨ AI Short Video Studio • Smart Split • Vietsub • Thuyết minh
+          </div>
+          <h2 class="text-3xl sm:text-4xl font-extrabold tracking-tight bg-gradient-to-r from-white via-violet-100 to-cyan-200 bg-clip-text text-transparent">
+            Tạo video ngắn Reels &amp; Fanpage từ 1 đường link
+          </h2>
+          <p class="text-sm text-slate-400 max-w-xl mx-auto">
+            Dán link Douyin / v.qq.com / YouTube / Facebook hoặc tải file .mp4 lên. Tự động tải về, chọn phân đoạn hay nhất, làm Vietsub và thuyết minh lồng tiếng.
+          </p>
 
-        <div>
-          <label class="text-xs text-slate-400 block mb-1">Tải lên file .mp4 từ máy (tới 1 GB)</label>
-          <input type="file" name="video_file" accept=".mp4,.mov,.mkv,.webm"
-                 class="w-full text-xs file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-violet-600 file:text-white hover:file:bg-violet-500 bg-slate-900/70 rounded-lg border border-white/10 p-1.5" />
+          <form id="createProjectForm" class="glass rounded-3xl p-5 sm:p-6 shadow-2xl shadow-violet-950/30 text-left space-y-4">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+
+            <!-- Thanh dán link kiểu Kaleidly -->
+            <div class="flex flex-col sm:flex-row gap-2.5">
+              <input type="url" id="heroVideoUrl" name="video_url"
+                     placeholder="Dán link video (https://v.douyin.com/..., https://v.qq.com/..., YouTube, FB)..."
+                     class="flex-1 bg-slate-950/80 border border-white/15 rounded-2xl px-4 py-3 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-violet-400" />
+              <button type="submit" id="btnCreateProject"
+                      class="px-6 py-3 rounded-2xl bg-gradient-to-r from-violet-600 via-fuchsia-600 to-cyan-500 hover:opacity-95 disabled:opacity-40 font-bold text-sm text-white whitespace-nowrap shadow-lg shadow-violet-600/25 transition">
+                ✨ Tạo Project
+              </button>
+            </div>
+
+            <!-- Dropzone chọn file .mp4 + Tên project tùy chọn -->
+            <div class="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
+              <label id="dropZone" for="videoFileInput"
+                     class="sm:col-span-7 flex items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-slate-950/50 border border-dashed border-white/15 hover:border-violet-400/50 cursor-pointer transition">
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <span class="text-lg">📁</span>
+                  <span id="pickedFileName" class="text-xs text-slate-300 truncate">Hoặc kéo thả / chọn file .mp4 từ máy (tới 1 GB)</span>
+                </div>
+                <span class="text-[11px] px-2.5 py-1 rounded-lg bg-slate-800 text-violet-200 shrink-0">Chọn file</span>
+                <input type="file" id="videoFileInput" name="video_file" accept=".mp4,.mov,.mkv,.webm" class="hidden" />
+              </label>
+              <input type="text" id="heroProjectName" name="project_name"
+                     placeholder="Tên project (tùy chọn)"
+                     class="sm:col-span-5 bg-slate-950/50 border border-white/10 rounded-2xl px-3.5 py-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-400" />
+            </div>
+
+            <!-- Thanh tóm tắt cấu hình đang dùng -->
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/5 text-[11px] text-slate-400">
+              <div id="activeConfigSummary">
+                Đang áp dụng cấu hình:
+                <span class="text-slate-200 font-medium" id="cfgSummaryText"></span>
+              </div>
+              <button type="button" onclick="switchTab('settings')" class="text-violet-300 hover:text-violet-200 hover:underline font-medium">
+                ⚙️ Chỉnh trong tab Cấu hình →
+              </button>
+            </div>
+          </form>
         </div>
 
-        <div class="text-center text-xs text-slate-500">— HOẶC dán link Douyin / v.qq.com / FB / YT —</div>
+        <!-- LỊCH SỬ PROJECT (MY PROJECTS - HIỆN VIDEO TRƯỚC & SAU) -->
+        <div class="space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 class="text-lg font-bold text-white flex items-center gap-2">
+                📂 Dự án của tôi (Lịch sử trước &amp; sau)
+                <span id="projectCountBadge" class="text-xs font-medium px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-300">0</span>
+              </h3>
+              <p class="text-xs text-slate-400">Mọi project được lưu tự động. Xem nhanh video gốc &amp; video thành phẩm hoặc mở lại để chỉnh sửa.</p>
+            </div>
+            <button type="button" onclick="loadProjectsHistory()"
+                    class="px-3 py-1.5 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-xs text-slate-200 border border-white/10">
+              🔄 Làm mới lịch sử
+            </button>
+          </div>
 
-        <div>
-          <input type="url" name="video_url" placeholder="https://v.qq.com/... hoặc https://v.douyin.com/..."
-                 class="w-full bg-slate-900/80 border border-white/10 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-violet-400" />
+          <div id="projectsGrid" class="grid grid-cols-1 md:grid-cols-2 gap-5">
+            <div class="md:col-span-2 glass rounded-2xl p-10 text-center text-slate-400 text-sm">
+              Đang tải lịch sử dự án...
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- B. PROJECT WORKSPACE (CHI TIẾT 1 PROJECT: 4 QUY TRÌNH + VIDEO TRƯỚC & SAU) -->
+      <div id="projectWorkspace" class="hidden space-y-6">
+        <!-- Thanh tiêu đề workspace -->
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <button type="button" onclick="closeWorkspace()"
+                    class="px-3.5 py-2 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-xs font-semibold text-slate-200 border border-white/10 shrink-0">
+              ← Tất cả dự án
+            </button>
+            <div class="min-w-0">
+              <h2 id="wsTitle" class="text-lg font-bold text-white truncate">Project</h2>
+              <div id="wsMeta" class="text-xs text-slate-400"></div>
+            </div>
+          </div>
+          <div class="flex items-center gap-2">
+            <button type="button" onclick="switchTab('settings')"
+                    class="px-3 py-2 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-xs text-slate-200 border border-white/10">
+              ⚙️ Cấu hình render
+            </button>
+            <button type="button" onclick="deleteProject(currentJobId, true)"
+                    class="px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-xs text-rose-300 border border-rose-500/25">
+              🗑️ Xóa project
+            </button>
+          </div>
         </div>
 
-        <div class="grid grid-cols-2 gap-3">
+        <!-- Thanh 4 Quy Trình tương tác -->
+        <div class="glass rounded-2xl p-5 space-y-4">
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <!-- Bước 1 -->
+            <div id="stageCard_download" class="rounded-2xl p-3.5 bg-slate-900/70 border border-white/10 flex flex-col justify-between gap-2">
+              <div class="flex items-center justify-between text-xs">
+                <span class="font-bold text-violet-300">1. Tải về</span>
+                <span id="stageBadge_download" class="px-2 py-0.5 rounded-full text-[10px] bg-slate-800 text-slate-400">Chờ</span>
+              </div>
+              <div class="text-[11px] text-slate-400">Import file / tải link video gốc</div>
+            </div>
+
+            <!-- Bước 2 -->
+            <div id="stageCard_select_clips" class="rounded-2xl p-3.5 bg-slate-900/70 border border-white/10 flex flex-col justify-between gap-2">
+              <div class="flex items-center justify-between text-xs">
+                <span class="font-bold text-amber-300">2. Chọn đoạn hay</span>
+                <span id="stageBadge_select_clips" class="px-2 py-0.5 rounded-full text-[10px] bg-slate-800 text-slate-400">Chờ</span>
+              </div>
+              <button type="button" id="btnStep2" onclick="runStep2Split()" disabled
+                      class="w-full py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-35 text-xs font-semibold text-white transition">
+                ✂️ Tìm đoạn hay nhất
+              </button>
+            </div>
+
+            <!-- Bước 3 -->
+            <div id="stageCard_vietsub" class="rounded-2xl p-3.5 bg-slate-900/70 border border-white/10 flex flex-col justify-between gap-2">
+              <div class="flex items-center justify-between text-xs">
+                <span class="font-bold text-sky-300">3. Vietsub</span>
+                <span id="stageBadge_vietsub" class="px-2 py-0.5 rounded-full text-[10px] bg-slate-800 text-slate-400">Chờ</span>
+              </div>
+              <button type="button" id="btnStep3" onclick="runStep3Vietsub([])" disabled
+                      class="w-full py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-35 text-xs font-semibold text-white transition">
+                📝 Chạy Vietsub (đã chọn)
+              </button>
+            </div>
+
+            <!-- Bước 4 -->
+            <div id="stageCard_dub_export" class="rounded-2xl p-3.5 bg-slate-900/70 border border-white/10 flex flex-col justify-between gap-2">
+              <div class="flex items-center justify-between text-xs">
+                <span class="font-bold text-emerald-300">4. Thuyết minh</span>
+                <span id="stageBadge_dub_export" class="px-2 py-0.5 rounded-full text-[10px] bg-slate-800 text-slate-400">Chờ</span>
+              </div>
+              <button type="button" id="btnStep4" onclick="renderClips([])" disabled
+                      class="w-full py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-35 text-xs font-semibold text-white transition">
+                🎙️ Thuyết minh &amp; Xuất
+              </button>
+            </div>
+          </div>
+
+          <!-- Progress & Log -->
+          <div class="space-y-2">
+            <div class="flex items-center justify-between text-xs">
+              <span class="text-slate-400">Tiến trình hiện tại</span>
+              <span id="statusBadge" class="px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-300 font-medium">Đang chờ</span>
+            </div>
+            <div class="w-full bg-slate-800 rounded-full h-2 overflow-hidden">
+              <div id="progressBar" class="bg-gradient-to-r from-violet-500 to-cyan-400 h-2 transition-all duration-300" style="width: 0%"></div>
+            </div>
+            <details open class="bg-slate-950/60 border border-white/5 rounded-xl px-3 py-2">
+              <summary class="text-[11px] text-slate-400 cursor-pointer select-none">📋 Nhật ký xử lý (Logs)</summary>
+              <pre id="logBox" class="mt-2 text-[11px] text-slate-300 max-h-36 overflow-y-auto whitespace-pre-wrap">Chưa có log.</pre>
+            </details>
+          </div>
+        </div>
+
+        <!-- Video gốc (Trước khi xuất) -->
+        <div id="sourcePreviewCard" class="glass rounded-2xl p-5 space-y-3 hidden">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-sm font-semibold text-violet-300">🎞️ Video gốc (Trước khi xuất)</span>
+            <span id="sourcePreviewLabel" class="text-xs text-slate-400 truncate max-w-md"></span>
+          </div>
+          <video id="sourcePreviewPlayer" controls preload="metadata"
+                 class="w-full max-h-96 rounded-xl bg-black border border-white/10"></video>
+        </div>
+
+        <!-- Danh sách phân đoạn (Clips) -->
+        <div id="clipsContainer" class="space-y-5"></div>
+      </div>
+    </section>
+
+    <!-- =========================================================
+         TAB 2: CẤU HÌNH (LƯU VÀO storage/studio_config.json)
+    ========================================================== -->
+    <section id="viewSettings" class="hidden max-w-4xl mx-auto space-y-6">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="text-xl font-bold text-white">⚙️ Cấu hình FB Clip Studio</h2>
+          <p class="text-xs text-slate-400 mt-0.5">
+            Tất cả thiết lập lưu bền vững tại <code>{{ config_file }}</code> (riêng API Key nằm trong <code>.env</code>).
+          </p>
+        </div>
+        <button type="button" onclick="saveStudioConfig()"
+                class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-violet-600 to-cyan-500 hover:opacity-95 text-sm font-bold text-white shadow-lg shadow-violet-600/20">
+          💾 Lưu cấu hình
+        </button>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+        <!-- Nhóm 1: Tải video & Chọn phân đoạn -->
+        <div class="glass rounded-2xl p-5 space-y-4">
+          <h3 class="text-sm font-bold text-violet-300">1. Nguồn video &amp; Smart Split</h3>
+
           <div>
-            <label class="text-xs text-slate-400 block mb-1">Cookie trình duyệt</label>
-            <select id="cookieBrowser" name="cookie_browser" class="w-full bg-slate-900 border border-white/10 rounded-lg px-2.5 py-2 text-xs">
+            <label class="text-xs text-slate-400 block mb-1">Cookie trình duyệt (cho Douyin / v.qq.com)</label>
+            <select id="cookieBrowser" class="w-full bg-slate-900 border border-white/10 rounded-xl px-3 py-2 text-xs">
               <option value="" {{ 'selected' if not cfg.cookie_browser else '' }}>Không dùng</option>
               <option value="chrome" {{ 'selected' if cfg.cookie_browser == 'chrome' else '' }}>Chrome</option>
               <option value="edge" {{ 'selected' if cfg.cookie_browser == 'edge' else '' }}>Edge</option>
             </select>
           </div>
-          <div>
-            <label class="text-xs text-slate-400 block mb-1">Hoặc cookies.txt</label>
-            <input type="file" name="cookies_file" accept=".txt" class="w-full text-[11px] bg-slate-900 border border-white/10 rounded-lg p-1.5" />
-          </div>
-        </div>
 
-        <div class="grid grid-cols-2 gap-3">
           <div>
-            <label class="text-xs text-slate-400 block mb-1">Model Whisper</label>
-            <select id="whisperModel" name="whisper_model" class="w-full bg-slate-900 border border-white/10 rounded-lg px-2.5 py-2 text-xs">
+            <label class="text-xs text-slate-400 block mb-1">Model Whisper (tách lời thoại)</label>
+            <select id="whisperModel" class="w-full bg-slate-900 border border-white/10 rounded-xl px-3 py-2 text-xs">
               <option value="small" {{ 'selected' if cfg.whisper_model == 'small' else '' }}>small (nhanh)</option>
               <option value="medium" {{ 'selected' if cfg.whisper_model == 'medium' else '' }}>medium (cân bằng)</option>
               <option value="large-v3" {{ 'selected' if cfg.whisper_model == 'large-v3' else '' }}>large-v3 (chuẩn nhất)</option>
             </select>
           </div>
+
           <div>
-            <label class="text-xs text-slate-400 block mb-1">Thời lượng cắt</label>
-            <select id="durationPreset" name="duration_preset" class="w-full bg-slate-900 border border-white/10 rounded-lg px-2.5 py-2 text-xs">
-              <option value="60-90" {{ 'selected' if cfg.duration_preset == '60-90' else '' }}>60s – 90s (Reels)</option>
-              <option value="180-300" {{ 'selected' if cfg.duration_preset == '180-300' else '' }}>3 – 5 phút (Fanpage)</option>
+            <label class="text-xs text-slate-400 block mb-1">Thời lượng cắt mục tiêu</label>
+            <select id="durationPreset" class="w-full bg-slate-900 border border-white/10 rounded-xl px-3 py-2 text-xs">
+              <option value="60-90" {{ 'selected' if cfg.duration_preset == '60-90' else '' }}>60s – 90s (Reels / Shorts)</option>
+              <option value="180-300" {{ 'selected' if cfg.duration_preset == '180-300' else '' }}>3 – 5 phút (Fanpage Watch)</option>
             </select>
           </div>
+
+          <label class="flex items-center justify-between bg-slate-900/60 border border-white/10 rounded-xl px-3.5 py-2.5 cursor-pointer">
+            <span class="text-xs">🤖 Mặc định dùng Vietsub khi xuất &amp; thuyết minh</span>
+            <input type="checkbox" id="enableTranslate" {{ 'checked' if cfg.enable_translate else '' }} class="w-4 h-4 accent-violet-500" />
+          </label>
         </div>
 
-        <label class="flex items-center justify-between bg-slate-900/60 border border-white/10 rounded-xl px-3 py-2.5 cursor-pointer">
-          <span class="text-xs">🤖 Dịch Vietsub &amp; viết lời lồng tiếng (Antigravity Bridge)</span>
-          <input type="checkbox" id="enableTranslate" name="enable_translate" {{ 'checked' if cfg.enable_translate else '' }} class="w-4 h-4 accent-violet-500" />
-        </label>
+        <!-- Nhóm 2: Khung hình & Phụ đề -->
+        <div class="glass rounded-2xl p-5 space-y-4">
+          <h3 class="text-sm font-bold text-cyan-300">2. Khung hình &amp; Phụ đề (.ASS)</h3>
 
-        <button type="submit" id="btnAnalyze"
-                class="w-full py-2.5 rounded-xl bg-gradient-to-r from-violet-600 to-cyan-500 hover:opacity-95 font-semibold text-sm text-white transition">
-          🚀 Bắt đầu phân tích &amp; Smart Split
-        </button>
-      </form>
-
-      <!-- Cài đặt xuất video (Render) -->
-      <div class="glass rounded-2xl p-5 space-y-4">
-        <div class="flex items-center justify-between">
-          <h2 class="font-semibold text-base text-cyan-300">2. Cấu hình Xuất Clip (Render)</h2>
-          <button type="button" onclick="saveStudioConfig()"
-                  class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] text-cyan-200 border border-white/10">
-            💾 Lưu vào config
-          </button>
-        </div>
-        <div class="text-[11px] text-slate-400">File cấu hình: <code>{{ config_file }}</code> (chỉ API Key nằm trong <code>.env</code>)</div>
-        <div class="grid grid-cols-2 gap-3">
           <div>
-            <label class="text-xs text-slate-400 block mb-1">Tỷ lệ khung hình</label>
-            <select id="aspectRatio" class="w-full bg-slate-900 border border-white/10 rounded-lg px-2.5 py-2 text-xs">
-              <option value="9:16" {{ 'selected' if cfg.aspect_ratio == '9:16' else '' }}>9:16 (Nền mờ Blur)</option>
-              <option value="original" {{ 'selected' if cfg.aspect_ratio == 'original' else '' }}>Giữ nguyên gốc</option>
+            <label class="text-xs text-slate-400 block mb-1">Tỷ lệ khung hình xuất</label>
+            <select id="aspectRatio" class="w-full bg-slate-900 border border-white/10 rounded-xl px-3 py-2 text-xs">
+              <option value="9:16" {{ 'selected' if cfg.aspect_ratio == '9:16' else '' }}>9:16 (Dọc Reels — Nền mờ Blur)</option>
+              <option value="original" {{ 'selected' if cfg.aspect_ratio == 'original' else '' }}>Giữ nguyên tỷ lệ gốc</option>
               <option value="1:1" {{ 'selected' if cfg.aspect_ratio == '1:1' else '' }}>1:1 (Vuông Fanpage)</option>
               <option value="16:9" {{ 'selected' if cfg.aspect_ratio == '16:9' else '' }}>16:9 (Ngang Full HD)</option>
             </select>
           </div>
+
           <div>
             <label class="text-xs text-slate-400 block mb-1">Style phụ đề .ASS</label>
-            <select id="subStyle" class="w-full bg-slate-900 border border-white/10 rounded-lg px-2.5 py-2 text-xs">
+            <select id="subStyle" class="w-full bg-slate-900 border border-white/10 rounded-xl px-3 py-2 text-xs">
               {% for k, st in sub_styles.items() %}
               <option value="{{ k }}" {{ 'selected' if cfg.sub_style == k else '' }}>{{ st.name }}</option>
               {% endfor %}
             </select>
           </div>
+
+          <label class="flex items-center justify-between bg-slate-900/60 border border-white/10 rounded-xl px-3.5 py-2.5 cursor-pointer">
+            <span class="text-xs">📝 Gắn cứng phụ đề vào video (Hardsub .ASS)</span>
+            <input type="checkbox" id="burnSubtitles" {{ 'checked' if cfg.burn_subtitles else '' }} class="w-4 h-4 accent-cyan-500" />
+          </label>
         </div>
 
-        <label class="flex items-center justify-between bg-slate-900/60 border border-white/10 rounded-xl px-3 py-2 cursor-pointer">
-          <span class="text-xs">📝 Gắn cứng phụ đề (Hardsub .ASS)</span>
-          <input type="checkbox" id="burnSubtitles" {{ 'checked' if cfg.burn_subtitles else '' }} class="w-4 h-4 accent-cyan-500" />
-        </label>
+        <!-- Nhóm 3: Thuyết minh / Lồng tiếng TTS -->
+        <div class="glass rounded-2xl p-5 space-y-4">
+          <h3 class="text-sm font-bold text-emerald-300">3. Thuyết minh / Lồng tiếng (TTS)</h3>
 
-        <label class="flex items-center justify-between bg-slate-900/60 border border-white/10 rounded-xl px-3 py-2 cursor-pointer">
-          <span class="text-xs">🎙️ Bật lồng tiếng / thuyết minh (TTS + Ducking)</span>
-          <input type="checkbox" id="enableTts" {{ 'checked' if cfg.enable_tts else '' }} class="w-4 h-4 accent-cyan-500" />
-        </label>
+          <label class="flex items-center justify-between bg-slate-900/60 border border-white/10 rounded-xl px-3.5 py-2.5 cursor-pointer">
+            <span class="text-xs">🎙️ Bật lồng tiếng / thuyết minh (TTS + Ducking)</span>
+            <input type="checkbox" id="enableTts" {{ 'checked' if cfg.enable_tts else '' }} class="w-4 h-4 accent-emerald-500" />
+          </label>
 
-        <div class="space-y-2.5 bg-slate-900/40 border border-white/5 rounded-xl p-3">
+          <label class="flex items-center justify-between bg-slate-900/60 border border-violet-400/20 rounded-xl px-3.5 py-2.5 cursor-pointer">
+            <span class="text-xs">🎭 Tự phân biệt giọng Nam / Nữ / Trẻ nhỏ / Người già</span>
+            <input type="checkbox" id="autoRoleVoices" {{ 'checked' if cfg.auto_role_voices else '' }} class="w-4 h-4 accent-violet-500" />
+          </label>
+
           <div>
             <label class="text-xs text-slate-400 block mb-1">Công nghệ lồng tiếng (TTS Engine)</label>
-            <select id="ttsEngine" onchange="toggleTtsFields()" class="w-full bg-slate-900 border border-white/10 rounded-lg px-2.5 py-2 text-xs">
-              <option value="elevenlabs_api" {{ 'selected' if cfg.tts_engine == 'elevenlabs_api' else '' }}>🔑 ElevenLabs REST API (dùng ELEVENLABS_API_KEY trong .env)</option>
-              <option value="elevenlabs_mcp" {{ 'selected' if cfg.tts_engine == 'elevenlabs_mcp' else '' }}>🤖 ElevenLabs MCP (qua Antigravity Bridge → fallback API/Edge)</option>
-              <option value="edge_tts" {{ 'selected' if cfg.tts_engine == 'edge_tts' else '' }}>⚡ Edge-TTS (Miễn phí, nhanh, giọng Việt chuẩn)</option>
+            <select id="ttsEngine" onchange="toggleTtsFields()" class="w-full bg-slate-900 border border-white/10 rounded-xl px-3 py-2 text-xs">
+              <option value="elevenlabs_api" {{ 'selected' if cfg.tts_engine == 'elevenlabs_api' else '' }}>🔑 ElevenLabs REST API (ELEVENLABS_API_KEY trong .env)</option>
+              <option value="elevenlabs_mcp" {{ 'selected' if cfg.tts_engine == 'elevenlabs_mcp' else '' }}>🤖 ElevenLabs MCP (qua Antigravity Bridge)</option>
+              <option value="edge_tts" {{ 'selected' if cfg.tts_engine == 'edge_tts' else '' }}>⚡ Edge-TTS (Miễn phí, chuẩn tiếng Việt 100%)</option>
               <option value="auto" {{ 'selected' if cfg.tts_engine == 'auto' else '' }}>✨ Tự động (ElevenLabs MCP → API → Edge-TTS)</option>
             </select>
           </div>
 
-          <div class="grid grid-cols-1 gap-2">
+          <div>
+            <label class="text-xs text-slate-400 block mb-1">Giọng Edge-TTS (chính hoặc fallback)</label>
+            <select id="ttsVoice" class="w-full bg-slate-900 border border-white/10 rounded-xl px-3 py-2 text-xs">
+              <option value="vi-VN-HoaiMyNeural" {{ 'selected' if cfg.tts_voice == 'vi-VN-HoaiMyNeural' else '' }}>Nữ — Hoài My (vi-VN-HoaiMyNeural)</option>
+              <option value="vi-VN-NamMinhNeural" {{ 'selected' if cfg.tts_voice == 'vi-VN-NamMinhNeural' else '' }}>Nam — Nam Minh (vi-VN-NamMinhNeural)</option>
+            </select>
+          </div>
+
+          <div id="elevenlabsVoiceWrap" class="space-y-2.5 {{ 'hidden' if cfg.tts_engine == 'edge_tts' else '' }}">
             <div>
-              <label class="text-xs text-slate-400 block mb-1">Giọng Edge-TTS (dùng chính hoặc fallback)</label>
-              <select id="ttsVoice" class="w-full bg-slate-900 border border-white/10 rounded-lg px-2.5 py-2 text-xs">
-                <option value="vi-VN-HoaiMyNeural" {{ 'selected' if cfg.tts_voice == 'vi-VN-HoaiMyNeural' else '' }}>Nữ — Hoài My (vi-VN-HoaiMyNeural)</option>
-                <option value="vi-VN-NamMinhNeural" {{ 'selected' if cfg.tts_voice == 'vi-VN-NamMinhNeural' else '' }}>Nam — Nam Minh (vi-VN-NamMinhNeural)</option>
+              <label class="text-xs text-slate-400 block mb-1">Model ElevenLabs (hỗ trợ tiếng Việt)</label>
+              <select id="elevenlabsModel" class="w-full bg-slate-900 border border-violet-400/30 rounded-xl px-3 py-2 text-xs">
+                <option value="eleven_flash_v2_5" {{ 'selected' if cfg.elevenlabs_model_id == 'eleven_flash_v2_5' else '' }}>⚡ Eleven Flash v2.5 (Chuẩn tiếng Việt, nhanh)</option>
+                <option value="eleven_turbo_v2_5" {{ 'selected' if cfg.elevenlabs_model_id == 'eleven_turbo_v2_5' else '' }}>🚀 Eleven Turbo v2.5 (Chuẩn tiếng Việt)</option>
+                <option value="eleven_v3" {{ 'selected' if cfg.elevenlabs_model_id == 'eleven_v3' else '' }}>✨ Eleven v3 (Biểu cảm cao, hỗ trợ tiếng Việt)</option>
               </select>
             </div>
-            <div id="elevenlabsVoiceWrap" class="{{ 'hidden' if cfg.tts_engine == 'edge_tts' else '' }}">
-              <label class="text-xs text-slate-400 block mb-1">ElevenLabs Voice ID (lưu trong studio_config.json)</label>
-              <input type="text" id="elevenlabsVoice" value="{{ cfg.elevenlabs_voice_id }}" placeholder="VD: pNInz6obpgDQGcFmaJgB"
-                     class="w-full bg-slate-900 border border-violet-400/30 rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:border-violet-400" />
+            <div>
+              <label class="text-xs text-slate-400 block mb-1">ElevenLabs Voice ID mặc định (khi tắt phân vai)</label>
+              <input type="text" id="elevenlabsVoice" value="{{ cfg.elevenlabs_voice_id }}" placeholder="VD: EXAVITQu4vr4xnSDxMaL"
+                     class="w-full bg-slate-900 border border-violet-400/30 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-violet-400" />
             </div>
           </div>
         </div>
 
-        <button type="button" onclick="renderClips([])" id="btnRenderAll" disabled
-                class="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 font-semibold text-sm">
-          🎬 Xuất tất cả clip (.mp4)
-        </button>
-      </div>
-    </section>
+        <!-- Nhóm 4: Trạng thái môi trường & Antigravity Bridge -->
+        <div class="glass rounded-2xl p-5 space-y-4">
+          <h3 class="text-sm font-bold text-amber-300">4. Hệ thống &amp; Kết nối AI</h3>
 
-    <!-- Cột phải: Tiến trình, Log & Danh sách Clip kiểu Kaleidly -->
-    <section class="lg:col-span-8 space-y-5">
-      <div class="glass rounded-2xl p-5 space-y-3">
-        <div class="flex items-center justify-between">
-          <span class="text-sm font-semibold">Tiến trình xử lý</span>
-          <span id="statusBadge" class="text-xs px-2.5 py-1 rounded-full bg-slate-800 text-slate-300">Đang chờ</span>
-        </div>
-        <div class="w-full bg-slate-800 rounded-full h-2.5 overflow-hidden">
-          <div id="progressBar" class="bg-gradient-to-r from-violet-500 to-cyan-400 h-2.5 transition-all duration-300" style="width: 0%"></div>
-        </div>
-        <pre id="logBox" class="bg-slate-950/80 border border-white/5 rounded-xl p-3 text-[11px] text-slate-300 h-32 overflow-y-auto whitespace-pre-wrap">Chưa có tiến trình nào chạy.</pre>
-      </div>
+          <div class="space-y-2 text-xs">
+            <div class="flex items-center justify-between bg-slate-900/60 rounded-xl px-3.5 py-2.5 border border-white/5">
+              <span class="text-slate-400">FFmpeg / FFprobe</span>
+              <span class="{{ 'text-emerald-300' if env.ffmpeg else 'text-rose-300' }} font-semibold">
+                {{ 'Sẵn sàng' if env.ffmpeg else 'Thiếu PATH' }}
+              </span>
+            </div>
+            <div class="flex items-center justify-between bg-slate-900/60 rounded-xl px-3.5 py-2.5 border border-white/5">
+              <span class="text-slate-400">Whisper Device</span>
+              <span class="text-indigo-300 font-semibold">{{ env.whisper_device }}</span>
+            </div>
+            <div class="flex items-center justify-between bg-slate-900/60 rounded-xl px-3.5 py-2.5 border border-white/5">
+              <span class="text-slate-400">ElevenLabs API Key (.env)</span>
+              <span class="{{ 'text-emerald-300' if env.elevenlabs_configured else 'text-slate-400' }} font-semibold">
+                {{ 'Đã cấu hình' if env.elevenlabs_configured else 'Chưa đặt' }}
+              </span>
+            </div>
+            <div class="flex items-center justify-between bg-slate-900/60 rounded-xl px-3.5 py-2.5 border border-white/5">
+              <span class="text-slate-400">Antigravity Bridge</span>
+              <span id="bridgeBadge" class="{{ 'text-emerald-300' if env.antigravity_bridge else 'text-amber-300' }} font-semibold">
+                {{ 'Đã kết nối' if env.antigravity_bridge else 'Chưa kết nối' }}
+              </span>
+            </div>
+          </div>
 
-      <div id="clipsContainer" class="space-y-4">
-        <div class="glass rounded-2xl p-10 text-center text-slate-400 text-sm">
-          Upload video hoặc dán link Douyin / v.qq.com / Facebook ở cột bên trái để bắt đầu.
+          <button type="button" onclick="syncBridge()"
+                  class="w-full py-2.5 rounded-xl bg-violet-600/30 hover:bg-violet-600/50 text-violet-200 border border-violet-400/30 text-xs font-semibold transition">
+            🔄 Đồng bộ Antigravity Bridge
+          </button>
         </div>
       </div>
     </section>
@@ -199,6 +411,98 @@
     let currentJobId = null;
     let pollTimer = null;
     let currentJobData = null;
+    let lastClipsRenderSig = "";
+    let currentSourcePreviewSrc = "";
+
+    /* ================= TABS & NAVIGATION ================= */
+    function switchTab(tab, goHome = false) {
+      const isProjects = tab === "projects";
+      document.getElementById("viewProjects").classList.toggle("hidden", !isProjects);
+      document.getElementById("viewSettings").classList.toggle("hidden", isProjects);
+
+      document.getElementById("tabBtn_projects").className = isProjects
+        ? "px-4 py-1.5 rounded-lg text-xs font-semibold transition bg-violet-600 text-white"
+        : "px-4 py-1.5 rounded-lg text-xs font-semibold transition text-slate-300 hover:text-white hover:bg-white/5";
+      document.getElementById("tabBtn_settings").className = !isProjects
+        ? "px-4 py-1.5 rounded-lg text-xs font-semibold transition bg-violet-600 text-white"
+        : "px-4 py-1.5 rounded-lg text-xs font-semibold transition text-slate-300 hover:text-white hover:bg-white/5";
+
+      if (isProjects && goHome) {
+        closeWorkspace();
+      }
+    }
+
+    function openWorkspace(jobId) {
+      currentJobId = jobId;
+      lastClipsRenderSig = "";
+      currentSourcePreviewSrc = "";
+      document.getElementById("sourcePreviewCard").classList.add("hidden");
+      document.getElementById("projectsHome").classList.add("hidden");
+      document.getElementById("projectWorkspace").classList.remove("hidden");
+      switchTab("projects", false);
+      startPolling();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+
+    function closeWorkspace() {
+      if (pollTimer) clearInterval(pollTimer);
+      pollTimer = null;
+      currentJobId = null;
+      currentJobData = null;
+      document.getElementById("projectWorkspace").classList.add("hidden");
+      document.getElementById("projectsHome").classList.remove("hidden");
+      loadProjectsHistory();
+    }
+
+    /* ================= CONFIG SUMMARY & SAVE ================= */
+    function refreshConfigSummary() {
+      const ratio = document.getElementById("aspectRatio").value;
+      const dur = document.getElementById("durationPreset").value;
+      const whisper = document.getElementById("whisperModel").value;
+      const ttsOn = document.getElementById("enableTts").checked;
+      const engine = document.getElementById("ttsEngine").value;
+      const engineLabel = {
+        elevenlabs_api: "ElevenLabs API",
+        elevenlabs_mcp: "ElevenLabs MCP",
+        edge_tts: "Edge-TTS",
+        auto: "TTS Tự động",
+      }[engine] || engine;
+      const txt = `${ratio} • ${dur}s • Whisper ${whisper} • ${ttsOn ? engineLabel : "Tắt thuyết minh"}`;
+      const el = document.getElementById("cfgSummaryText");
+      if (el) el.textContent = txt;
+    }
+
+    function toggleTtsFields() {
+      const eng = document.getElementById("ttsEngine").value;
+      document.getElementById("elevenlabsVoiceWrap").classList.toggle("hidden", eng === "edge_tts");
+      refreshConfigSummary();
+    }
+
+    async function saveStudioConfig() {
+      const payload = {
+        cookie_browser: document.getElementById("cookieBrowser").value,
+        whisper_model: document.getElementById("whisperModel").value,
+        duration_preset: document.getElementById("durationPreset").value,
+        enable_translate: document.getElementById("enableTranslate").checked,
+        aspect_ratio: document.getElementById("aspectRatio").value,
+        sub_style: document.getElementById("subStyle").value,
+        burn_subtitles: document.getElementById("burnSubtitles").checked,
+        enable_tts: document.getElementById("enableTts").checked,
+        auto_role_voices: document.getElementById("autoRoleVoices").checked,
+        tts_engine: document.getElementById("ttsEngine").value,
+        tts_voice: document.getElementById("ttsVoice").value,
+        elevenlabs_model_id: document.getElementById("elevenlabsModel").value,
+        elevenlabs_voice_id: document.getElementById("elevenlabsVoice").value.trim(),
+      };
+      const res = await fetch("/api/studio/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": CSRF_TOKEN },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      refreshConfigSummary();
+      alert(data.message || (res.ok ? "Đã lưu cấu hình!" : "Lỗi lưu cấu hình."));
+    }
 
     async function syncBridge() {
       const res = await fetch("/api/studio/sync-bridge", {
@@ -206,18 +510,58 @@
         headers: { "X-CSRF-Token": CSRF_TOKEN },
       });
       const data = await res.json();
-      const badge = document.getElementById("bridgeBadge");
       const ok = data.env && data.env.antigravity_bridge;
-      badge.textContent = ok ? "🤖 Antigravity Bridge: Đã kết nối" : "🤖 Antigravity Bridge: Chưa kết nối";
-      badge.className = "px-3 py-1 rounded-full " + (ok ? "bg-emerald-500/20 text-emerald-300" : "bg-amber-500/20 text-amber-300");
+      const badge = document.getElementById("bridgeBadge");
+      const topBadge = document.getElementById("bridgeBadgeTop");
+      if (badge) {
+        badge.textContent = ok ? "Đã kết nối" : "Chưa kết nối";
+        badge.className = (ok ? "text-emerald-300" : "text-amber-300") + " font-semibold";
+      }
+      if (topBadge) {
+        topBadge.textContent = ok ? "🤖 Bridge OK" : "🤖 Bridge chưa kết nối";
+        topBadge.className = "hidden sm:inline-flex items-center gap-1 px-2.5 py-1 rounded-full " +
+          (ok ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/20" : "bg-amber-500/15 text-amber-300 border border-amber-500/20");
+      }
       alert(data.message || (ok ? "Đã kết nối Antigravity Bridge!" : "Chưa tìm thấy Antigravity Bridge."));
     }
 
-    document.getElementById("analyzeForm").addEventListener("submit", async (e) => {
+    /* ================= DROPZONE & CREATE PROJECT ================= */
+    const fileInput = document.getElementById("videoFileInput");
+    const dropZone = document.getElementById("dropZone");
+
+    fileInput.addEventListener("change", () => {
+      const f = fileInput.files && fileInput.files[0];
+      document.getElementById("pickedFileName").textContent = f
+        ? `Đã chọn: ${f.name} (${(f.size / 1024 / 1024).toFixed(1)} MB)`
+        : "Hoặc kéo thả / chọn file .mp4 từ máy (tới 1 GB)";
+    });
+
+    ["dragenter", "dragover"].forEach((ev) => {
+      dropZone.addEventListener(ev, (e) => {
+        e.preventDefault();
+        dropZone.classList.add("drop-active");
+      });
+    });
+    ["dragleave", "drop"].forEach((ev) => {
+      dropZone.addEventListener(ev, (e) => {
+        e.preventDefault();
+        dropZone.classList.remove("drop-active");
+      });
+    });
+    dropZone.addEventListener("drop", (e) => {
+      const files = e.dataTransfer && e.dataTransfer.files;
+      if (files && files.length) {
+        fileInput.files = files;
+        fileInput.dispatchEvent(new Event("change"));
+      }
+    });
+
+    document.getElementById("createProjectForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
-      if (!fd.get("enable_translate")) fd.set("enable_translate", "false");
-      document.getElementById("btnAnalyze").disabled = true;
+      const btn = document.getElementById("btnCreateProject");
+      btn.disabled = true;
+      btn.textContent = "⏳ Đang tạo...";
       try {
         const res = await fetch("/api/studio/jobs", {
           method: "POST",
@@ -225,14 +569,268 @@
           body: fd,
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || data.error || "Không tạo được job");
-        currentJobId = data.job_id;
-        startPolling();
+        if (!res.ok) throw new Error(data.detail || data.error || "Không tạo được project");
+        e.target.reset();
+        document.getElementById("pickedFileName").textContent = "Hoặc kéo thả / chọn file .mp4 từ máy (tới 1 GB)";
+        openWorkspace(data.job_id);
       } catch (err) {
         alert(err.message);
-        document.getElementById("btnAnalyze").disabled = false;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "✨ Tạo Project";
       }
     });
+
+    /* ================= LỊCH SỬ PROJECTS (MY PROJECTS) ================= */
+    function formatTime(ts) {
+      if (!ts) return "";
+      const d = new Date(ts * 1000);
+      return d.toLocaleString("vi-VN", { hour12: false, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+    }
+
+    function escHtml(s) {
+      return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    function stagePill(label, st) {
+      const cls = st === "done"
+        ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/30"
+        : st === "running"
+        ? "bg-violet-500/25 text-violet-200 border-violet-400/40 animate-pulse"
+        : st === "error"
+        ? "bg-rose-500/20 text-rose-300 border-rose-500/30"
+        : "bg-slate-800/80 text-slate-500 border-white/5";
+      return `<span class="px-2 py-0.5 rounded-md text-[10px] border ${cls}">${label}</span>`;
+    }
+
+    async function loadProjectsHistory() {
+      const grid = document.getElementById("projectsGrid");
+      try {
+        const res = await fetch("/api/studio/jobs");
+        const data = await res.json();
+        const list = (data && data.projects) || [];
+        document.getElementById("projectCountBadge").textContent = list.length;
+
+        if (!list.length) {
+          grid.innerHTML = `
+            <div class="md:col-span-2 glass rounded-3xl p-12 text-center space-y-2">
+              <div class="text-3xl">🎬</div>
+              <div class="text-sm font-semibold text-slate-200">Chưa có dự án nào</div>
+              <div class="text-xs text-slate-400">Dán link hoặc tải file .mp4 ở khung phía trên để tạo Project đầu tiên.</div>
+            </div>`;
+          return;
+        }
+
+        grid.innerHTML = list.map((p) => {
+          const st = p.stages || {};
+          const durStr = p.video_info && p.video_info.duration ? `${Number(p.video_info.duration).toFixed(0)}s` : "";
+          const beforeUrl = p.has_source
+            ? `/api/studio/jobs/${p.job_id}/source${p.first_clip_end > p.first_clip_start ? `#t=${Number(p.first_clip_start).toFixed(1)},${Number(p.first_clip_end).toFixed(1)}` : ""}`
+            : "";
+          const afterUrl = p.first_rendered_filename
+            ? `/api/studio/jobs/${p.job_id}/preview/${p.first_rendered_filename}?t=${p.first_rendered_at || ""}`
+            : "";
+
+          const beforeBox = beforeUrl
+            ? `<video controls preload="metadata" src="${beforeUrl}" class="w-full h-40 rounded-xl bg-black border border-white/10"></video>`
+            : `<div class="w-full h-40 rounded-xl bg-slate-950/70 border border-white/5 flex items-center justify-center text-[11px] text-slate-500">Chưa có video gốc</div>`;
+
+          const afterBox = afterUrl
+            ? `<video controls preload="metadata" src="${afterUrl}" class="w-full h-40 rounded-xl bg-black border border-emerald-500/30"></video>`
+            : `<div class="w-full h-40 rounded-xl bg-slate-950/70 border border-dashed border-white/10 flex flex-col items-center justify-center text-center px-3 text-[11px] text-slate-500 gap-1">
+                 <span>🎬</span>
+                 <span>Chưa xuất thành phẩm</span>
+               </div>`;
+
+          return `
+            <div class="glass rounded-2xl p-4 space-y-3 hover:border-violet-400/35 transition flex flex-col justify-between">
+              <div class="space-y-3">
+                <div class="flex items-start justify-between gap-2">
+                  <div class="min-w-0">
+                    <h4 class="font-bold text-sm text-white truncate cursor-pointer hover:text-violet-300" onclick="openWorkspace('${p.job_id}')">
+                      ${escHtml(p.title)}
+                    </h4>
+                    <div class="text-[11px] text-slate-400 mt-0.5 flex flex-wrap items-center gap-2">
+                      <span>🕒 ${formatTime(p.created_at)}</span>
+                      ${durStr ? `<span>• ⏱️ ${durStr}</span>` : ""}
+                      <span>• 🎞️ ${p.rendered_count}/${p.clip_count} clip đã xuất</span>
+                    </div>
+                  </div>
+                  <button type="button" onclick="deleteProject('${p.job_id}', false)" title="Xóa project"
+                          class="px-2 py-1 rounded-lg bg-slate-900 hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 text-xs border border-white/5">
+                    🗑️
+                  </button>
+                </div>
+
+                <!-- 4 bước tiến trình -->
+                <div class="flex flex-wrap gap-1.5">
+                  ${stagePill("1. Tải về", st.download)}
+                  ${stagePill("2. Chọn đoạn", st.select_clips)}
+                  ${stagePill("3. Vietsub", st.vietsub)}
+                  ${stagePill("4. Thuyết minh", st.dub_export)}
+                </div>
+
+                <!-- Video lịch sử Trước & Sau -->
+                <div class="grid grid-cols-2 gap-2.5">
+                  <div class="space-y-1">
+                    <div class="text-[10px] font-semibold text-slate-400 uppercase tracking-wide">📼 Trước (Gốc)</div>
+                    ${beforeBox}
+                  </div>
+                  <div class="space-y-1">
+                    <div class="text-[10px] font-semibold text-emerald-300 uppercase tracking-wide">✨ Sau (Thành phẩm)</div>
+                    ${afterBox}
+                  </div>
+                </div>
+              </div>
+
+              <div class="pt-1 flex items-center justify-between gap-2">
+                <span class="text-[11px] text-slate-500 font-mono">#${p.job_id}</span>
+                <button type="button" onclick="openWorkspace('${p.job_id}')"
+                        class="px-4 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white transition">
+                  Mở Project →
+                </button>
+              </div>
+            </div>`;
+        }).join("");
+      } catch (err) {
+        grid.innerHTML = `<div class="md:col-span-2 glass rounded-2xl p-6 text-center text-rose-300 text-xs">Không tải được lịch sử: ${escHtml(err.message)}</div>`;
+      }
+    }
+
+    async function deleteProject(jobId, fromWorkspace) {
+      if (!jobId) return;
+      if (!confirm("Xóa project này khỏi lịch sử (và xóa các file clip đã xuất của project)?")) return;
+      const res = await fetch(`/api/studio/jobs/${jobId}`, {
+        method: "DELETE",
+        headers: { "X-CSRF-Token": CSRF_TOKEN },
+      });
+      if (res.ok) {
+        if (fromWorkspace) closeWorkspace();
+        else loadProjectsHistory();
+      }
+    }
+
+    /* ================= WORKSPACE 4 QUY TRÌNH ================= */
+    function showSourcePreview(src, label) {
+      if (!src) return;
+      const card = document.getElementById("sourcePreviewCard");
+      const player = document.getElementById("sourcePreviewPlayer");
+      const labelEl = document.getElementById("sourcePreviewLabel");
+      card.classList.remove("hidden");
+      if (labelEl) labelEl.textContent = label || "";
+      if (currentSourcePreviewSrc !== src) {
+        currentSourcePreviewSrc = src;
+        player.src = src;
+        player.load();
+      }
+    }
+
+    function updateStageUI(stages) {
+      const map = {
+        pending: { text: "Chờ", badge: "bg-slate-800 text-slate-400", border: "border-white/10" },
+        running: { text: "Đang chạy...", badge: "bg-violet-500/30 text-violet-200 animate-pulse", border: "border-violet-400/60" },
+        done: { text: "Xong ✓", badge: "bg-emerald-500/20 text-emerald-300", border: "border-emerald-400/40" },
+        error: { text: "Lỗi ✕", badge: "bg-rose-500/20 text-rose-300", border: "border-rose-400/50" },
+      };
+      for (const key of ["download", "select_clips", "vietsub", "dub_export"]) {
+        const st = (stages && stages[key]) || "pending";
+        const cfg = map[st] || map.pending;
+        const badge = document.getElementById(`stageBadge_${key}`);
+        const card = document.getElementById(`stageCard_${key}`);
+        if (badge) {
+          badge.textContent = cfg.text;
+          badge.className = `px-2 py-0.5 rounded-full text-[10px] ${cfg.badge}`;
+        }
+        if (card) {
+          card.className = `rounded-2xl p-3.5 bg-slate-900/70 border ${cfg.border} flex flex-col justify-between gap-2 transition`;
+        }
+      }
+    }
+
+    function getSelectedClipIndices() {
+      const checked = Array.from(document.querySelectorAll('input[data-select-clip]:checked'))
+        .map((el) => Number(el.getAttribute("data-select-clip")));
+      if (checked.length) return checked;
+      if (currentJobData && currentJobData.clips) {
+        return currentJobData.clips.filter((c) => c.selected).map((c) => c.index);
+      }
+      return [];
+    }
+
+    async function runStep2Split() {
+      if (!currentJobId) return;
+      document.getElementById("btnStep2").disabled = true;
+      const res = await fetch(`/api/studio/jobs/${currentJobId}/split`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": CSRF_TOKEN },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.detail || "Không thể chạy Bước 2");
+        document.getElementById("btnStep2").disabled = false;
+        return;
+      }
+      lastClipsRenderSig = "";
+      startPolling();
+    }
+
+    async function runStep3Vietsub(explicitIndices) {
+      if (!currentJobId) return;
+      const clipIndices = (explicitIndices && explicitIndices.length) ? explicitIndices : getSelectedClipIndices();
+      if (!clipIndices.length) {
+        alert("Hãy chọn ít nhất 1 phân đoạn để chạy Vietsub!");
+        return;
+      }
+      document.getElementById("btnStep3").disabled = true;
+      const res = await fetch(`/api/studio/jobs/${currentJobId}/vietsub`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": CSRF_TOKEN },
+        body: JSON.stringify({ clip_indices: clipIndices }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.detail || "Không thể chạy Bước 3 (Vietsub)");
+        document.getElementById("btnStep3").disabled = false;
+        return;
+      }
+      lastClipsRenderSig = "";
+      startPolling();
+    }
+
+    async function renderClips(indices) {
+      if (!currentJobId) return;
+      const targetIndices = (indices && indices.length) ? indices : getSelectedClipIndices();
+      if (!targetIndices.length) {
+        alert("Hãy chọn ít nhất 1 phân đoạn để thuyết minh & xuất!");
+        return;
+      }
+      document.getElementById("btnStep4").disabled = true;
+      const res = await fetch(`/api/studio/jobs/${currentJobId}/render`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": CSRF_TOKEN },
+        body: JSON.stringify({ clip_indices: targetIndices }),
+      });
+      if (res.ok) startPolling();
+      else {
+        const d = await res.json();
+        alert(d.detail || "Không thể chạy Bước 4");
+        document.getElementById("btnStep4").disabled = false;
+      }
+    }
+
+    async function toggleClipSelect(clipIndex, isSelected) {
+      if (!currentJobId) return;
+      if (currentJobData && currentJobData.clips) {
+        const c = currentJobData.clips.find((x) => x.index === clipIndex);
+        if (c) c.selected = isSelected;
+      }
+      await fetch(`/api/studio/jobs/${currentJobId}/clips/${clipIndex}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": CSRF_TOKEN },
+        body: JSON.stringify({ selected: isSelected }),
+      });
+    }
 
     function startPolling() {
       if (pollTimer) clearInterval(pollTimer);
@@ -247,42 +845,103 @@
       const job = await res.json();
       currentJobData = job;
 
-      document.getElementById("statusBadge").textContent = `${job.status.toUpperCase()} (${job.progress}%)`;
-      document.getElementById("progressBar").style.width = `${job.progress}%`;
+      document.getElementById("wsTitle").textContent = job.title || `Project #${job.job_id}`;
+      const info = job.video_info || {};
+      document.getElementById("wsMeta").textContent =
+        `#${job.job_id}` +
+        (info.duration ? ` • ${info.width || '?'}x${info.height || '?'} • ${Number(info.duration).toFixed(1)}s` : "") +
+        (job.created_at ? ` • Tạo lúc ${formatTime(job.created_at)}` : "");
+
+      updateStageUI(job.stages);
+      document.getElementById("statusBadge").textContent = `${String(job.status || "").toUpperCase()} (${job.progress || 0}%)`;
+      document.getElementById("progressBar").style.width = `${job.progress || 0}%`;
       const logBox = document.getElementById("logBox");
       logBox.textContent = (job.logs || []).join("\n");
       logBox.scrollTop = logBox.scrollHeight;
 
-      if (job.clips && job.clips.length) {
-        document.getElementById("btnRenderAll").disabled = false;
-        renderClipCards(job);
+      const isBusy = ["queued", "downloading", "selecting", "translating", "rendering"].includes(job.status);
+      document.getElementById("btnStep2").disabled = isBusy || !job.source_video;
+      document.getElementById("btnStep3").disabled = isBusy || !(job.clips && job.clips.length);
+      document.getElementById("btnStep4").disabled = isBusy || !(job.clips && job.clips.length);
+
+      if (job.source_video) {
+        showSourcePreview(`/api/studio/jobs/${job.job_id}/source`, job.title || "Video nguồn");
       }
-      if (["ready", "done", "error"].includes(job.status)) {
+
+      if (job.clips && job.clips.length) {
+        renderClipCards(job);
+      } else if (job.status === "downloaded") {
+        document.getElementById("clipsContainer").innerHTML = `
+          <div class="glass rounded-2xl p-8 text-center space-y-3">
+            <div class="text-sm text-emerald-300 font-semibold">✅ Bước 1 hoàn tất! Video gốc đã sẵn sàng ở khung trên.</div>
+            <div class="text-xs text-slate-400">Tiếp theo, bấm nút bên dưới để chạy Bước 2: Tìm &amp; Chọn phân đoạn hay nhất.</div>
+            <button type="button" onclick="runStep2Split()"
+                    class="px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-sm font-semibold text-white">
+              ✂️ Bước 2: Tìm &amp; Chọn phân đoạn hay nhất
+            </button>
+          </div>`;
+      } else if (isBusy) {
+        document.getElementById("clipsContainer").innerHTML = `
+          <div class="glass rounded-2xl p-8 text-center text-xs text-slate-400">
+            ⏳ Đang xử lý... Bạn có thể theo dõi chi tiết trong Nhật ký xử lý ở trên.
+          </div>`;
+      }
+
+      if (["downloaded", "clips_ready", "vietsub_ready", "ready", "done", "error"].includes(job.status)) {
         clearInterval(pollTimer);
-        document.getElementById("btnAnalyze").disabled = false;
       }
     }
 
-    function escAttr(s) {
-      return String(s || "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+    function playClipSegment(clipIndex, startSec, endSec) {
+      const vid = document.getElementById(`before_vid_${clipIndex}`);
+      if (!vid) return;
+      vid.currentTime = startSec;
+      vid.play().catch(() => {});
+      vid.ontimeupdate = () => {
+        if (vid.currentTime >= endSec) {
+          vid.pause();
+          vid.ontimeupdate = null;
+        }
+      };
     }
 
     function renderClipCards(job) {
       const container = document.getElementById("clipsContainer");
       if (document.activeElement && container.contains(document.activeElement)) return;
 
+      const sig = JSON.stringify({
+        job_id: job.job_id,
+        has_src: Boolean(job.source_video),
+        clips: (job.clips || []).map((c) => [c.index, c.start, c.end, c.selected, c.is_best, c.vietsub_done, c.rendered, c.rendered_at, c.size_mb, (c.segments || []).length]),
+      });
+      if (sig === lastClipsRenderSig) return;
+      lastClipsRenderSig = sig;
+
       container.innerHTML = job.clips.map((c) => {
         const scoreColor = c.score >= 80 ? "bg-emerald-500/20 text-emerald-300" : "bg-amber-500/20 text-amber-300";
-        const subRows = (c.segments || []).map((s, i) => `
+        const bestBadge = c.is_best ? `<span class="text-xs px-2 py-0.5 rounded-full bg-amber-500/25 text-amber-200 border border-amber-400/40">⭐ Hay nhất</span>` : "";
+        const subBadge = c.vietsub_done ? `<span class="text-xs px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300">✅ Đã Vietsub</span>` : `<span class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-400">Chưa Vietsub</span>`;
+        const subRows = (c.segments || []).map((s, i) => {
+          const r = s.role || "narrator";
+          return `
           <div class="grid grid-cols-12 gap-2 items-center text-xs">
-            <span class="col-span-2 text-slate-500 font-mono">${s.start.toFixed(1)}s–${s.end.toFixed(1)}s</span>
-            <input data-clip="${c.index}" data-field="vi" data-seg="${i}" value="${escAttr(s.vi_text || s.text)}"
+            <span class="col-span-2 text-slate-500 font-mono text-[11px]">${s.start.toFixed(1)}s–${s.end.toFixed(1)}s</span>
+            <select data-clip="${c.index}" data-field="role" data-seg="${i}"
+                    class="col-span-2 bg-slate-900 border border-violet-400/30 rounded-lg px-1.5 py-1.5 text-[11px] text-violet-200">
+              <option value="child" ${r === 'child' ? 'selected' : ''}>🧒 Trẻ nhỏ</option>
+              <option value="female" ${r === 'female' ? 'selected' : ''}>👩 Nữ</option>
+              <option value="male" ${r === 'male' ? 'selected' : ''}>👨 Nam</option>
+              <option value="elder" ${r === 'elder' ? 'selected' : ''}>👴 Người già</option>
+              <option value="narrator" ${r === 'narrator' ? 'selected' : ''}>🎙 Dẫn chuyện</option>
+            </select>
+            <input data-clip="${c.index}" data-field="vi" data-seg="${i}" value="${escHtml(s.vi_text || s.text)}"
                    placeholder="Vietsub hiển thị"
-                   class="col-span-5 bg-slate-950/70 border border-white/10 rounded-lg px-2 py-1.5 text-slate-100" />
-            <input data-clip="${c.index}" data-field="dub" data-seg="${i}" value="${escAttr(s.dub_text || s.vi_text || s.text)}"
+                   class="col-span-4 bg-slate-950/70 border border-white/10 rounded-lg px-2 py-1.5 text-slate-100" />
+            <input data-clip="${c.index}" data-field="dub" data-seg="${i}" value="${escHtml(s.dub_text || s.vi_text || s.text)}"
                    placeholder="Lời lồng tiếng TTS"
-                   class="col-span-5 bg-slate-950/70 border border-cyan-500/20 rounded-lg px-2 py-1.5 text-cyan-100" />
-          </div>`).join("");
+                   class="col-span-4 bg-slate-950/70 border border-cyan-500/20 rounded-lg px-2 py-1.5 text-cyan-100" />
+          </div>`;
+        }).join("");
 
         const dlBtn = c.rendered
           ? `<a href="/api/studio/jobs/${job.job_id}/download/${c.filename}"
@@ -291,22 +950,61 @@
              </a>`
           : "";
 
+        const beforeSrc = `/api/studio/jobs/${job.job_id}/source#t=${c.start.toFixed(1)},${c.end.toFixed(1)}`;
+        const afterHtml = c.rendered
+          ? `<video controls preload="metadata"
+                    src="/api/studio/jobs/${job.job_id}/preview/${c.filename}?t=${c.rendered_at || ''}"
+                    class="w-full h-72 rounded-xl bg-black border border-emerald-500/30"></video>`
+          : `<div class="w-full h-72 rounded-xl bg-slate-950/60 border border-dashed border-white/10 flex flex-col items-center justify-center text-center p-4 text-xs text-slate-400 gap-2">
+               <span class="text-2xl">🎬</span>
+               <span>Chưa xuất clip này</span>
+               <span class="text-[11px] text-slate-500">Bấm "📝 Vietsub" → "🎙️ Thuyết minh &amp; Xuất" để xem thành phẩm</span>
+             </div>`;
+
         return `
-          <div class="glass rounded-2xl p-5 space-y-3">
+          <div class="glass rounded-2xl p-5 space-y-4 ${c.selected ? 'ring-1 ring-violet-400/50' : ''}">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <div class="flex items-center gap-2.5">
-                <span class="font-bold text-violet-300">Clip #${c.index}</span>
+              <div class="flex flex-wrap items-center gap-2">
+                <label class="flex items-center gap-1.5 cursor-pointer select-none">
+                  <input type="checkbox" data-select-clip="${c.index}" ${c.selected ? "checked" : ""}
+                         onchange="toggleClipSelect(${c.index}, this.checked)"
+                         class="w-4 h-4 accent-violet-500" />
+                  <span class="font-bold text-violet-300">Clip #${c.index}</span>
+                </label>
+                ${bestBadge}
                 <span class="text-xs px-2.5 py-0.5 rounded-full ${scoreColor}">Điểm: ${c.score}/100</span>
+                ${subBadge}
                 <span class="text-xs text-slate-400">${c.start.toFixed(1)}s → ${c.end.toFixed(1)}s (${c.duration}s)</span>
               </div>
-              <div class="flex items-center gap-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <button onclick="runStep3Vietsub([${c.index}])" class="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-semibold">📝 Vietsub</button>
                 <button onclick="saveClip(${c.index})" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs">💾 Lưu sửa</button>
-                <button onclick="renderClips([${c.index}])" class="px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-xs font-semibold">🎬 Xuất clip này</button>
+                <button onclick="renderClips([${c.index}])" class="px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-xs font-semibold">🎙️ Thuyết minh &amp; Xuất</button>
                 ${dlBtn}
               </div>
             </div>
 
             <div class="text-[11px] text-slate-400">Gợi ý: ${(c.reasons || []).join(" • ")}</div>
+
+            <!-- So sánh video Trước và Sau khi xuất -->
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div class="bg-slate-950/50 border border-white/10 rounded-2xl p-3 space-y-2">
+                <div class="flex items-center justify-between">
+                  <span class="text-xs font-semibold text-slate-300">📼 Trước khi xuất (Gốc)</span>
+                  <button type="button" onclick="playClipSegment(${c.index}, ${c.start}, ${c.end})"
+                          class="text-[11px] text-violet-300 hover:underline">▶ Phát đoạn ${c.start.toFixed(1)}s–${c.end.toFixed(1)}s</button>
+                </div>
+                <video id="before_vid_${c.index}" controls preload="metadata" src="${beforeSrc}"
+                       class="w-full h-72 rounded-xl bg-black border border-white/10"></video>
+              </div>
+              <div class="bg-slate-950/50 border border-white/10 rounded-2xl p-3 space-y-2">
+                <div class="flex items-center justify-between">
+                  <span class="text-xs font-semibold text-emerald-300">✨ Sau khi xuất (Thành phẩm)</span>
+                  ${c.rendered ? `<span class="text-[11px] text-emerald-400">${c.size_mb || '?'} MB</span>` : `<span class="text-[11px] text-slate-500">Chờ render</span>`}
+                </div>
+                ${afterHtml}
+              </div>
+            </div>
 
             <div>
               <div class="flex justify-between items-center mb-1">
@@ -314,7 +1012,7 @@
                 <button onclick="copyCaption(${c.index})" class="text-[11px] text-cyan-400 hover:underline">📋 Copy caption</button>
               </div>
               <textarea id="cap_${c.index}" rows="3"
-                        class="w-full bg-slate-950/70 border border-white/10 rounded-xl p-2.5 text-xs">${c.caption || ""}</textarea>
+                        class="w-full bg-slate-950/70 border border-white/10 rounded-xl p-2.5 text-xs">${escHtml(c.caption || "")}</textarea>
             </div>
 
             <details class="bg-slate-900/40 rounded-xl p-3 border border-white/5">
@@ -322,9 +1020,10 @@
                 ✏️ Sửa nhanh phụ đề Vietsub &amp; Lời lồng tiếng (${(c.segments || []).length} câu)
               </summary>
               <div class="grid grid-cols-12 gap-2 text-[11px] text-slate-400 mt-3 mb-1 px-1">
-                <span class="col-span-2">Mốc thời gian</span>
-                <span class="col-span-5">Phụ đề Vietsub (trên màn hình)</span>
-                <span class="col-span-5 text-cyan-300">Lời lồng tiếng (TTS đọc)</span>
+                <span class="col-span-2">Mốc</span>
+                <span class="col-span-2 text-violet-300">Vai giọng đọc</span>
+                <span class="col-span-4">Phụ đề Vietsub</span>
+                <span class="col-span-4 text-cyan-300">Lời lồng tiếng (TTS)</span>
               </div>
               <div class="space-y-2 max-h-60 overflow-y-auto pr-1">${subRows}</div>
             </details>
@@ -338,10 +1037,12 @@
       const caption = document.getElementById(`cap_${clipIndex}`).value;
       const viInputs = document.querySelectorAll(`input[data-clip="${clipIndex}"][data-field="vi"]`);
       const dubInputs = document.querySelectorAll(`input[data-clip="${clipIndex}"][data-field="dub"]`);
+      const roleSelects = document.querySelectorAll(`select[data-clip="${clipIndex}"][data-field="role"]`);
       const segments = clip.segments.map((s, idx) => ({
         ...s,
         vi_text: viInputs[idx] ? viInputs[idx].value : s.vi_text,
         dub_text: dubInputs[idx] ? dubInputs[idx].value : s.dub_text,
+        role: roleSelects[idx] ? roleSelects[idx].value : (s.role || "narrator"),
       }));
       const res = await fetch(`/api/studio/jobs/${currentJobId}/clips/${clipIndex}`, {
         method: "PUT",
@@ -357,57 +1058,9 @@
       alert("Đã copy caption Facebook!");
     }
 
-    function toggleTtsFields() {
-      const eng = document.getElementById("ttsEngine").value;
-      const wrap = document.getElementById("elevenlabsVoiceWrap");
-      wrap.classList.toggle("hidden", eng === "edge_tts");
-    }
-
-    async function saveStudioConfig() {
-      const payload = {
-        cookie_browser: document.getElementById("cookieBrowser").value,
-        whisper_model: document.getElementById("whisperModel").value,
-        duration_preset: document.getElementById("durationPreset").value,
-        enable_translate: document.getElementById("enableTranslate").checked,
-        aspect_ratio: document.getElementById("aspectRatio").value,
-        sub_style: document.getElementById("subStyle").value,
-        burn_subtitles: document.getElementById("burnSubtitles").checked,
-        enable_tts: document.getElementById("enableTts").checked,
-        tts_engine: document.getElementById("ttsEngine").value,
-        tts_voice: document.getElementById("ttsVoice").value,
-        elevenlabs_voice_id: document.getElementById("elevenlabsVoice").value.trim(),
-      };
-      const res = await fetch("/api/studio/config", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-CSRF-Token": CSRF_TOKEN },
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json();
-      alert(data.message || (res.ok ? "Đã lưu cấu hình!" : "Lỗi lưu cấu hình."));
-    }
-
-    async function renderClips(indices) {
-      if (!currentJobId) return;
-      const engine = document.getElementById("ttsEngine").value;
-      const payload = {
-        clip_indices: indices,
-        aspect_ratio: document.getElementById("aspectRatio").value,
-        sub_style: document.getElementById("subStyle").value,
-        burn_subtitles: document.getElementById("burnSubtitles").checked,
-        use_translated_sub: true,
-        enable_tts: document.getElementById("enableTts").checked,
-        tts_engine: engine,
-        tts_voice: document.getElementById("ttsVoice").value,
-        elevenlabs_voice: document.getElementById("elevenlabsVoice").value.trim(),
-        use_elevenlabs: engine !== "edge_tts",
-      };
-      const res = await fetch(`/api/studio/jobs/${currentJobId}/render`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-CSRF-Token": CSRF_TOKEN },
-        body: JSON.stringify(payload),
-      });
-      if (res.ok) startPolling();
-    }
+    // Khởi tạo khi tải trang
+    refreshConfigSummary();
+    loadProjectsHistory();
   </script>
 </body>
 </html>
