@@ -291,8 +291,8 @@
             </div>
             <div class="lg:col-span-4 flex flex-col gap-2">
               <label class="flex items-center gap-2 text-[11px] text-emerald-300 cursor-pointer">
-                <input type="checkbox" id="tlSendTelegram" checked class="w-3.5 h-3.5 accent-emerald-500" />
-                📨 Ghép xong gửi Tele duyệt đăng FB (nhãn AI)
+                <input type="checkbox" id="tlSendTelegram" class="w-3.5 h-3.5 accent-emerald-500" />
+                📨 Ghép xong tự gửi Tele duyệt đăng FB (nhãn AI)
               </label>
               <button type="button" id="btnMergeTimeline" onclick="runTimelineMerge()"
                       class="w-full py-2 rounded-xl bg-gradient-to-r from-cyan-600 to-emerald-500 hover:opacity-95 disabled:opacity-40 text-xs font-bold text-white shadow">
@@ -1391,15 +1391,32 @@
           <div class="flex-1 min-w-0 space-y-2 w-full">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="font-bold text-sm text-emerald-300">🎞️ ${escHtml(m.filename)} (${m.size_mb} MB • ${fmtSec(m.duration)})</div>
-              <a href="/api/studio/jobs/${job.job_id}/download/${m.filename}"
-                 class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white">
-                ⬇️ Tải video đã ghép
-              </a>
+              <div class="flex flex-wrap items-center gap-2">
+                <button type="button" onclick="sendMergedTelegram('${escHtml(m.filename)}')"
+                        class="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-xs font-semibold text-white">
+                  📨 Gửi Tele duyệt FB (AI)
+                </button>
+                <a href="/api/studio/jobs/${job.job_id}/download/${m.filename}"
+                   class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white">
+                  ⬇️ Tải video đã ghép
+                </a>
+              </div>
             </div>
             <div class="text-xs text-slate-300">Thứ tự ghép: <b>${(m.clip_indices || []).map((i) => `Tập ${i}`).join(" → ")}</b></div>
             <div class="text-[11px] text-slate-400 whitespace-pre-line line-clamp-3">${escHtml(m.caption || "")}</div>
           </div>
         </div>`).join("");
+    }
+
+    async function sendMergedTelegram(filename) {
+      if (!currentJobId) return;
+      const res = await fetch(`/api/studio/jobs/${currentJobId}/merged/${encodeURIComponent(filename)}/send-telegram`, {
+        method: "POST",
+        headers: { "X-CSRF-Token": CSRF_TOKEN },
+      });
+      const data = await res.json();
+      if (res.ok) alert(`✅ Đã gửi ${filename} lên Telegram! Mở Telegram bấm Duyệt để đăng lên Fanpage (luôn gắn nhãn AI).`);
+      else alert(data.detail || "Không gửi được lên Telegram.");
     }
 
     async function runTimelineMerge() {

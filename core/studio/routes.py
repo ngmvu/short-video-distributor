@@ -385,8 +385,8 @@ def _run_render_pipeline(job_id: str, clip_indices: list[int], render_cfg: dict)
                         orig["rendered_at"] = int(time.time())
             _log(job_id, f"✅ Đã xuất xong {clip['filename']} ({size_mb} MB)", progress=pct)
 
-            # Tự gửi lên Telegram chờ duyệt đăng Fanpage (gắn nhãn AI) nếu đang bật
-            if render_cfg.get("auto_send_telegram_approve", True):
+            # Chỉ tự gửi Telegram nếu người dùng chủ động bật trong Cấu hình (mặc định TẮT để xem/ghép trước)
+            if render_cfg.get("auto_send_telegram_approve", False):
                 try:
                     from core.tele.studio_approve_bot import send_clip_for_approval
 
@@ -459,7 +459,7 @@ def _run_full_4steps(job_id: str) -> None:
         "elevenlabs_voice": saved_cfg.get("elevenlabs_voice_id", ""),
         "elevenlabs_model_id": saved_cfg.get("elevenlabs_model_id", "eleven_flash_v2_5"),
         "auto_role_voices": saved_cfg.get("auto_role_voices", True),
-        "auto_send_telegram_approve": saved_cfg.get("auto_send_telegram_approve", True),
+        "auto_send_telegram_approve": saved_cfg.get("auto_send_telegram_approve", False),
         "merge_position": saved_cfg.get("merge_position", "none"),
         "merge_video_path": saved_cfg.get("merge_video_path", ""),
     }
@@ -567,7 +567,7 @@ def _run_add_episode_pipeline(
                 "elevenlabs_voice": saved_cfg.get("elevenlabs_voice_id", ""),
                 "elevenlabs_model_id": saved_cfg.get("elevenlabs_model_id", "eleven_flash_v2_5"),
                 "auto_role_voices": saved_cfg.get("auto_role_voices", True),
-                "auto_send_telegram_approve": saved_cfg.get("auto_send_telegram_approve", True),
+                "auto_send_telegram_approve": saved_cfg.get("auto_send_telegram_approve", False),
                 "merge_position": saved_cfg.get("merge_position", "none"),
                 "merge_video_path": saved_cfg.get("merge_video_path", ""),
             }
@@ -879,7 +879,7 @@ def studio_start_render(job_id: str):
         "elevenlabs_voice": payload.get("elevenlabs_voice") if "elevenlabs_voice" in payload else saved_cfg.get("elevenlabs_voice_id", ""),
         "elevenlabs_model_id": payload.get("elevenlabs_model_id") or saved_cfg.get("elevenlabs_model_id", "eleven_flash_v2_5"),
         "auto_role_voices": payload.get("auto_role_voices") if "auto_role_voices" in payload else saved_cfg.get("auto_role_voices", True),
-        "auto_send_telegram_approve": payload.get("auto_send_telegram_approve") if "auto_send_telegram_approve" in payload else saved_cfg.get("auto_send_telegram_approve", True),
+        "auto_send_telegram_approve": payload.get("auto_send_telegram_approve") if "auto_send_telegram_approve" in payload else saved_cfg.get("auto_send_telegram_approve", False),
         "merge_position": payload.get("merge_position") or saved_cfg.get("merge_position", "none"),
         "merge_video_path": payload.get("merge_video_path") if "merge_video_path" in payload else saved_cfg.get("merge_video_path", ""),
     }
@@ -992,7 +992,7 @@ def studio_merge_timeline(job_id: str):
             "Trọn bộ các tập nối tiếp siêu cuốn — follow trang để đón xem tập tiếp theo nhé 👇\n\n"
             "#hoathinhhai #haihuoc #videogiaitri #reelsfb #fanpage"
         )
-    send_tg = bool(payload.get("send_telegram", True))
+    send_tg = bool(payload.get("send_telegram", False))
 
     def _worker() -> None:
         try:
@@ -1040,6 +1040,35 @@ def studio_merge_timeline(job_id: str):
 
     _executor.submit(_worker)
     return jsonify({"ok": True, "filename": out_name})
+
+
+@studio_bp.route("/api/studio/jobs/<job_id>/merged/<filename>/send-telegram", methods=["POST"])
+def studio_send_merged_telegram(job_id: str, filename: str):
+    """Gửi thủ công video đã ghép trên Timeline lên Telegram chờ duyệt đăng Fanpage (luôn gắn nhãn AI)."""
+    safe_name = Path(filename).name
+    out_mp4 = (OUTPUT_DIR / job_id / safe_name).resolve()
+    if out_mp4.parent != (OUTPUT_DIR / job_id).resolve() or not out_mp4.is_file():
+        return jsonify({"detail": "Không tìm thấy video đã ghép."}), 404
+    with _JOBS_LOCK:
+        job = _JOBS.get(job_id)
+        if not job:
+            return jsonify({"detail": "Không tìm thấy project."}), 404
+        rec = next((m for m in (job.get("merged_videos") or []) if m.get("filename") == safe_name), {})
+        title = str(job.get("title") or safe_name)
+    try:
+        from core.tele.studio_approve_bot import send_clip_for_approval
+
+        res = send_clip_for_approval(
+            job_id=job_id,
+            clip_index=int((rec.get("clip_indices") or [1])[0]),
+            video_path=out_mp4,
+            title=title,
+            caption=str(rec.get("caption") or title),
+        )
+        _log(job_id, f"📨 Đã gửi {safe_name} lên Telegram chờ duyệt đăng Fanpage (luôn gắn nhãn AI)!")
+        return jsonify({"ok": True, **res})
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"detail": f"Không gửi được lên Telegram: {exc}"}), 500
 
 
 @studio_bp.route("/api/studio/jobs/<job_id>/clips/<int:clip_index>/send-telegram", methods=["POST"])
