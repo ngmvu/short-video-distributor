@@ -220,6 +220,10 @@ app.config.update(
     MAX_CONTENT_LENGTH=1024 * 1024 * 1024,
 )
 
+from core.studio.routes import studio_bp  # noqa: E402
+
+app.register_blueprint(studio_bp)
+
 _process_lock = threading.Lock()
 _managed_process: subprocess.Popen[bytes] | None = None
 _managed_mode: str | None = None
@@ -1068,7 +1072,7 @@ def _protect_local_dashboard() -> None:
         abort(403)
 
     if request.method == "POST":
-        supplied = request.form.get("csrf_token", "")
+        supplied = request.form.get("csrf_token", "") or request.headers.get("X-CSRF-Token", "")
         expected = session.get(_csrf_session_key, "")
         if not expected or not hmac.compare_digest(supplied, expected):
             if request.path.startswith("/api/"):
@@ -1130,7 +1134,8 @@ _STATUS_PAGE = """<!doctype html>
 <title>Short Video Distributor</title>
 <style>body{{font:15px/1.5 system-ui,sans-serif;max-width:640px;margin:40px auto;padding:0 16px;color:#222}}</style></head>
 <body><h1>Short Video Distributor</h1>
-<p>Server đang chạy. Giao diện web đã bỏ — mọi thao tác và cấu hình dùng trên <b>Telegram</b>
+<p><a href="/studio" style="display:inline-block;padding:10px 18px;background:#6d28d9;color:#fff;border-radius:10px;text-decoration:none;font-weight:600">🎬 Mở FB Clip Studio (Web UI cắt clip / Vietsub / Lồng tiếng)</a></p>
+<p>Server đang chạy. Các lệnh tự động khác vẫn dùng trên <b>Telegram</b>
 (/menu, /lich lịch đăng, /flow cấu hình, /server).</p>
 <ul><li>Bot Telegram: {bot}</li><li>Kịch bản trong hàng đợi: {queue}</li><li>Video trong storage/downloads: {videos}</li></ul>
 <input type="hidden" name="csrf_token" value="{csrf}">
