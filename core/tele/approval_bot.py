@@ -2142,12 +2142,12 @@ async def handle_text_message(
         return
     if text not in MENU_BUTTON_ACTIONS and await agent_bot.handle_text(message, text):
         return
-    # 📥 Import mode before /thoai: there a pasted Reel link means "import this video".
+    # 📥 Import & watermark/aspect modes before /thoai so pasted FB/TT/YT links stay in the active mode.
     if text not in MENU_BUTTON_ACTIONS and await import_bot.handle_text(message, text):
         return
-    if text not in MENU_BUTTON_ACTIONS and await transcribe_bot.handle_text(message, text):
-        return
     if text not in MENU_BUTTON_ACTIONS and await watermark_bot.handle_text(message, text):
+        return
+    if text not in MENU_BUTTON_ACTIONS and await transcribe_bot.handle_text(message, text):
         return
     if text not in MENU_BUTTON_ACTIONS and await schedule_bot.handle_text(message, text):
         return
