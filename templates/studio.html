@@ -95,13 +95,18 @@
 
             <!-- Thanh tóm tắt cấu hình đang dùng -->
             <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/5 text-[11px] text-slate-400">
-              <div id="activeConfigSummary">
-                Đang áp dụng cấu hình:
-                <span class="text-slate-200 font-medium" id="cfgSummaryText"></span>
+              <label class="flex items-center gap-2 text-xs text-emerald-300 font-semibold cursor-pointer">
+                <input type="checkbox" name="run_all_steps" value="true" checked class="w-4 h-4 accent-emerald-500" />
+                ⚡ Tự chạy 1 mạch Full 4 bước (Tải → Chọn đoạn → Vietsub → Thuyết minh &amp; Gửi Tele)
+              </label>
+              <div class="flex items-center gap-3">
+                <span id="activeConfigSummary">
+                  <span class="text-slate-200 font-medium" id="cfgSummaryText"></span>
+                </span>
+                <button type="button" onclick="switchTab('settings')" class="text-violet-300 hover:text-violet-200 hover:underline font-medium">
+                  ⚙️ Cấu hình →
+                </button>
               </div>
-              <button type="button" onclick="switchTab('settings')" class="text-violet-300 hover:text-violet-200 hover:underline font-medium">
-                ⚙️ Chỉnh trong tab Cấu hình →
-              </button>
             </div>
           </form>
         </div>
@@ -145,6 +150,10 @@
             </div>
           </div>
           <div class="flex items-center gap-2">
+            <button type="button" id="btnRunAll" onclick="runAllSteps()"
+                    class="px-3.5 py-2 rounded-xl bg-gradient-to-r from-violet-600 to-emerald-500 hover:opacity-95 disabled:opacity-40 text-xs font-bold text-white shadow">
+              ⚡ Chạy Full 4 bước
+            </button>
             <button type="button" onclick="switchTab('settings')"
                     class="px-3 py-2 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-xs text-slate-200 border border-white/10">
               ⚙️ Cấu hình render
@@ -768,6 +777,24 @@
       return [];
     }
 
+    async function runAllSteps() {
+      if (!currentJobId) return;
+      const btn = document.getElementById("btnRunAll");
+      if (btn) btn.disabled = true;
+      const res = await fetch(`/api/studio/jobs/${currentJobId}/run-all`, {
+        method: "POST",
+        headers: { "X-CSRF-Token": CSRF_TOKEN },
+      });
+      if (res.ok) {
+        lastClipsRenderSig = "";
+        startPolling();
+      } else {
+        const d = await res.json();
+        alert(d.detail || "Không chạy được Full 4 bước");
+        if (btn) btn.disabled = false;
+      }
+    }
+
     async function runStep2Split() {
       if (!currentJobId) return;
       document.getElementById("btnStep2").disabled = true;
@@ -871,6 +898,8 @@
       logBox.scrollTop = logBox.scrollHeight;
 
       const isBusy = ["queued", "downloading", "selecting", "translating", "rendering"].includes(job.status);
+      const btnAll = document.getElementById("btnRunAll");
+      if (btnAll) btnAll.disabled = isBusy;
       document.getElementById("btnStep2").disabled = isBusy || !job.source_video;
       document.getElementById("btnStep3").disabled = isBusy || !(job.clips && job.clips.length);
       document.getElementById("btnStep4").disabled = isBusy || !(job.clips && job.clips.length);

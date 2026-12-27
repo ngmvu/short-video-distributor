@@ -36,7 +36,7 @@ for _d in (INPUT_DIR, TEMP_DIR, OUTPUT_DIR, MERGE_ASSETS_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 
 studio_bp = Blueprint("studio", __name__)
-_executor = ThreadPoolExecutor(max_workers=2)
+_executor = ThreadPoolExecutor(max_workers=4)
 _JOBS: dict[str, dict[str, Any]] = {}
 _JOBS_LOCK = threading.Lock()
 
@@ -411,6 +411,60 @@ def _run_render_pipeline(job_id: str, clip_indices: list[int], render_cfg: dict)
             _JOBS[job_id]["error"] = str(exc)
 
 
+def _run_full_4steps(job_id: str) -> None:
+    """Chạy tự động 1 mạch đủ cả 4 quy trình: 1. Tải về -> 2. Chọn đoạn hay -> 3. Vietsub -> 4. Thuyết minh & Gửi Tele."""
+    _log(job_id, "⚡ Kích hoạt chế độ chạy tự động Full 4 bước (1 → 2 → 3 → 4)...")
+    with _JOBS_LOCK:
+        job = _JOBS.get(job_id)
+        if not job:
+            return
+        stages = dict(job.get("stages") or {})
+        cfg = dict(job.get("config") or {})
+
+    saved_cfg = load_studio_config()
+    if stages.get("download") != "done":
+        _run_step1_download(job_id)
+        with _JOBS_LOCK:
+            if _JOBS[job_id].get("status") == "error":
+                return
+
+    with _JOBS_LOCK:
+        stages = dict(_JOBS[job_id].get("stages") or {})
+    if stages.get("select_clips") != "done":
+        _run_step2_select_clips(
+            job_id,
+            str(cfg.get("whisper_model") or saved_cfg.get("whisper_model", "small")),
+            str(cfg.get("duration_preset") or saved_cfg.get("duration_preset", "60-90")),
+        )
+        with _JOBS_LOCK:
+            if _JOBS[job_id].get("status") == "error":
+                return
+
+    with _JOBS_LOCK:
+        stages = dict(_JOBS[job_id].get("stages") or {})
+    if stages.get("vietsub") != "done":
+        _run_step3_vietsub(job_id, [])
+        with _JOBS_LOCK:
+            if _JOBS[job_id].get("status") == "error":
+                return
+
+    render_cfg = {
+        "aspect_ratio": saved_cfg.get("aspect_ratio", "9:16"),
+        "sub_style": saved_cfg.get("sub_style", "fb_bold_outline"),
+        "burn_subtitles": saved_cfg.get("burn_subtitles", True),
+        "use_translated_sub": saved_cfg.get("enable_translate", True),
+        "enable_tts": saved_cfg.get("enable_tts", True),
+        "tts_engine": saved_cfg.get("tts_engine", "elevenlabs_api"),
+        "elevenlabs_voice": saved_cfg.get("elevenlabs_voice_id", ""),
+        "elevenlabs_model_id": saved_cfg.get("elevenlabs_model_id", "eleven_flash_v2_5"),
+        "auto_role_voices": saved_cfg.get("auto_role_voices", True),
+        "auto_send_telegram_approve": saved_cfg.get("auto_send_telegram_approve", True),
+        "merge_position": saved_cfg.get("merge_position", "none"),
+        "merge_video_path": saved_cfg.get("merge_video_path", ""),
+    }
+    _run_render_pipeline(job_id, [], render_cfg)
+
+
 @studio_bp.route("/studio")
 def studio_page():
     csrf = session.get("_dashboard_csrf")
@@ -555,8 +609,23 @@ def studio_jobs_collection():
         }
         _save_projects_unlocked()
 
-    _executor.submit(_run_step1_download, job_id)
+    run_all_steps = str(request.form.get("run_all_steps", "false")).lower() in ("true", "1", "on", "yes")
+    if run_all_steps:
+        _executor.submit(_run_full_4steps, job_id)
+    else:
+        _executor.submit(_run_step1_download, job_id)
     return jsonify({"job_id": job_id})
+
+
+@studio_bp.route("/api/studio/jobs/<job_id>/run-all", methods=["POST"])
+def studio_run_all_steps(job_id: str):
+    """Chạy tự động 1 mạch tất cả các bước còn lại (1 → 2 → 3 → 4) cho project."""
+    with _JOBS_LOCK:
+        job = _JOBS.get(job_id)
+        if not job:
+            return jsonify({"detail": "Không tìm thấy project."}), 404
+    _executor.submit(_run_full_4steps, job_id)
+    return jsonify({"ok": True})
 
 
 @studio_bp.route("/api/studio/jobs/<job_id>", methods=["GET", "DELETE"])
