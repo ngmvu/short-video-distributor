@@ -110,10 +110,17 @@ async def _synth_edge_tts_async(text: str, dst_mp3: Path, voice: str) -> None:
     await comm.save(str(dst_mp3))
 
 
-def _synth_line_fallback(text: str, dst_mp3: Path, voice: str, use_elevenlabs: bool = False) -> Path:
+def _synth_line_fallback(
+    text: str,
+    dst_mp3: Path,
+    voice: str,
+    *,
+    allow_elevenlabs_api: bool = False,
+    elevenlabs_voice: str = "",
+) -> Path:
     api_key = (os.getenv("ELEVENLABS_API_KEY") or "").strip()
-    voice_id = (os.getenv("ELEVENLABS_VOICE_ID") or "").strip()
-    if use_elevenlabs and api_key and voice_id:
+    voice_id = (elevenlabs_voice or os.getenv("ELEVENLABS_VOICE_ID") or "").strip()
+    if allow_elevenlabs_api and api_key and voice_id:
         if _synth_elevenlabs_api(text, dst_mp3, api_key, voice_id):
             return dst_mp3
     asyncio.run(_synth_edge_tts_async(text, dst_mp3, voice))
@@ -146,10 +153,17 @@ def build_clip_voiceover(
     work_dir: Path,
     *,
     voice: str = "vi-VN-HoaiMyNeural",
+    tts_engine: str = "edge_tts",
+    elevenlabs_voice: str = "",
     use_elevenlabs: bool = False,
     log_cb: Optional[Callable[[str], None]] = None,
 ) -> Optional[Path]:
-    """Tạo file voiceover khớp từng mốc thời gian cho 1 clip (ưu tiên ElevenLabs MCP nếu bật)."""
+    """Tạo file voiceover khớp từng mốc thời gian cho 1 clip theo công nghệ TTS người dùng chọn:
+    - edge_tts: Edge-TTS miễn phí (vi-VN-HoaiMyNeural / vi-VN-NamMinhNeural)
+    - elevenlabs_mcp: ElevenLabs qua Antigravity Bridge + MCP (fallback API -> edge-tts)
+    - elevenlabs_api: ElevenLabs REST API từ ELEVENLABS_API_KEY (fallback edge-tts)
+    - auto: ElevenLabs MCP -> ElevenLabs API -> Edge-TTS
+    """
     work_dir.mkdir(parents=True, exist_ok=True)
     items: list[tuple[int, float, float, str, Path]] = []
     for idx, seg in enumerate(clip_segments, start=1):
@@ -163,14 +177,21 @@ def build_clip_voiceover(
     if not items:
         return None
 
-    # Nếu bật ElevenLabs và chưa có API key cứng -> gọi ElevenLabs MCP qua Antigravity Bridge trước
+    engine = (tts_engine or ("elevenlabs_mcp" if use_elevenlabs else "edge_tts")).strip().lower()
+    want_mcp = engine in ("elevenlabs_mcp", "auto")
+    want_api = engine in ("elevenlabs_api", "elevenlabs_mcp", "auto")
+
     mcp_files: dict[int, Path] = {}
-    if use_elevenlabs and not (os.getenv("ELEVENLABS_API_KEY") or "").strip() and bridge_is_ready():
+    if want_mcp and bridge_is_ready():
         spec = [
             {"idx": idx, "text": txt, "output_path": str(raw_mp3.resolve())}
             for idx, _s, _e, txt, raw_mp3 in items
         ]
-        mcp_files = _synth_clip_via_elevenlabs_mcp(spec, work_dir, voice_hint=voice, log_cb=log_cb)
+        mcp_files = _synth_clip_via_elevenlabs_mcp(
+            spec, work_dir, voice_hint=elevenlabs_voice or voice, log_cb=log_cb
+        )
+    elif want_mcp and log_cb:
+        log_cb("⚠️ Antigravity Bridge chưa kết nối → chuyển sang fallback ElevenLabs API / Edge-TTS...")
 
     rendered_lines: list[tuple[float, Path]] = []
     for idx, start_s, end_s, txt, raw_mp3 in items:
@@ -178,7 +199,13 @@ def build_clip_voiceover(
         try:
             src_audio = mcp_files.get(idx)
             if src_audio is None:
-                src_audio = _synth_line_fallback(txt, raw_mp3, voice=voice, use_elevenlabs=use_elevenlabs)
+                src_audio = _synth_line_fallback(
+                    txt,
+                    raw_mp3,
+                    voice=voice,
+                    allow_elevenlabs_api=want_api,
+                    elevenlabs_voice=elevenlabs_voice,
+                )
             _fit_tempo(src_audio, fit_wav, target_dur=end_s - start_s)
             rendered_lines.append((start_s, fit_wav))
         except Exception as exc:
