@@ -136,12 +136,6 @@ def send_clip_for_approval(
                 {
                     "text": "✅ Duyệt & Đăng Fanpage (Gắn nhãn AI)",
                     "callback_data": f"{CALLBACK_PREFIX}approve_ai:{token}",
-                }
-            ],
-            [
-                {
-                    "text": "📄 Đăng Fanpage (Không gắn nhãn AI)",
-                    "callback_data": f"{CALLBACK_PREFIX}approve_noai:{token}",
                 },
                 {
                     "text": "❌ Bỏ qua",
@@ -273,9 +267,9 @@ async def handle_callback(query: Any) -> None:
             await query.answer("Clip này đã được đăng lên Fanpage rồi!", show_alert=True)
             return
         _busy.add(token)
-        is_ai = action == "approve_ai"
-        await query.answer("🚀 Đang đăng lên Fanpage (gắn nhãn AI)..." if is_ai else "🚀 Đang đăng lên Fanpage...")
-        task = asyncio.create_task(_publish_task(query.message, token, is_ai_generated=is_ai))
+        # Luôn luôn gắn nhãn AI (is_ai_generated=True) khi đăng Fanpage
+        await query.answer("🚀 Đang đăng lên Fanpage (luôn gắn nhãn AI)...")
+        task = asyncio.create_task(_publish_task(query.message, token, is_ai_generated=True))
         _bg_tasks.add(task)
         task.add_done_callback(_bg_tasks.discard)
         return
