@@ -116,7 +116,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         )
 
     dst_ass.parent.mkdir(parents=True, exist_ok=True)
-    dst_ass.write_text("\n".join(lines), encoding="utf-8")
+    # Ghi UTF-8 with BOM để libass trên Windows hiển thị chuẩn 100% dấu tiếng Việt
+    dst_ass.write_text("\n".join(lines), encoding="utf-8-sig")
     return dst_ass
 
 
