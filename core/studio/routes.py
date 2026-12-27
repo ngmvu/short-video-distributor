@@ -322,18 +322,16 @@ def _run_render_pipeline(job_id: str, clip_indices: list[int], render_cfg: dict)
 
             voice_wav = None
             if render_cfg.get("enable_tts") and clip.get("segments"):
-                tts_engine = str(render_cfg.get("tts_engine") or ("elevenlabs_mcp" if render_cfg.get("use_elevenlabs") else "edge_tts"))
-                _log(job_id, f"Clip #{c_idx}: đang tạo thuyết minh [{tts_engine}] ({render_cfg.get('tts_voice')})...")
+                tts_engine = str(render_cfg.get("tts_engine") or "elevenlabs_api")
+                _log(job_id, f"Clip #{c_idx}: đang tạo thuyết minh 100% ElevenLabs [{tts_engine}]...")
                 voice_wav = build_clip_voiceover(
                     clip["segments"],
                     clip["duration"],
                     c_work / "tts",
-                    voice=render_cfg.get("tts_voice", "vi-VN-HoaiMyNeural"),
                     tts_engine=tts_engine,
                     elevenlabs_voice=str(render_cfg.get("elevenlabs_voice") or ""),
                     elevenlabs_model_id=str(render_cfg.get("elevenlabs_model_id") or ""),
                     auto_role_voices=render_cfg.get("auto_role_voices"),
-                    use_elevenlabs=bool(render_cfg.get("use_elevenlabs", False)),
                     log_cb=lambda m: _log(job_id, m),
                 )
 
@@ -616,11 +614,9 @@ def studio_start_render(job_id: str):
         "use_translated_sub": payload.get("use_translated_sub") if "use_translated_sub" in payload else saved_cfg.get("enable_translate", True),
         "enable_tts": payload.get("enable_tts") if "enable_tts" in payload else saved_cfg.get("enable_tts", True),
         "tts_engine": payload.get("tts_engine") or saved_cfg.get("tts_engine", "elevenlabs_api"),
-        "tts_voice": payload.get("tts_voice") or saved_cfg.get("tts_voice", "vi-VN-HoaiMyNeural"),
         "elevenlabs_voice": payload.get("elevenlabs_voice") if "elevenlabs_voice" in payload else saved_cfg.get("elevenlabs_voice_id", ""),
         "elevenlabs_model_id": payload.get("elevenlabs_model_id") or saved_cfg.get("elevenlabs_model_id", "eleven_flash_v2_5"),
         "auto_role_voices": payload.get("auto_role_voices") if "auto_role_voices" in payload else saved_cfg.get("auto_role_voices", True),
-        "use_elevenlabs": payload.get("use_elevenlabs") if "use_elevenlabs" in payload else (saved_cfg.get("tts_engine", "elevenlabs_api") != "edge_tts"),
     }
     clip_indices = [int(x) for x in (payload.get("clip_indices") or [])]
     _executor.submit(_run_render_pipeline, job_id, clip_indices, merged)

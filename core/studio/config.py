@@ -31,8 +31,7 @@ DEFAULT_STUDIO_CONFIG: dict[str, Any] = {
     "burn_subtitles": True,
     "enable_tts": True,
     "auto_role_voices": True,  # Tự phân biệt giọng Nam / Nữ / Trẻ nhỏ / Người già
-    "tts_engine": "edge_tts",  # edge_tts | elevenlabs_api | elevenlabs_mcp | auto
-    "tts_voice": "vi-VN-HoaiMyNeural",
+    "tts_engine": "elevenlabs_api",  # elevenlabs_api | elevenlabs_mcp
     "elevenlabs_voice_id": "EXAVITQu4vr4xnSDxMaL",
     "elevenlabs_model_id": "eleven_flash_v2_5",  # Model hỗ trợ tiếng Việt (has_vi=True)
     "elevenlabs_voices": dict(DEFAULT_ELEVENLABS_VOICES),
@@ -61,9 +60,12 @@ def load_studio_config() -> dict[str, Any]:
                                 cfg[k] = merged
                             else:
                                 cfg[k] = raw[k]
-                    # Tự nâng cấp model cũ eleven_multilingual_v2 (không hỗ trợ tiếng Việt) -> eleven_flash_v2_5
+                    # Tự nâng cấp model cũ eleven_multilingual_v2 -> eleven_flash_v2_5 & bỏ edge_tts
                     if cfg.get("elevenlabs_model_id") == "eleven_multilingual_v2":
                         cfg["elevenlabs_model_id"] = "eleven_flash_v2_5"
+                        changed = True
+                    if cfg.get("tts_engine") not in ("elevenlabs_api", "elevenlabs_mcp"):
+                        cfg["tts_engine"] = "elevenlabs_api"
                         changed = True
                     if "elevenlabs_voices" not in raw or "auto_role_voices" not in raw:
                         changed = True

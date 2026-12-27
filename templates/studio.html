@@ -334,24 +334,14 @@
           </label>
 
           <div>
-            <label class="text-xs text-slate-400 block mb-1">Công nghệ lồng tiếng (TTS Engine)</label>
-            <select id="ttsEngine" onchange="toggleTtsFields()" class="w-full bg-slate-900 border border-white/10 rounded-xl px-3 py-2 text-xs">
+            <label class="text-xs text-slate-400 block mb-1">Chế độ ElevenLabs (100% ElevenLabs)</label>
+            <select id="ttsEngine" onchange="refreshConfigSummary()" class="w-full bg-slate-900 border border-white/10 rounded-xl px-3 py-2 text-xs">
               <option value="elevenlabs_api" {{ 'selected' if cfg.tts_engine == 'elevenlabs_api' else '' }}>🔑 ElevenLabs REST API (ELEVENLABS_API_KEY trong .env)</option>
               <option value="elevenlabs_mcp" {{ 'selected' if cfg.tts_engine == 'elevenlabs_mcp' else '' }}>🤖 ElevenLabs MCP (qua Antigravity Bridge)</option>
-              <option value="edge_tts" {{ 'selected' if cfg.tts_engine == 'edge_tts' else '' }}>⚡ Edge-TTS (Miễn phí, chuẩn tiếng Việt 100%)</option>
-              <option value="auto" {{ 'selected' if cfg.tts_engine == 'auto' else '' }}>✨ Tự động (ElevenLabs MCP → API → Edge-TTS)</option>
             </select>
           </div>
 
-          <div>
-            <label class="text-xs text-slate-400 block mb-1">Giọng Edge-TTS (chính hoặc fallback)</label>
-            <select id="ttsVoice" class="w-full bg-slate-900 border border-white/10 rounded-xl px-3 py-2 text-xs">
-              <option value="vi-VN-HoaiMyNeural" {{ 'selected' if cfg.tts_voice == 'vi-VN-HoaiMyNeural' else '' }}>Nữ — Hoài My (vi-VN-HoaiMyNeural)</option>
-              <option value="vi-VN-NamMinhNeural" {{ 'selected' if cfg.tts_voice == 'vi-VN-NamMinhNeural' else '' }}>Nam — Nam Minh (vi-VN-NamMinhNeural)</option>
-            </select>
-          </div>
-
-          <div id="elevenlabsVoiceWrap" class="space-y-2.5 {{ 'hidden' if cfg.tts_engine == 'edge_tts' else '' }}">
+          <div id="elevenlabsVoiceWrap" class="space-y-2.5">
             <div>
               <label class="text-xs text-slate-400 block mb-1">Model ElevenLabs (hỗ trợ tiếng Việt)</label>
               <select id="elevenlabsModel" class="w-full bg-slate-900 border border-violet-400/30 rounded-xl px-3 py-2 text-xs">
@@ -464,18 +454,10 @@
       const engineLabel = {
         elevenlabs_api: "ElevenLabs API",
         elevenlabs_mcp: "ElevenLabs MCP",
-        edge_tts: "Edge-TTS",
-        auto: "TTS Tự động",
-      }[engine] || engine;
+      }[engine] || "ElevenLabs API";
       const txt = `${ratio} • ${dur}s • Whisper ${whisper} • ${ttsOn ? engineLabel : "Tắt thuyết minh"}`;
       const el = document.getElementById("cfgSummaryText");
       if (el) el.textContent = txt;
-    }
-
-    function toggleTtsFields() {
-      const eng = document.getElementById("ttsEngine").value;
-      document.getElementById("elevenlabsVoiceWrap").classList.toggle("hidden", eng === "edge_tts");
-      refreshConfigSummary();
     }
 
     async function saveStudioConfig() {
@@ -490,7 +472,6 @@
         enable_tts: document.getElementById("enableTts").checked,
         auto_role_voices: document.getElementById("autoRoleVoices").checked,
         tts_engine: document.getElementById("ttsEngine").value,
-        tts_voice: document.getElementById("ttsVoice").value,
         elevenlabs_model_id: document.getElementById("elevenlabsModel").value,
         elevenlabs_voice_id: document.getElementById("elevenlabsVoice").value.trim(),
       };
