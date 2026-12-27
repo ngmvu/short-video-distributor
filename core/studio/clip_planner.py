@@ -42,6 +42,15 @@ def _score_clip(clip_segs: list[dict], duration: float, target_min: float, targe
     return max(10, min(100, score)), reasons
 
 
+def _ensure_episode_prefix(clip_index: int, caption: str) -> str:
+    """Đảm bảo mọi caption đều mở đầu theo thứ tự liên tiếp: Tập 1 | ..., Tập 2 | ..."""
+    text = (caption or "").strip()
+    prefix_re = re.compile(rf"^(?:🎬|🔥|😂|✨)?\s*Tập\s+{clip_index}\b", re.IGNORECASE)
+    if prefix_re.search(text):
+        return text
+    return f"🎬 Tập {clip_index} | {text}" if text else f"🎬 Tập {clip_index}"
+
+
 def _fallback_caption(clip_index: int, clip_segs: list[dict]) -> str:
     hook = ""
     for s in clip_segs[:3]:
@@ -49,11 +58,11 @@ def _fallback_caption(clip_index: int, clip_segs: list[dict]) -> str:
         if len(t) >= 8:
             hook = t
             break
-    hook = hook[:110] if hook else f"Tình huống cười xỉu phần {clip_index}"
+    hook = hook[:110] if hook else f"Tình huống cười xỉu khó đỡ"
     return (
-        f"😂 {hook}\n\n"
-        f"Xem hết phần {clip_index} mới thấy cái kết không đỡ nổi! "
-        "Bạn nghĩ sao về pha xử lý này? Comment bên dưới nhé 👇\n\n"
+        f"🎬 Tập {clip_index} | {hook}\n\n"
+        f"Xem hết Tập {clip_index} mới thấy cái kết không đỡ nổi! "
+        "Follow trang để đón xem Tập tiếp theo nhé 👇\n\n"
         "#hoathinhhai #haihuoc #videogiaitri #reelsfb #fanpage"
     )
 
@@ -67,16 +76,18 @@ def _generate_caption_llm(clip_index: int, clip_segs: list[dict]) -> str:
     try:
         data = call_llm_json(
             (
-                "Viết caption đăng Fanpage Facebook tiếng Việt ngắn gọn, bắt trend, "
-                "có 1 câu hook gây tò mò + 1 câu kêu gọi bình luận + 4-5 hashtag. "
+                f"Viết caption đăng Fanpage Facebook tiếng Việt ngắn gọn, bắt trend cho Tập {clip_index}.\n"
+                f"BẮT BUỘC mở đầu đúng mẫu: `🎬 Tập {clip_index} | <tiêu đề/hook ngắn gây tò mò>`.\n"
+                f"Sau đó có 1 câu kêu gọi bình luận + theo dõi Tập {clip_index + 1} và 4-5 hashtag. "
                 'Chỉ trả JSON: {"caption": "..."}.'
             ),
-            f"Đây là thoại của Clip #{clip_index}:\n{sample_text}",
+            f"Đây là thoại của Tập {clip_index}:\n{sample_text}",
+            title=f"Viết Caption Tập {clip_index}",
             temperature=0.7,
             retries=2,
         )
         cap = str(data.get("caption") or "").strip()
-        return cap or _fallback_caption(clip_index, clip_segs)
+        return _ensure_episode_prefix(clip_index, cap) if cap else _fallback_caption(clip_index, clip_segs)
     except Exception:
         return _fallback_caption(clip_index, clip_segs)
 
