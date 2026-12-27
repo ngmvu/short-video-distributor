@@ -15,10 +15,12 @@ ASPECT_PRESETS: dict[str, Optional[tuple[int, int]]] = {
 }
 
 # Màu ASS theo định dạng &HAABBGGRR
+# Trong chế độ Karaoke: PrimaryColour = màu chữ ĐÃ/ĐANG ĐỌC (highlight), SecondaryColour = màu chữ CHƯA ĐỌC
 SUB_STYLES = {
     "fb_bold_outline": {
-        "name": "Chữ trắng viền đậm (An toàn Reels)",
-        "primary": "&H00FFFFFF",
+        "name": "🎤 Karaoke Vàng Nổi Bật (Viền đậm)",
+        "primary": "&H0000E5FF",        # Vàng sáng khi đang đọc
+        "secondary": "&H00FFFFFF",      # Trắng trước khi đọc
         "outline_color": "&H00000000",
         "back_color": "&H80000000",
         "border_style": 1,
@@ -27,8 +29,9 @@ SUB_STYLES = {
         "font_size": 58,
     },
     "fb_glass_box": {
-        "name": "Hộp nền tối bán trong suốt",
-        "primary": "&H00FFFFFF",
+        "name": "🎤 Karaoke Hộp Nền Tối (An toàn Reels)",
+        "primary": "&H0000E5FF",        # Vàng sáng khi đang đọc
+        "secondary": "&H00FFFFFF",      # Trắng trước khi đọc
         "outline_color": "&H00000000",
         "back_color": "&H90000000",
         "border_style": 3,
@@ -37,8 +40,9 @@ SUB_STYLES = {
         "font_size": 52,
     },
     "fb_comic_yellow": {
-        "name": "Vàng Vietsub hài nổi bật",
-        "primary": "&H0000E5FF",
+        "name": "🎤 Karaoke Xanh Neon (Nổi bật)",
+        "primary": "&H0066FF00",        # Xanh neon khi đang đọc
+        "secondary": "&H00FFFFFF",      # Trắng trước khi đọc
         "outline_color": "&H00000000",
         "back_color": "&H80000000",
         "border_style": 1,
@@ -76,6 +80,37 @@ def _ass_time(sec: float) -> str:
     return f"{h}:{m:02d}:{s:02d}.{c:02d}"
 
 
+def _build_karaoke_line(text: str, duration_s: float) -> str:
+    """Chuyển câu Vietsub thành hiệu ứng Karaoke highlight từng chữ (\\kf) khớp thời lượng nói."""
+    clean = " ".join(text.strip().split())
+    words = clean.split(" ")
+    if not words or not clean:
+        return ""
+    total_cs = max(12, int(round(max(0.2, duration_s) * 100)))
+    # Trọng số theo độ dài từ + thêm nhịp nghỉ nhẹ cho dấu câu
+    weights: list[float] = []
+    for w in words:
+        wt = max(1.5, float(len(w)))
+        if w.endswith((",", ";", ":")):
+            wt += 2.0
+        elif w.endswith((".", "!", "?", "…")):
+            wt += 3.0
+        weights.append(wt)
+    total_w = sum(weights) or 1.0
+
+    parts: list[str] = []
+    used_cs = 0
+    for i, (w, wt) in enumerate(zip(words, weights)):
+        if i == len(words) - 1:
+            cs = max(5, total_cs - used_cs)
+        else:
+            cs = max(5, int(round(total_cs * (wt / total_w))))
+            used_cs += cs
+        sep = " " if i < len(words) - 1 else ""
+        parts.append(f"{{\\kf{cs}}}{w}{sep}")
+    return "".join(parts)
+
+
 def build_ass_file(
     segments: list[dict],
     dst_ass: Path,
@@ -84,12 +119,14 @@ def build_ass_file(
     play_h: int,
     style_key: str = "fb_bold_outline",
     use_translated: bool = True,
+    karaoke: bool = True,
 ) -> Path:
-    """Sinh file .ass có safe-zone tránh bị che bởi UI dưới cùng của Facebook."""
+    """Sinh file .ass hiệu ứng Karaoke (nói tới đâu highlight chữ tới đó) trong vùng an toàn Facebook."""
     st = SUB_STYLES.get(style_key, SUB_STYLES["fb_bold_outline"])
-    margin_v = int(play_h * 0.20) if play_h > play_w else int(play_h * 0.09)
+    margin_v = int(play_h * 0.22) if play_h > play_w else int(play_h * 0.09)
     margin_lr = int(play_w * 0.07)
     font_size = st["font_size"] if play_w >= 1000 else max(34, int(st["font_size"] * play_w / 1080))
+    secondary = st.get("secondary", "&H00FFFFFF")
 
     header = f"""[Script Info]
 ScriptType: v4.00+
@@ -100,19 +137,29 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,Arial,{font_size},{st['primary']},&H000000FF,{st['outline_color']},{st['back_color']},-1,0,0,0,100,100,0,0,{st['border_style']},{st['outline']},{st['shadow']},2,{margin_lr},{margin_lr},{margin_v},1
+Style: Default,Arial,{font_size},{st['primary']},{secondary},{st['outline_color']},{st['back_color']},-1,0,0,0,100,100,0,0,{st['border_style']},{st['outline']},{st['shadow']},2,{margin_lr},{margin_lr},{margin_v},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     lines = [header]
     for seg in segments:
-        txt = (seg.get("vi_text") if use_translated else seg.get("text")) or seg.get("text") or ""
-        txt = txt.strip().replace("\r", "").replace("\n", r"\N")
-        if not txt:
+        raw_txt = (seg.get("vi_text") if use_translated else seg.get("text")) or seg.get("text") or ""
+        raw_txt = raw_txt.strip().replace("\r", "")
+        if not raw_txt:
             continue
+        start_s = max(0.0, float(seg["start"]))
+        end_s = max(start_s + 0.25, float(seg["end"]))
+        tts_dur = float(seg.get("_tts_duration") or 0.0)
+        # Nếu có thời lượng TTS thực tế, đồng bộ highlight Karaoke theo đúng nhịp đọc
+        spoken_dur = tts_dur if tts_dur >= 0.2 else (end_s - start_s)
+        display_end = max(end_s, start_s + spoken_dur)
+        if karaoke:
+            text_out = _build_karaoke_line(raw_txt.replace("\n", " "), spoken_dur)
+        else:
+            text_out = raw_txt.replace("\n", r"\N")
         lines.append(
-            f"Dialogue: 0,{_ass_time(float(seg['start']))},{_ass_time(float(seg['end']))},Default,,0,0,0,,{txt}"
+            f"Dialogue: 0,{_ass_time(start_s)},{_ass_time(display_end)},Default,,0,0,0,,{text_out}"
         )
 
     dst_ass.parent.mkdir(parents=True, exist_ok=True)

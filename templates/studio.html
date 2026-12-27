@@ -888,7 +888,8 @@
 
     function renderClipCards(job) {
       const container = document.getElementById("clipsContainer");
-      if (document.activeElement && container.contains(document.activeElement)) return;
+      const active = document.activeElement;
+      if (active && container.contains(active) && ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName)) return;
 
       const sig = JSON.stringify({
         job_id: job.job_id,
