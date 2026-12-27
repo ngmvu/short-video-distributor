@@ -20,6 +20,7 @@ import os
 import random
 import secrets
 import subprocess
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -291,3 +292,115 @@ def apply_youtube_intro(video: Path, dst: Path | None = None) -> tuple[Path, str
     except OutroError as exc:
         raise MergeError(str(exc)) from exc
     return out, "outro"
+
+
+@dataclass(frozen=True)
+class AspectConvertResult:
+    output: Path
+    target_aspect: str  # "9:16" | "16:9"
+    width: int
+    height: int
+    src_width: int
+    src_height: int
+
+
+def convert_aspect_ratio_blur(
+    video: Path,
+    target_aspect: str = "auto",
+    dst: Path | None = None,
+    *,
+    blur_sigma: float = 24.0,
+) -> AspectConvertResult:
+    """Convert a video between 16:9 and 9:16 WITHOUT cropping the foreground.
+
+    Fills top/bottom (16:9 -> 9:16) or left/right (9:16 -> 16:9) margins with a smooth
+    Gaussian-blurred, subtly darkened copy of the video itself at Full HD 1080p.
+    `target_aspect`: "9:16", "16:9", or "auto" (flips landscape -> 9:16 and portrait -> 16:9).
+    """
+    from core.youtube.outro import OutroError, _probe
+
+    video = Path(video)
+    if not video.is_file():
+        raise MergeError(f"Không tìm thấy video: {video.name}")
+    try:
+        info = _probe(video)
+    except OutroError as exc:
+        raise MergeError(str(exc)) from exc
+
+    src_w = int(info["width"])
+    src_h = int(info["height"])
+    norm = str(target_aspect or "auto").strip().lower().replace("x", ":").replace("/", ":")
+    if norm in ("9:16", "portrait", "vertical", "shorts", "doc", "916"):
+        chosen = "9:16"
+        out_w, out_h = DEFAULT_PORTRAIT_SIZE
+        suffix = "-9x16"
+    elif norm in ("16:9", "landscape", "horizontal", "wide", "ngang", "169"):
+        chosen = "16:9"
+        out_w, out_h = DEFAULT_LANDSCAPE_SIZE
+        suffix = "-16x9"
+    elif norm == "auto":
+        if src_w >= src_h:
+            chosen = "9:16"
+            out_w, out_h = DEFAULT_PORTRAIT_SIZE
+            suffix = "-9x16"
+        else:
+            chosen = "16:9"
+            out_w, out_h = DEFAULT_LANDSCAPE_SIZE
+            suffix = "-16x9"
+    else:
+        raise MergeError(f"Tỉ lệ khung không hỗ trợ: {target_aspect!r} (chỉ hỗ trợ 9:16, 16:9 hoặc auto).")
+
+    if dst is not None:
+        out = Path(dst)
+    else:
+        DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
+        out = DOWNLOADS_DIR / f"{video.stem}{suffix}.mp4"
+    out.parent.mkdir(parents=True, exist_ok=True)
+
+    sigma = max(4.0, min(60.0, float(blur_sigma)))
+    filter_complex = (
+        f"[0:v]split=2[bg][fg];"
+        f"[bg]scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+        f"crop={out_w}:{out_h},gblur=sigma={sigma:.1f},eq=brightness=-0.06:saturation=1.05,setsar=1[bgblur];"
+        f"[fg]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease:flags=lanczos,setsar=1[fgfit];"
+        f"[bgblur][fgfit]overlay=(W-w)/2:(H-h)/2:shortest=1,format=yuv420p[v]"
+    )
+
+    tmp = out.with_name(out.stem + ".part.mp4")
+    cmd = [
+        "ffmpeg", "-v", "error", "-y",
+        "-i", str(video),
+        "-filter_complex", filter_complex,
+        "-map", "[v]",
+    ]
+    if info.get("has_audio"):
+        cmd.extend(["-map", "0:a?", "-c:a", "aac", "-b:a", "192k"])
+    cmd.extend([
+        "-c:v", "libx264", "-crf", os.getenv("WATERMARK_CRF", "16"), "-preset", "medium",
+        "-movflags", "+faststart", str(tmp),
+    ])
+
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=900)
+        if proc.returncode != 0 or not tmp.is_file():
+            raise MergeError(f"ffmpeg đổi khung hình lỗi: {proc.stderr.decode(errors='replace')[-300:]}")
+        tmp.replace(out)
+    except subprocess.TimeoutExpired as exc:
+        raise MergeError("Đổi khung hình quá thời gian chờ (ffmpeg timeout).") from exc
+    except OSError as exc:
+        raise MergeError(f"Không chạy được ffmpeg: {exc}") from exc
+    finally:
+        tmp.unlink(missing_ok=True)
+
+    LOGGER.info(
+        "Đã đổi khung hình %s (%dx%d → %dx%d %s, mờ viền không cắt ảnh): %s",
+        video.name, src_w, src_h, out_w, out_h, chosen, out.name,
+    )
+    return AspectConvertResult(
+        output=out,
+        target_aspect=chosen,
+        width=out_w,
+        height=out_h,
+        src_width=src_w,
+        src_height=src_h,
+    )

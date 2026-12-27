@@ -25,7 +25,7 @@ from telegram.error import BadRequest
 
 from core.config import DOWNLOADS_DIR, STORAGE_DIR
 from core.tele.notifier import send_video_file
-from core.video_merger import MergeError, apply_veo_crop
+from core.video_merger import MergeError, apply_veo_crop, convert_aspect_ratio_blur
 from core.watermark import (
     WatermarkError,
     cover_logo_with_sticker,
@@ -38,12 +38,15 @@ LOGGER = logging.getLogger("short_video_distributor.watermark_bot")
 COMMANDS = ["xoalogo", "xoa_logo", "watermark"]
 STICKER_COMMANDS = ["chelogo", "che_logo", "nhandan"]
 SUBSCRIBE_COMMANDS = ["chedangky", "che_dang_ky", "chesub", "che_sub"]
-MODES = ("remove", "veo", "sticker", "subscribe")
+TO_916_COMMANDS = ["chuyen916", "chuyen_916", "to916", "doc916"]
+TO_169_COMMANDS = ["chuyen169", "chuyen_169", "to169", "ngang169"]
+FLIP_ASPECT_COMMANDS = ["doikhung", "doi_khung", "doityle", "doi_ty_le"]
+MODES = ("remove", "veo", "sticker", "subscribe", "to_916", "to_169", "flip_aspect")
 CALLBACK_PREFIX = "xoalogo:"
 UPLOAD_DIR = STORAGE_DIR / "watermark"
 MAX_DOWNLOAD_BYTES = 1024 * 1024 * 1024  # 1 GB limit (CapCut videos)
 MAX_SEND_BYTES = 50 * 1024 * 1024  # Telegram cloud Bot API send limit
-_waiting: dict[str, str] = {}  # chat_id -> "remove" | "veo" | "sticker"
+_waiting: dict[str, str] = {}  # chat_id -> mode
 _job_lock = asyncio.Lock()
 _background_tasks: set[asyncio.Task[None]] = set()
 
@@ -52,6 +55,9 @@ PROMPTS = {
     "veo": "✂️ <b>Xóa logo Veo</b> (cắt bỏ phần đáy có logo Veo, giữ đúng tỉ lệ 9:16 &amp; độ phân giải)\n",
     "sticker": "🐒 <b>Che logo ✦ bằng nhãn dán khỉ &amp; chú</b> (nhãn vừa đủ che kín logo, giữ nguyên khung)\n",
     "subscribe": "🔔 <b>Che logo bằng nút ▶ ĐÃ ĐĂNG KÝ 🔔</b> (che góc dưới phải để đăng YouTube, giữ nguyên 1080p)\n",
+    "to_916": "📱 <b>Đổi 16:9 → 9:16 (mờ viền trên dưới, không cắt ảnh)</b> — Full HD 1080×1920 đăng YouTube Shorts\n",
+    "to_169": "🖥 <b>Đổi 9:16 → 16:9 (mờ viền hai bên, không cắt ảnh)</b> — Full HD 1920×1080 đăng YouTube ngang\n",
+    "flip_aspect": "🔄 <b>Tự động đảo khung 16:9 ↔ 9:16 (mờ viền, không cắt ảnh)</b> — Full HD 1080p đăng YouTube\n",
 }
 PROMPT_TAIL = (
     "📎 Gửi video vào đây (dạng video hoặc file, tối đa 1 GB),\n"
@@ -76,6 +82,7 @@ def mode_of(chat_id: str | int) -> str:
 def _done_markup(mode: str | None = None) -> InlineKeyboardMarkup:
     row1 = []
     row2 = []
+    row3 = []
     if mode != "remove":
         row1.append(InlineKeyboardButton("🧽 Xóa logo ✦", callback_data=f"{CALLBACK_PREFIX}mode:remove"))
     if mode != "veo":
@@ -84,7 +91,11 @@ def _done_markup(mode: str | None = None) -> InlineKeyboardMarkup:
         row2.append(InlineKeyboardButton("🐒 Che logo", callback_data=f"{CALLBACK_PREFIX}mode:sticker"))
     if mode != "subscribe":
         row2.append(InlineKeyboardButton("🔔 Che ĐÃ ĐĂNG KÝ", callback_data=f"{CALLBACK_PREFIX}mode:subscribe"))
-    rows = [r for r in (row1, row2) if r]
+    if mode != "to_916":
+        row3.append(InlineKeyboardButton("📱 16:9→9:16 mờ viền", callback_data=f"{CALLBACK_PREFIX}mode:to_916"))
+    if mode != "to_169":
+        row3.append(InlineKeyboardButton("🖥 9:16→16:9 mờ viền", callback_data=f"{CALLBACK_PREFIX}mode:to_169"))
+    rows = [r for r in (row1, row2, row3) if r]
     rows.append([InlineKeyboardButton("✅ Xong", callback_data=f"{CALLBACK_PREFIX}done")])
     return InlineKeyboardMarkup(rows)
 
@@ -184,15 +195,30 @@ async def handle_video(message: Any, force: bool = False, mode: str | None = Non
     caption = str(getattr(message, "caption", "") or "").lower()
     sticker_caption = any(f"/{c}" in caption for c in STICKER_COMMANDS)
     subscribe_caption = any(f"/{c}" in caption for c in SUBSCRIBE_COMMANDS)
+    to_916_caption = any(f"/{c}" in caption for c in TO_916_COMMANDS)
+    to_169_caption = any(f"/{c}" in caption for c in TO_169_COMMANDS)
+    flip_caption = any(f"/{c}" in caption for c in FLIP_ASPECT_COMMANDS)
     if not (
         force
         or is_waiting(message.chat_id)
         or sticker_caption
         or subscribe_caption
+        or to_916_caption
+        or to_169_caption
+        or flip_caption
         or any(f"/{c}" in caption for c in COMMANDS)
     ):
         return False
-    mode = mode or ("subscribe" if subscribe_caption else ("sticker" if sticker_caption else mode_of(message.chat_id)))
+    mode = mode or (
+        "to_916" if to_916_caption
+        else (
+            "to_169" if to_169_caption
+            else (
+                "flip_aspect" if flip_caption
+                else ("subscribe" if subscribe_caption else ("sticker" if sticker_caption else mode_of(message.chat_id)))
+            )
+        )
+    )
     size = int(getattr(attachment, "file_size", 0) or 0)
     if size > MAX_DOWNLOAD_BYTES:
         await message.reply_text(
@@ -248,10 +274,23 @@ async def _run_and_reply(
     sticker = mode == "sticker"
     subscribe = mode == "subscribe"
     veo = mode == "veo"
+    aspect_mode = mode in ("to_916", "to_169", "flip_aspect")
     verb = (
-        "che logo bằng nút ▶ ĐÃ ĐĂNG KÝ 🔔"
-        if subscribe
-        else ("che logo ✦ bằng nhãn dán" if sticker else ("xóa logo Veo (cắt đáy)" if veo else "xóa logo ✦"))
+        "đổi khung hình sang 9:16 (mờ viền trên dưới, không cắt ảnh)"
+        if mode == "to_916"
+        else (
+            "đổi khung hình sang 16:9 (mờ viền hai bên, không cắt ảnh)"
+            if mode == "to_169"
+            else (
+                "đảo khung hình 16:9 ↔ 9:16 (mờ viền, không cắt ảnh)"
+                if mode == "flip_aspect"
+                else (
+                    "che logo bằng nút ▶ ĐÃ ĐĂNG KÝ 🔔"
+                    if subscribe
+                    else ("che logo ✦ bằng nhãn dán" if sticker else ("xóa logo Veo (cắt đáy)" if veo else "xóa logo ✦"))
+                )
+            )
+        )
     )
     queued = " (đang có video khác, chạy ngay sau)" if _job_lock.locked() else ""
     status = await message.reply_text(f"⏳ Đang {verb}…{queued}")
@@ -290,7 +329,15 @@ async def _run_and_reply(
             # Always place output in storage/downloads when input came from outside storage/downloads
             DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
             in_downloads = local_path.resolve().parent == DOWNLOADS_DIR.resolve()
-            if veo:
+            aspect_result = None
+            if aspect_mode:
+                target_ratio = "9:16" if mode == "to_916" else ("16:9" if mode == "to_169" else "auto")
+                aspect_result = await asyncio.to_thread(
+                    convert_aspect_ratio_blur, local_path, target_aspect=target_ratio
+                )
+                output = aspect_result.output
+                result = None
+            elif veo:
                 dst = None if in_downloads else DOWNLOADS_DIR / f"{local_path.stem}-noveo.mp4"
                 output = await asyncio.to_thread(apply_veo_crop, local_path, dst=dst)
                 result = None
@@ -304,7 +351,7 @@ async def _run_and_reply(
                 dst = None if in_downloads else DOWNLOADS_DIR / f"{local_path.stem}{suffix}.mp4"
                 result = await asyncio.to_thread(work, local_path, dst=dst)
                 output = result.output
-        except WatermarkError as exc:
+        except (WatermarkError, MergeError) as exc:
             await _edit(status, f"❌ {html.escape(str(exc))}")
             return
         except Exception as exc:  # noqa: BLE001
@@ -313,7 +360,14 @@ async def _run_and_reply(
             return
 
     rel = output.relative_to(STORAGE_DIR.parent) if output.is_relative_to(STORAGE_DIR.parent) else output
-    if veo:
+    if aspect_result is not None:
+        border_label = "mờ viền trên dưới" if aspect_result.target_aspect == "9:16" else "mờ viền hai bên"
+        summary = (
+            f"✅ Đã đổi khung hình sang <b>{aspect_result.target_aspect}</b> ({border_label}, không cắt ảnh: "
+            f"{aspect_result.src_width}×{aspect_result.src_height} → {aspect_result.width}×{aspect_result.height}).\n"
+            f"📁 <code>{html.escape(str(rel))}</code>"
+        )
+    elif veo:
         summary = f"✅ Đã xóa logo Veo ở đáy (giữ đúng khung 9:16).\n📁 <code>{html.escape(str(rel))}</code>"
     elif subscribe:
         summary = (
@@ -343,7 +397,10 @@ async def _run_and_reply(
             reply_markup=markup,
         )
         return
-    icon = "🔔" if subscribe else ("🐒" if sticker else ("✂️" if veo else "🧽"))
+    icon = (
+        "📱" if (aspect_result is not None and aspect_result.target_aspect == "9:16")
+        else ("🖥" if aspect_result is not None else ("🔔" if subscribe else ("🐒" if sticker else ("✂️" if veo else "🧽"))))
+    )
     try:
         await send_video_file(
             output, f"{icon} {html.escape(output.name)}", message.get_bot(), message.chat_id, markup

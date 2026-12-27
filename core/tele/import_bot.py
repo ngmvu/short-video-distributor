@@ -230,8 +230,15 @@ def _post_button_rows(token: str) -> list[list[InlineKeyboardButton]]:
     ]
 
 
+def _aspect_buttons(token: str) -> list[InlineKeyboardButton]:
+    return [
+        InlineKeyboardButton("📱 Đổi 9:16 (mờ viền)", callback_data=f"{CALLBACK_PREFIX}to916:{token}"),
+        InlineKeyboardButton("🖥 Đổi 16:9 (mờ viền)", callback_data=f"{CALLBACK_PREFIX}to169:{token}"),
+    ]
+
+
 def actions_markup(token: str, include_remake: bool = True) -> InlineKeyboardMarkup:
-    rows = [_logo_buttons(token), _caption_buttons(token), *_post_button_rows(token)]
+    rows = [_logo_buttons(token), _aspect_buttons(token), _caption_buttons(token), *_post_button_rows(token)]
     if include_remake:
         rows.append(_remake_buttons(token))
     return InlineKeyboardMarkup(rows)
@@ -864,20 +871,23 @@ async def handle_callback(query: Any) -> None:
         except BadRequest:
             pass
         return
-    if action in {"logo", "veo", "stk", "sub"}:
-        mode = (
-            "subscribe" if action == "sub"
-            else ("sticker" if action == "stk" else ("veo" if action == "veo" else "remove"))
-        )
-        notice = (
-            "🔔 Đang che logo bằng nút ▶ Đăng ký…"
-            if mode == "subscribe"
-            else (
-                "🐒 Đang che logo bằng nhãn dán…"
-                if mode == "sticker"
-                else ("✂️ Đang xóa logo Veo ở đáy…" if mode == "veo" else "🧽 Đang xóa logo ✦…")
-            )
-        )
+    if action in {"logo", "veo", "stk", "sub", "to916", "to169"}:
+        mode = {
+            "sub": "subscribe",
+            "stk": "sticker",
+            "veo": "veo",
+            "logo": "remove",
+            "to916": "to_916",
+            "to169": "to_169",
+        }[action]
+        notice = {
+            "subscribe": "🔔 Đang che logo bằng nút ▶ Đăng ký…",
+            "sticker": "🐒 Đang che logo bằng nhãn dán…",
+            "veo": "✂️ Đang xóa logo Veo ở đáy…",
+            "remove": "🧽 Đang xóa logo ✦…",
+            "to_916": "📱 Đang đổi sang 9:16 (mờ viền trên dưới)…",
+            "to_169": "🖥 Đang đổi sang 16:9 (mờ viền hai bên)…",
+        }[mode]
         await query.answer(notice)
         watermark_bot.start_job(
             query.message, local_path=_video_path(entry),
