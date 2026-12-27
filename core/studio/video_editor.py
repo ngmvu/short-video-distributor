@@ -80,14 +80,43 @@ def _ass_time(sec: float) -> str:
     return f"{h}:{m:02d}:{s:02d}.{c:02d}"
 
 
-def _build_karaoke_line(text: str, duration_s: float) -> str:
-    """Chuyển câu Vietsub thành hiệu ứng Karaoke highlight từng chữ (\\kf) khớp thời lượng nói."""
+def _wrap_words_balanced(words: list[str], max_chars: int) -> list[list[str]]:
+    """Chia danh sách từ thành nhiều dòng cân đối, không bao giờ tràn mép khung hình."""
+    if not words:
+        return []
+    full_len = sum(len(w) for w in words) + max(0, len(words) - 1)
+    if full_len <= max_chars:
+        return [words]
+
+    lines: list[list[str]] = []
+    cur: list[str] = []
+    cur_len = 0
+    for w in words:
+        add = len(w) if not cur else len(w) + 1
+        if cur and cur_len + add > max_chars:
+            lines.append(cur)
+            cur = [w]
+            cur_len = len(w)
+        else:
+            cur.append(w)
+            cur_len += add
+    if cur:
+        lines.append(cur)
+
+    # Cân bằng nếu dòng cuối chỉ còn 1 từ ngắn lẻ loi
+    if len(lines) >= 2 and len(lines[-1]) == 1 and len(lines[-2]) >= 3:
+        moved = lines[-2].pop()
+        lines[-1].insert(0, moved)
+    return lines
+
+
+def _build_karaoke_line(text: str, duration_s: float, *, max_chars_per_line: int = 26) -> str:
+    """Chuyển câu Vietsub thành hiệu ứng Karaoke highlight từng chữ (\\kf) + tự xuống dòng (\\N) nếu dài."""
     clean = " ".join(text.strip().split())
     words = clean.split(" ")
     if not words or not clean:
         return ""
     total_cs = max(12, int(round(max(0.2, duration_s) * 100)))
-    # Trọng số theo độ dài từ + thêm nhịp nghỉ nhẹ cho dấu câu
     weights: list[float] = []
     for w in words:
         wt = max(1.5, float(len(w)))
@@ -98,17 +127,29 @@ def _build_karaoke_line(text: str, duration_s: float) -> str:
         weights.append(wt)
     total_w = sum(weights) or 1.0
 
-    parts: list[str] = []
+    # Phân bổ thời gian từng từ trước, rồi ghép thành các dòng xuống hàng bằng \N
+    word_cs: list[int] = []
     used_cs = 0
-    for i, (w, wt) in enumerate(zip(words, weights)):
+    for i, wt in enumerate(weights):
         if i == len(words) - 1:
             cs = max(5, total_cs - used_cs)
         else:
             cs = max(5, int(round(total_cs * (wt / total_w))))
             used_cs += cs
-        sep = " " if i < len(words) - 1 else ""
-        parts.append(f"{{\\kf{cs}}}{w}{sep}")
-    return "".join(parts)
+        word_cs.append(cs)
+
+    wrapped = _wrap_words_balanced(words, max_chars=max_chars_per_line)
+    out_lines: list[str] = []
+    idx = 0
+    for line_words in wrapped:
+        parts: list[str] = []
+        for j, w in enumerate(line_words):
+            cs = word_cs[idx]
+            idx += 1
+            sep = " " if j < len(line_words) - 1 else ""
+            parts.append(f"{{\\kf{cs}}}{w}{sep}")
+        out_lines.append("".join(parts))
+    return r"\N".join(out_lines)
 
 
 def build_ass_file(
@@ -121,18 +162,20 @@ def build_ass_file(
     use_translated: bool = True,
     karaoke: bool = True,
 ) -> Path:
-    """Sinh file .ass hiệu ứng Karaoke (nói tới đâu highlight chữ tới đó) trong vùng an toàn Facebook."""
+    """Sinh file .ass hiệu ứng Karaoke (nói tới đâu highlight chữ tới đó), tự xuống dòng gọn trong vùng an toàn FB."""
     st = SUB_STYLES.get(style_key, SUB_STYLES["fb_bold_outline"])
-    margin_v = int(play_h * 0.22) if play_h > play_w else int(play_h * 0.09)
-    margin_lr = int(play_w * 0.07)
+    is_portrait = play_h > play_w
+    margin_v = int(play_h * 0.22) if is_portrait else int(play_h * 0.09)
+    margin_lr = int(play_w * 0.08)
     font_size = st["font_size"] if play_w >= 1000 else max(34, int(st["font_size"] * play_w / 1080))
     secondary = st.get("secondary", "&H00FFFFFF")
+    max_chars = 24 if is_portrait else 46
 
     header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {play_w}
 PlayResY: {play_h}
-WrapStyle: 2
+WrapStyle: 0
 ScaledBorderAndShadow: yes
 
 [V4+ Styles]
@@ -151,13 +194,13 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         start_s = max(0.0, float(seg["start"]))
         end_s = max(start_s + 0.25, float(seg["end"]))
         tts_dur = float(seg.get("_tts_duration") or 0.0)
-        # Nếu có thời lượng TTS thực tế, đồng bộ highlight Karaoke theo đúng nhịp đọc
         spoken_dur = tts_dur if tts_dur >= 0.2 else (end_s - start_s)
         display_end = max(end_s, start_s + spoken_dur)
         if karaoke:
-            text_out = _build_karaoke_line(raw_txt.replace("\n", " "), spoken_dur)
+            text_out = _build_karaoke_line(raw_txt.replace("\n", " "), spoken_dur, max_chars_per_line=max_chars)
         else:
-            text_out = raw_txt.replace("\n", r"\N")
+            wrapped = _wrap_words_balanced(" ".join(raw_txt.split()).split(" "), max_chars=max_chars)
+            text_out = r"\N".join(" ".join(lw) for lw in wrapped)
         lines.append(
             f"Dialogue: 0,{_ass_time(start_s)},{_ass_time(display_end)},Default,,0,0,0,,{text_out}"
         )
