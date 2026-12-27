@@ -333,6 +333,11 @@
             <input type="checkbox" id="autoRoleVoices" {{ 'checked' if cfg.auto_role_voices else '' }} class="w-4 h-4 accent-violet-500" />
           </label>
 
+          <label class="flex items-center justify-between bg-slate-900/60 border border-emerald-400/20 rounded-xl px-3.5 py-2.5 cursor-pointer">
+            <span class="text-xs">📨 Xuất xong tự gửi Telegram duyệt đăng Fanpage (gắn nhãn AI)</span>
+            <input type="checkbox" id="autoSendTelegramApprove" {{ 'checked' if cfg.auto_send_telegram_approve else '' }} class="w-4 h-4 accent-emerald-500" />
+          </label>
+
           <div>
             <label class="text-xs text-slate-400 block mb-1">Chế độ ElevenLabs (100% ElevenLabs)</label>
             <select id="ttsEngine" onchange="refreshConfigSummary()" class="w-full bg-slate-900 border border-white/10 rounded-xl px-3 py-2 text-xs">
@@ -471,6 +476,7 @@
         burn_subtitles: document.getElementById("burnSubtitles").checked,
         enable_tts: document.getElementById("enableTts").checked,
         auto_role_voices: document.getElementById("autoRoleVoices").checked,
+        auto_send_telegram_approve: document.getElementById("autoSendTelegramApprove").checked,
         tts_engine: document.getElementById("ttsEngine").value,
         elevenlabs_model_id: document.getElementById("elevenlabsModel").value,
         elevenlabs_voice_id: document.getElementById("elevenlabsVoice").value.trim(),
@@ -926,7 +932,11 @@
         }).join("");
 
         const dlBtn = c.rendered
-          ? `<a href="/api/studio/jobs/${job.job_id}/download/${c.filename}"
+          ? `<button onclick="sendClipTelegram(${c.index})"
+                class="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-xs font-semibold">
+                📨 Gửi Tele duyệt FB (AI)
+             </button>
+             <a href="/api/studio/jobs/${job.job_id}/download/${c.filename}"
                 class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold">
                 ⬇️ Tải ${c.filename} (${c.size_mb || '?'} MB)
              </a>`
@@ -1038,6 +1048,17 @@
       const el = document.getElementById(`cap_${clipIndex}`);
       navigator.clipboard.writeText(el.value);
       alert("Đã copy caption Facebook!");
+    }
+
+    async function sendClipTelegram(clipIndex) {
+      if (!currentJobId) return;
+      const res = await fetch(`/api/studio/jobs/${currentJobId}/clips/${clipIndex}/send-telegram`, {
+        method: "POST",
+        headers: { "X-CSRF-Token": CSRF_TOKEN },
+      });
+      const data = await res.json();
+      if (res.ok) alert(`✅ Đã gửi Clip #${clipIndex} lên Telegram! Mở Telegram bấm Duyệt để đăng lên Fanpage (có gắn nhãn AI).`);
+      else alert(data.detail || "Không gửi được lên Telegram.");
     }
 
     // Khởi tạo khi tải trang

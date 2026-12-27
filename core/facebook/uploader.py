@@ -12,7 +12,13 @@ FACEBOOK_API_VERSION = "v27.0"
 REQUEST_TIMEOUT = 60
 
 
-def upload_video(video_path: Path, title: str, description: str) -> dict[str, Any]:
+def upload_video(
+    video_path: Path,
+    title: str,
+    description: str,
+    *,
+    is_ai_generated: bool = False,
+) -> dict[str, Any]:
     page_id = get_setting("FB_PAGE_ID")
     access_token = get_setting("FB_PAGE_ACCESS_TOKEN")
     endpoint = f"https://graph.facebook.com/{FACEBOOK_API_VERSION}/{page_id}/video_reels"
@@ -48,17 +54,24 @@ def upload_video(video_path: Path, title: str, description: str) -> dict[str, An
         fb_description = f"{clean_title}\n\n{clean_desc}".strip()
     else:
         fb_description = clean_desc or clean_title
-    finish = requests.post(
-        endpoint,
-        data={
-            "upload_phase": "finish",
-            "video_id": video_id,
-            "video_state": "PUBLISHED",
-            "description": fb_description,
-            "access_token": access_token,
-        },
-        timeout=REQUEST_TIMEOUT,
-    )
+
+    finish_payload: dict[str, Any] = {
+        "upload_phase": "finish",
+        "video_id": video_id,
+        "video_state": "PUBLISHED",
+        "description": fb_description,
+        "access_token": access_token,
+    }
+    ai_labeled = False
+    if is_ai_generated:
+        finish_payload["is_ai_generated"] = "true"
+        ai_labeled = True
+
+    finish = requests.post(endpoint, data=finish_payload, timeout=REQUEST_TIMEOUT)
+    if finish.status_code == 400 and is_ai_generated and "is_ai_generated" in finish.text:
+        finish_payload.pop("is_ai_generated", None)
+        ai_labeled = False
+        finish = requests.post(endpoint, data=finish_payload, timeout=REQUEST_TIMEOUT)
     finish.raise_for_status()
     finish_data = finish.json()
     if finish_data.get("success") is False:
@@ -78,9 +91,10 @@ def upload_video(video_path: Path, title: str, description: str) -> dict[str, An
             "success": True,
             "id": video_id,
             "url": None,
+            "ai_labeled": ai_labeled,
             "message": f"Published (video ID: {video_id}); permalink lookup failed: {error}",
         }
-    return {"success": True, "id": video_id, "url": permalink}
+    return {"success": True, "id": video_id, "url": permalink, "ai_labeled": ai_labeled}
 
 
 def check_facebook_api() -> dict[str, Any]:

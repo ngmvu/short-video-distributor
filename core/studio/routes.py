@@ -367,6 +367,23 @@ def _run_render_pipeline(job_id: str, clip_indices: list[int], render_cfg: dict)
                         orig["rendered_at"] = int(time.time())
             _log(job_id, f"✅ Đã xuất xong {clip['filename']} ({size_mb} MB)", progress=pct)
 
+            # Tự gửi lên Telegram chờ duyệt đăng Fanpage (gắn nhãn AI) nếu đang bật
+            if render_cfg.get("auto_send_telegram_approve", True):
+                try:
+                    from core.tele.studio_approve_bot import send_clip_for_approval
+
+                    _log(job_id, f"📨 Đang gửi {clip['filename']} lên Telegram chờ duyệt đăng Fanpage (gắn nhãn AI)...")
+                    send_clip_for_approval(
+                        job_id=job_id,
+                        clip_index=c_idx,
+                        video_path=out_mp4,
+                        title=str(job.get("title") or clip["filename"]),
+                        caption=str(clip.get("caption") or ""),
+                    )
+                    _log(job_id, f"✅ Đã gửi {clip['filename']} lên Telegram! Bấm 'Duyệt & Đăng Fanpage (Gắn nhãn AI)' trên Tele để đăng ngay.")
+                except Exception as tg_exc:  # noqa: BLE001
+                    _log(job_id, f"⚠️ Chưa gửi được {clip['filename']} lên Telegram: {tg_exc}")
+
         _set_stage(job_id, "dub_export", "done", step_num=4)
         _log(job_id, "🎉 [Bước 4/4] Hoàn tất thuyết minh & xuất tất cả clip đã chọn!", progress=100, status="done")
     except Exception as exc:  # noqa: BLE001
@@ -617,10 +634,41 @@ def studio_start_render(job_id: str):
         "elevenlabs_voice": payload.get("elevenlabs_voice") if "elevenlabs_voice" in payload else saved_cfg.get("elevenlabs_voice_id", ""),
         "elevenlabs_model_id": payload.get("elevenlabs_model_id") or saved_cfg.get("elevenlabs_model_id", "eleven_flash_v2_5"),
         "auto_role_voices": payload.get("auto_role_voices") if "auto_role_voices" in payload else saved_cfg.get("auto_role_voices", True),
+        "auto_send_telegram_approve": payload.get("auto_send_telegram_approve") if "auto_send_telegram_approve" in payload else saved_cfg.get("auto_send_telegram_approve", True),
     }
     clip_indices = [int(x) for x in (payload.get("clip_indices") or [])]
     _executor.submit(_run_render_pipeline, job_id, clip_indices, merged)
     return jsonify({"ok": True})
+
+
+@studio_bp.route("/api/studio/jobs/<job_id>/clips/<int:clip_index>/send-telegram", methods=["POST"])
+def studio_send_clip_telegram(job_id: str, clip_index: int):
+    """Gửi thủ công 1 clip đã xuất lên Telegram để duyệt đăng Fanpage (gắn nhãn AI)."""
+    with _JOBS_LOCK:
+        job = _JOBS.get(job_id)
+        if not job:
+            return jsonify({"detail": "Không tìm thấy job."}), 404
+        clip = next((dict(c) for c in job.get("clips", []) if c["index"] == clip_index), None)
+        title = str(job.get("title") or "")
+    if not clip:
+        return jsonify({"detail": "Không tìm thấy clip."}), 404
+    out_mp4 = OUTPUT_DIR / job_id / str(clip.get("filename") or f"clip_{clip_index:02d}.mp4")
+    if not out_mp4.is_file():
+        return jsonify({"detail": "Clip chưa được xuất (.mp4). Hãy chạy Bước 4 trước."}), 400
+    try:
+        from core.tele.studio_approve_bot import send_clip_for_approval
+
+        res = send_clip_for_approval(
+            job_id=job_id,
+            clip_index=clip_index,
+            video_path=out_mp4,
+            title=title or out_mp4.stem,
+            caption=str(clip.get("caption") or ""),
+        )
+        _log(job_id, f"📨 Đã gửi thủ công {out_mp4.name} lên Telegram chờ duyệt đăng Fanpage (gắn nhãn AI)!")
+        return jsonify({"ok": True, **res})
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"detail": f"Không gửi được lên Telegram: {exc}"}), 500
 
 
 @studio_bp.route("/api/studio/jobs/<job_id>/source")
