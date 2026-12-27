@@ -954,6 +954,94 @@ def studio_merge_one_clip(job_id: str, clip_index: int):
         return jsonify({"detail": f"Ghép video thất bại: {exc}"}), 500
 
 
+@studio_bp.route("/api/studio/jobs/<job_id>/merge-timeline", methods=["POST"])
+def studio_merge_timeline(job_id: str):
+    """Ghép 2+ tập đã xuất theo đúng thứ tự kéo thả trên Timeline (kiểu CapCut), tùy chọn gửi Telegram duyệt đăng FB."""
+    payload = request.get_json(silent=True) or {}
+    indices = [int(x) for x in (payload.get("clip_indices") or [])]
+    if len(indices) < 2:
+        return jsonify({"detail": "Cần kéo ít nhất 2 tập đã xuất vào Timeline để ghép."}), 400
+
+    with _JOBS_LOCK:
+        job = _JOBS.get(job_id)
+        if not job:
+            return jsonify({"detail": "Không tìm thấy project."}), 404
+        clips_by_idx = {int(c["index"]): dict(c) for c in job.get("clips", [])}
+        job_title = str(job.get("title") or job_id)
+
+    src_paths: list[Path] = []
+    total_dur = 0.0
+    for idx in indices:
+        c = clips_by_idx.get(idx)
+        if not c:
+            return jsonify({"detail": f"Không tìm thấy Tập #{idx}."}), 404
+        p = OUTPUT_DIR / job_id / str(c.get("filename") or f"clip_{idx:02d}.mp4")
+        if not p.is_file():
+            return jsonify({"detail": f"Tập #{idx} ({p.name}) chưa được xuất (.mp4). Hãy chạy Bước 4 trước."}), 400
+        src_paths.append(p)
+        total_dur += float(c.get("duration") or 0.0)
+
+    tag = "_".join(str(i) for i in indices)
+    out_name = f"merged_tap_{tag}.mp4"
+    out_mp4 = OUTPUT_DIR / job_id / out_name
+    caption = str(payload.get("caption") or "").strip()
+    if not caption:
+        ep_label = " + ".join(f"Tập {i}" for i in indices)
+        caption = (
+            f"🎬 {ep_label} | {job_title}\n\n"
+            "Trọn bộ các tập nối tiếp siêu cuốn — follow trang để đón xem tập tiếp theo nhé 👇\n\n"
+            "#hoathinhhai #haihuoc #videogiaitri #reelsfb #fanpage"
+        )
+    send_tg = bool(payload.get("send_telegram", True))
+
+    def _worker() -> None:
+        try:
+            _log(job_id, f"🎞️ [Timeline CapCut] Đang ghép {len(src_paths)} tập ({' → '.join(f'Tập {i}' for i in indices)})...", progress=30, status="rendering")
+            from core.video_merger import merge_videos
+
+            merge_videos(src_paths, dst=out_mp4, crop_veo=False)
+            size_mb = round(out_mp4.stat().st_size / 1024 / 1024, 2)
+            record = {
+                "filename": out_name,
+                "clip_indices": indices,
+                "duration": round(total_dur, 1),
+                "size_mb": size_mb,
+                "caption": caption,
+                "created_at": int(time.time()),
+            }
+            with _JOBS_LOCK:
+                merged_list = list(_JOBS[job_id].get("merged_videos") or [])
+                merged_list = [m for m in merged_list if m.get("filename") != out_name]
+                merged_list.insert(0, record)
+                _JOBS[job_id]["merged_videos"] = merged_list[:10]
+                _JOBS[job_id]["status"] = "done"
+                _JOBS[job_id]["progress"] = 100
+                _save_projects_unlocked()
+            _log(job_id, f"✅ [Timeline] Đã ghép xong {out_name} ({size_mb} MB)!")
+
+            if send_tg:
+                try:
+                    from core.tele.studio_approve_bot import send_clip_for_approval
+
+                    _log(job_id, f"📨 Đang gửi {out_name} lên Telegram chờ duyệt đăng Fanpage (gắn nhãn AI)...")
+                    send_clip_for_approval(
+                        job_id=job_id,
+                        clip_index=indices[0],
+                        video_path=out_mp4,
+                        title=f"{' + '.join(f'Tập {i}' for i in indices)} — {job_title}",
+                        caption=caption,
+                    )
+                    _log(job_id, f"✅ Đã gửi {out_name} lên Telegram chờ duyệt đăng Fanpage (gắn nhãn AI)!")
+                except Exception as tg_exc:  # noqa: BLE001
+                    _log(job_id, f"⚠️ Ghép xong nhưng gửi Telegram lỗi: {tg_exc}")
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.exception("Timeline merge failed for job %s", job_id)
+            _log(job_id, f"❌ Lỗi ghép Timeline: {exc}", status="error")
+
+    _executor.submit(_worker)
+    return jsonify({"ok": True, "filename": out_name})
+
+
 @studio_bp.route("/api/studio/jobs/<job_id>/clips/<int:clip_index>/send-telegram", methods=["POST"])
 def studio_send_clip_telegram(job_id: str, clip_index: int):
     """Gửi thủ công 1 clip đã xuất lên Telegram để duyệt đăng Fanpage (gắn nhãn AI)."""
