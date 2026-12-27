@@ -1590,7 +1590,7 @@ MENU_BUTTONS: tuple[tuple[tuple[str, str], ...], ...] = (
     (("⚡ Prompt Flow", "direct_prompt"), ("🤖 Agent", "agent_prompt"), ("Quét idea from social", "idea_bank")),
     (("📋 Hàng đợi", "view_queue"), ("🗓 Lịch khỉ & người", "publish_schedule"), ("🧒 Lịch thiếu nhi", "kids_schedule")),
     (("⚙️ Cấu hình", "flow_settings"), ("👤 Tài khoản Flow", "flow_accounts"), ("🖥 Server", "server_control")),
-    (("🧽 Xóa logo ✦", "remove_watermark"), ("🎞 Ghép video", "merge_videos")),
+    (("🧽 Xóa logo ✦", "remove_watermark"), ("🎞 Ghép video", "merge_videos"), ("🔄 Đổi 16:9↔9:16", "flip_aspect")),
     (("🎵 Bóc thoại TikTok", "tiktok_transcribe"), ("📜 Log", "view_logs"), ("❌ Hủy", "cancel")),
 )
 MENU_BUTTON_ACTIONS: dict[str, str] = {
@@ -1616,7 +1616,7 @@ def main_menu_keyboard() -> ReplyKeyboardMarkup:
 
 
 # Bump when MENU_BUTTONS changes so the new bottom keyboard is pushed once automatically.
-MENU_KEYBOARD_VERSION = "21"
+MENU_KEYBOARD_VERSION = "22"
 MENU_VERSION_FILE = STORAGE_DIR / "telegram_menu_version.txt"
 
 
@@ -1741,6 +1741,9 @@ async def _run_menu_action(message: Any, action: str) -> None:
         return
     if action == "remove_watermark":
         await watermark_bot.start_mode(message)
+        return
+    if action == "flip_aspect":
+        await watermark_bot.start_mode(message, mode="flip_aspect")
         return
     if action == "merge_videos":
         await merge_bot.start_mode(message)
