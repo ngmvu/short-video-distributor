@@ -81,6 +81,13 @@ def _generate_caption_llm(clip_index: int, clip_segs: list[dict]) -> str:
         return _fallback_caption(clip_index, clip_segs)
 
 
+def generate_clip_caption(clip_index: int, clip_segs: list[dict], *, use_llm: bool = True) -> str:
+    """Sinh caption Fanpage Facebook cho một clip (ưu tiên LLM nếu bật, fallback template)."""
+    if use_llm and llm_is_configured():
+        return _generate_caption_llm(clip_index, clip_segs)
+    return _fallback_caption(clip_index, clip_segs)
+
+
 def plan_clips(
     segments: list[dict],
     total_duration: float,

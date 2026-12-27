@@ -200,11 +200,17 @@ def translate_segments(
         f"Văn phong: {style}.\n"
         "Yêu cầu BẮT BUỘC:\n"
         "1. Dịch thoát ý, dí dỏm, tự nhiên, KHÔNG dịch word-by-word cứng nhắc.\n"
-        "2. Với mỗi câu, xuất 2 trường:\n"
+        "2. Với mỗi câu, xuất 3 trường:\n"
         "   - `vi`: phụ đề Vietsub ngắn gọn, rõ ý để hiển thị trên màn hình.\n"
         "   - `dub`: lời thoại lồng tiếng tiếng Việt cực kỳ tự nhiên, có nhịp điệu & biểu cảm để đọc TTS khớp đúng `duration_s`.\n"
+        "   - `role`: phân loại nhân vật đang nói câu đó để chọn đúng giọng lồng tiếng, BẮT BUỘC là 1 trong 5 giá trị:\n"
+        "       * `child` (trẻ nhỏ / con nít / bé trai / bé gái, vd: gọi 'Mẹ ơi', 'Bố ơi', 'Ông ơi'...)\n"
+        "       * `female` (nữ trưởng thành / mẹ / cô gái / chị)\n"
+        "       * `male` (nam trưởng thành / bố / thanh niên / anh)\n"
+        "       * `elder` (người già / ông nội / bà ngoại / cụ)\n"
+        "       * `narrator` (người dẫn chuyện / thuyết minh ngoài khung hình)\n"
         "3. Giữ ĐÚNG số lượng phần tử và đúng `id` đầu vào.\n"
-        '4. Chỉ trả về JSON hợp lệ dạng: {"items": [{"id": 1, "vi": "...", "dub": "..."}, ...]}.'
+        '4. Chỉ trả về JSON hợp lệ dạng: {"items": [{"id": 1, "vi": "...", "dub": "...", "role": "child"}, ...]}.'
     )
 
     for b_idx in range(total_batches):
@@ -228,17 +234,22 @@ def translate_segments(
             temperature=0.5,
             log_cb=log_cb,
         )
-        mapping = {
-            int(row["id"]): (
-                str(row.get("vi") or "").strip(),
-                str(row.get("dub") or row.get("vi") or "").strip(),
-            )
-            for row in parsed.get("items", [])
-            if "id" in row
-        }
+        valid_roles = {"male", "female", "child", "elder", "narrator"}
+        mapping = {}
+        for row in parsed.get("items", []):
+            if "id" not in row:
+                continue
+            vi_val = str(row.get("vi") or "").strip()
+            dub_val = str(row.get("dub") or vi_val).strip()
+            role_val = str(row.get("role") or "narrator").strip().lower()
+            if role_val not in valid_roles:
+                role_val = "narrator"
+            mapping[int(row["id"])] = (vi_val, dub_val, role_val)
+
         for item in chunk:
-            vi, dub = mapping.get(int(item["id"]), ("", ""))
+            vi, dub, role = mapping.get(int(item["id"]), ("", "", "narrator"))
             item["vi_text"] = vi or item["text"]
             item["dub_text"] = dub or item["vi_text"]
+            item["role"] = role
 
     return translated
