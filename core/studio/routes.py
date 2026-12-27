@@ -30,8 +30,9 @@ LOGGER = logging.getLogger("short_video_distributor.studio")
 INPUT_DIR = STORAGE_DIR / "input"
 TEMP_DIR = STORAGE_DIR / "temp"
 OUTPUT_DIR = STORAGE_DIR / "output"
+MERGE_ASSETS_DIR = STORAGE_DIR / "studio_merge"
 PROJECTS_FILE = STORAGE_DIR / "studio_projects.json"
-for _d in (INPUT_DIR, TEMP_DIR, OUTPUT_DIR):
+for _d in (INPUT_DIR, TEMP_DIR, OUTPUT_DIR, MERGE_ASSETS_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 
 studio_bp = Blueprint("studio", __name__)
@@ -357,6 +358,22 @@ def _run_render_pipeline(job_id: str, clip_indices: list[int], render_cfg: dict)
                 text_key="vi_text" if render_cfg.get("use_translated_sub", True) else "text",
             )
 
+            # Ghép thêm video Intro / Outro nếu người dùng cấu hình trước khi gửi Tele & đăng
+            merge_pos = str(render_cfg.get("merge_position") or "none").strip().lower()
+            merge_src = Path(str(render_cfg.get("merge_video_path") or "").strip()) if render_cfg.get("merge_video_path") else None
+            if merge_pos in ("prepend", "append") and merge_src and merge_src.is_file():
+                from core.studio.video_editor import ASPECT_PRESETS
+                from core.video_merger import merge_videos
+
+                pos_label = "đầu" if merge_pos == "prepend" else "cuối"
+                _log(job_id, f"🎞️ Clip #{c_idx}: đang ghép video '{merge_src.name}' vào {pos_label} clip...")
+                pair = [merge_src, out_mp4] if merge_pos == "prepend" else [out_mp4, merge_src]
+                merged_tmp = c_work / f"merged_{clip['filename']}"
+                target_sz = ASPECT_PRESETS.get(render_cfg.get("aspect_ratio", "9:16"))
+                merge_videos(pair, dst=merged_tmp, crop_veo=False, target_size=target_sz)
+                merged_tmp.replace(out_mp4)
+                _log(job_id, f"✅ Clip #{c_idx}: đã ghép xong với '{merge_src.name}'!")
+
             size_mb = round(out_mp4.stat().st_size / 1024 / 1024, 2)
             pct = 10 + int((idx_pos / len(targets)) * 90)
             with _JOBS_LOCK:
@@ -635,10 +652,78 @@ def studio_start_render(job_id: str):
         "elevenlabs_model_id": payload.get("elevenlabs_model_id") or saved_cfg.get("elevenlabs_model_id", "eleven_flash_v2_5"),
         "auto_role_voices": payload.get("auto_role_voices") if "auto_role_voices" in payload else saved_cfg.get("auto_role_voices", True),
         "auto_send_telegram_approve": payload.get("auto_send_telegram_approve") if "auto_send_telegram_approve" in payload else saved_cfg.get("auto_send_telegram_approve", True),
+        "merge_position": payload.get("merge_position") or saved_cfg.get("merge_position", "none"),
+        "merge_video_path": payload.get("merge_video_path") if "merge_video_path" in payload else saved_cfg.get("merge_video_path", ""),
     }
     clip_indices = [int(x) for x in (payload.get("clip_indices") or [])]
     _executor.submit(_run_render_pipeline, job_id, clip_indices, merged)
     return jsonify({"ok": True})
+
+
+@studio_bp.route("/api/studio/merge-video", methods=["POST", "DELETE"])
+def studio_merge_video_asset():
+    """Upload hoặc xóa video ghép mặc định (Intro / Outro) dùng trước khi gửi Telegram & đăng FB."""
+    if request.method == "DELETE":
+        cfg = save_studio_config({"merge_video_path": "", "merge_position": "none"})
+        return jsonify({"ok": True, "config": cfg, "message": "Đã bỏ video ghép mặc định."})
+    f = request.files.get("merge_file")
+    pos = (request.form.get("merge_position") or "append").strip().lower()
+    if pos not in ("prepend", "append", "none"):
+        pos = "append"
+    if not f or not f.filename:
+        return jsonify({"detail": "Chưa chọn file video để ghép."}), 400
+    saved = save_uploaded_file(f.stream, f.filename, MERGE_ASSETS_DIR)
+    cfg = save_studio_config({"merge_video_path": str(saved.resolve()), "merge_position": pos})
+    return jsonify({
+        "ok": True,
+        "filename": saved.name,
+        "path": str(saved.resolve()),
+        "config": cfg,
+        "message": f"Đã lưu video ghép '{saved.name}' ({'vào đầu' if pos == 'prepend' else 'vào cuối'} clip)!",
+    })
+
+
+@studio_bp.route("/api/studio/jobs/<job_id>/clips/<int:clip_index>/merge-with", methods=["POST"])
+def studio_merge_one_clip(job_id: str, clip_index: int):
+    """Ghép thêm 1 video upload trực tiếp vào đầu/cuối clip đã xuất (trước khi gửi Tele & đăng FB)."""
+    with _JOBS_LOCK:
+        job = _JOBS.get(job_id)
+        if not job:
+            return jsonify({"detail": "Không tìm thấy job."}), 404
+        clip = next((dict(c) for c in job.get("clips", []) if c["index"] == clip_index), None)
+    if not clip:
+        return jsonify({"detail": "Không tìm thấy clip."}), 404
+    out_mp4 = OUTPUT_DIR / job_id / str(clip.get("filename") or f"clip_{clip_index:02d}.mp4")
+    if not out_mp4.is_file():
+        return jsonify({"detail": "Clip chưa được xuất (.mp4). Hãy chạy Bước 4 trước."}), 400
+
+    f = request.files.get("merge_file")
+    pos = (request.form.get("merge_position") or "append").strip().lower()
+    if pos not in ("prepend", "append"):
+        pos = "append"
+    if not f or not f.filename:
+        return jsonify({"detail": "Hãy chọn file video .mp4 muốn ghép."}), 400
+
+    saved_extra = save_uploaded_file(f.stream, f.filename, TEMP_DIR / job_id / "extra_merge")
+    try:
+        from core.video_merger import merge_videos
+
+        pair = [saved_extra, out_mp4] if pos == "prepend" else [out_mp4, saved_extra]
+        merged_tmp = TEMP_DIR / job_id / f"merged_c{clip_index}_{int(time.time())}.mp4"
+        merge_videos(pair, dst=merged_tmp, crop_veo=False)
+        merged_tmp.replace(out_mp4)
+        size_mb = round(out_mp4.stat().st_size / 1024 / 1024, 2)
+        with _JOBS_LOCK:
+            for orig in _JOBS[job_id]["clips"]:
+                if orig["index"] == clip_index:
+                    orig["size_mb"] = size_mb
+                    orig["rendered_at"] = int(time.time())
+            _save_projects_unlocked()
+        pos_label = "đầu" if pos == "prepend" else "cuối"
+        _log(job_id, f"🎞️ Đã ghép '{saved_extra.name}' vào {pos_label} Clip #{clip_index} ({size_mb} MB) — sẵn sàng gửi Tele & đăng FB!")
+        return jsonify({"ok": True, "size_mb": size_mb, "filename": out_mp4.name})
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"detail": f"Ghép video thất bại: {exc}"}), 500
 
 
 @studio_bp.route("/api/studio/jobs/<job_id>/clips/<int:clip_index>/send-telegram", methods=["POST"])

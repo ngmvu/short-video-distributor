@@ -32,6 +32,8 @@ DEFAULT_STUDIO_CONFIG: dict[str, Any] = {
     "enable_tts": True,
     "auto_role_voices": True,  # Tự phân biệt giọng Nam / Nữ / Trẻ nhỏ / Người già
     "auto_send_telegram_approve": True,  # Xuất xong Bước 4 -> tự gửi Telegram duyệt đăng Fanpage (gắn nhãn AI)
+    "merge_position": "none",  # none | prepend (đầu) | append (cuối)
+    "merge_video_path": "",  # Đường dẫn video ghép kèm trước khi gửi Tele & đăng FB
     "tts_engine": "elevenlabs_api",  # elevenlabs_api | elevenlabs_mcp
     "elevenlabs_voice_id": "EXAVITQu4vr4xnSDxMaL",
     "elevenlabs_model_id": "eleven_flash_v2_5",  # Model hỗ trợ tiếng Việt (has_vi=True)

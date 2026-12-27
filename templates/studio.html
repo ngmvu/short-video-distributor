@@ -338,6 +338,29 @@
             <input type="checkbox" id="autoSendTelegramApprove" {{ 'checked' if cfg.auto_send_telegram_approve else '' }} class="w-4 h-4 accent-emerald-500" />
           </label>
 
+          <!-- Ghép thêm video Intro / Outro mặc định trước khi gửi Tele & đăng FB -->
+          <div class="bg-slate-900/50 border border-white/10 rounded-xl p-3 space-y-2.5">
+            <div class="text-xs font-semibold text-cyan-300">🎞️ Ghép video (Intro / Outro) trước khi gửi Tele &amp; đăng</div>
+            <div class="grid grid-cols-1 gap-2">
+              <select id="mergePosition" class="w-full bg-slate-900 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs">
+                <option value="none" {{ 'selected' if cfg.merge_position == 'none' else '' }}>Không tự động ghép</option>
+                <option value="append" {{ 'selected' if cfg.merge_position == 'append' else '' }}>Ghép vào CUỐI clip (Outro / CTA)</option>
+                <option value="prepend" {{ 'selected' if cfg.merge_position == 'prepend' else '' }}>Ghép vào ĐẦU clip (Intro)</option>
+              </select>
+              <div class="flex items-center gap-2">
+                <input type="file" id="defaultMergeFile" accept=".mp4,.mov,.mkv,.webm"
+                       class="flex-1 text-[11px] file:mr-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:bg-cyan-700 file:text-white bg-slate-950/70 rounded-lg border border-white/10 p-1" />
+                <button type="button" onclick="uploadDefaultMergeVideo()" class="px-2.5 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-[11px] font-semibold">⬆️ Lưu video ghép</button>
+              </div>
+              <div id="mergeVideoStatus" class="text-[11px] text-slate-400 flex items-center justify-between gap-2">
+                <span>{{ ('Đang dùng: ' + cfg.merge_video_path.split('\\')[-1].split('/')[-1]) if cfg.merge_video_path else 'Chưa chọn video ghép mặc định' }}</span>
+                {% if cfg.merge_video_path %}
+                <button type="button" onclick="clearDefaultMergeVideo()" class="text-rose-300 hover:underline">Xóa</button>
+                {% endif %}
+              </div>
+            </div>
+          </div>
+
           <div>
             <label class="text-xs text-slate-400 block mb-1">Chế độ ElevenLabs (100% ElevenLabs)</label>
             <select id="ttsEngine" onchange="refreshConfigSummary()" class="w-full bg-slate-900 border border-white/10 rounded-xl px-3 py-2 text-xs">
@@ -477,6 +500,7 @@
         enable_tts: document.getElementById("enableTts").checked,
         auto_role_voices: document.getElementById("autoRoleVoices").checked,
         auto_send_telegram_approve: document.getElementById("autoSendTelegramApprove").checked,
+        merge_position: document.getElementById("mergePosition").value,
         tts_engine: document.getElementById("ttsEngine").value,
         elevenlabs_model_id: document.getElementById("elevenlabsModel").value,
         elevenlabs_voice_id: document.getElementById("elevenlabsVoice").value.trim(),
@@ -932,7 +956,11 @@
         }).join("");
 
         const dlBtn = c.rendered
-          ? `<button onclick="sendClipTelegram(${c.index})"
+          ? `<button onclick="openMergeClipPrompt(${c.index})"
+                class="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-xs font-semibold">
+                🎞️ Ghép video
+             </button>
+             <button onclick="sendClipTelegram(${c.index})"
                 class="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-xs font-semibold">
                 📨 Gửi Tele duyệt FB (AI)
              </button>
@@ -1059,6 +1087,72 @@
       const data = await res.json();
       if (res.ok) alert(`✅ Đã gửi Clip #${clipIndex} lên Telegram! Mở Telegram bấm Duyệt để đăng lên Fanpage (có gắn nhãn AI).`);
       else alert(data.detail || "Không gửi được lên Telegram.");
+    }
+
+    async function uploadDefaultMergeVideo() {
+      const inp = document.getElementById("defaultMergeFile");
+      if (!inp.files || !inp.files.length) {
+        alert("Hãy chọn file video .mp4 muốn ghép trước!");
+        return;
+      }
+      const pos = document.getElementById("mergePosition").value;
+      const fd = new FormData();
+      fd.append("merge_file", inp.files[0]);
+      fd.append("merge_position", pos === "none" ? "append" : pos);
+      const res = await fetch("/api/studio/merge-video", {
+        method: "POST",
+        headers: { "X-CSRF-Token": CSRF_TOKEN },
+        body: fd,
+      });
+      const data = await res.json();
+      if (res.ok) {
+        document.getElementById("mergePosition").value = data.config.merge_position;
+        document.getElementById("mergeVideoStatus").innerHTML =
+          `<span>Đang dùng: ${escHtml(data.filename)}</span><button type="button" onclick="clearDefaultMergeVideo()" class="text-rose-300 hover:underline">Xóa</button>`;
+        alert(data.message || "Đã lưu video ghép!");
+      } else {
+        alert(data.detail || "Lỗi upload video ghép.");
+      }
+    }
+
+    async function clearDefaultMergeVideo() {
+      const res = await fetch("/api/studio/merge-video", {
+        method: "DELETE",
+        headers: { "X-CSRF-Token": CSRF_TOKEN },
+      });
+      if (res.ok) {
+        document.getElementById("mergePosition").value = "none";
+        document.getElementById("mergeVideoStatus").innerHTML = "<span>Chưa chọn video ghép mặc định</span>";
+      }
+    }
+
+    function openMergeClipPrompt(clipIndex) {
+      const posChoice = prompt("Ghép video vào đâu?\nNhập 1 = Ghép vào ĐẦU clip (Intro)\nNhập 2 = Ghép vào CUỐI clip (Outro)", "2");
+      if (!posChoice) return;
+      const pos = posChoice.trim() === "1" ? "prepend" : "append";
+      const picker = document.createElement("input");
+      picker.type = "file";
+      picker.accept = ".mp4,.mov,.mkv,.webm";
+      picker.onchange = async () => {
+        if (!picker.files || !picker.files.length) return;
+        const fd = new FormData();
+        fd.append("merge_file", picker.files[0]);
+        fd.append("merge_position", pos);
+        const res = await fetch(`/api/studio/jobs/${currentJobId}/clips/${clipIndex}/merge-with`, {
+          method: "POST",
+          headers: { "X-CSRF-Token": CSRF_TOKEN },
+          body: fd,
+        });
+        const data = await res.json();
+        if (res.ok) {
+          alert(`✅ Đã ghép xong vào Clip #${clipIndex} (${data.size_mb} MB)! Bạn có thể xem lại video hoặc bấm '📨 Gửi Tele duyệt FB (AI)' ngay.`);
+          lastClipsRenderSig = "";
+          fetchJobStatus();
+        } else {
+          alert(data.detail || "Ghép video thất bại.");
+        }
+      };
+      picker.click();
     }
 
     // Khởi tạo khi tải trang
