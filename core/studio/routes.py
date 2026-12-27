@@ -159,12 +159,15 @@ def _run_render_pipeline(job_id: str, clip_indices: list[int], render_cfg: dict)
 
             voice_wav = None
             if render_cfg.get("enable_tts") and clip.get("segments"):
-                _log(job_id, f"Clip #{c_idx}: đang tạo thuyết minh ({render_cfg.get('tts_voice')})...")
+                tts_engine = str(render_cfg.get("tts_engine") or ("elevenlabs_mcp" if render_cfg.get("use_elevenlabs") else "edge_tts"))
+                _log(job_id, f"Clip #{c_idx}: đang tạo thuyết minh [{tts_engine}] ({render_cfg.get('tts_voice')})...")
                 voice_wav = build_clip_voiceover(
                     clip["segments"],
                     clip["duration"],
                     c_work / "tts",
                     voice=render_cfg.get("tts_voice", "vi-VN-HoaiMyNeural"),
+                    tts_engine=tts_engine,
+                    elevenlabs_voice=str(render_cfg.get("elevenlabs_voice") or ""),
                     use_elevenlabs=bool(render_cfg.get("use_elevenlabs", False)),
                     log_cb=lambda m: _log(job_id, m),
                 )

@@ -132,14 +132,31 @@
           <input type="checkbox" id="enableTts" checked class="w-4 h-4 accent-cyan-500" />
         </label>
 
-        <div class="grid grid-cols-2 gap-3">
-          <select id="ttsVoice" class="bg-slate-900 border border-white/10 rounded-lg px-2.5 py-2 text-xs">
-            <option value="vi-VN-HoaiMyNeural">Nữ — Hoài My (Edge-TTS)</option>
-            <option value="vi-VN-NamMinhNeural">Nam — Nam Minh (Edge-TTS)</option>
-          </select>
-          <label class="flex items-center gap-2 text-xs bg-slate-900/60 border border-white/10 rounded-lg px-2.5">
-            <input type="checkbox" id="useElevenlabs" class="accent-violet-500" /> ElevenLabs (MCP / API)
-          </label>
+        <div class="space-y-2.5 bg-slate-900/40 border border-white/5 rounded-xl p-3">
+          <div>
+            <label class="text-xs text-slate-400 block mb-1">Công nghệ lồng tiếng (TTS Engine)</label>
+            <select id="ttsEngine" onchange="toggleTtsFields()" class="w-full bg-slate-900 border border-white/10 rounded-lg px-2.5 py-2 text-xs">
+              <option value="elevenlabs_mcp">🤖 ElevenLabs MCP (qua Antigravity Bridge → fallback API/Edge)</option>
+              <option value="edge_tts" selected>⚡ Edge-TTS (Miễn phí, nhanh, giọng Việt chuẩn)</option>
+              <option value="elevenlabs_api">🔑 ElevenLabs REST API (dùng ELEVENLABS_API_KEY trong .env)</option>
+              <option value="auto">✨ Tự động (ElevenLabs MCP → API → Edge-TTS)</option>
+            </select>
+          </div>
+
+          <div class="grid grid-cols-1 gap-2">
+            <div>
+              <label class="text-xs text-slate-400 block mb-1">Giọng Edge-TTS (dùng chính hoặc fallback)</label>
+              <select id="ttsVoice" class="w-full bg-slate-900 border border-white/10 rounded-lg px-2.5 py-2 text-xs">
+                <option value="vi-VN-HoaiMyNeural">Nữ — Hoài My (vi-VN-HoaiMyNeural)</option>
+                <option value="vi-VN-NamMinhNeural">Nam — Nam Minh (vi-VN-NamMinhNeural)</option>
+              </select>
+            </div>
+            <div id="elevenlabsVoiceWrap" class="hidden">
+              <label class="text-xs text-slate-400 block mb-1">Giọng ElevenLabs (tên giọng hoặc Voice ID, để trống = mặc định)</label>
+              <input type="text" id="elevenlabsVoice" placeholder="VD: Rachel / Voice ID trong tài khoản ElevenLabs"
+                     class="w-full bg-slate-900 border border-violet-400/30 rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:border-violet-400" />
+            </div>
+          </div>
         </div>
 
         <button type="button" onclick="renderClips([])" id="btnRenderAll" disabled
@@ -333,8 +350,15 @@
       alert("Đã copy caption Facebook!");
     }
 
+    function toggleTtsFields() {
+      const eng = document.getElementById("ttsEngine").value;
+      const wrap = document.getElementById("elevenlabsVoiceWrap");
+      wrap.classList.toggle("hidden", eng === "edge_tts");
+    }
+
     async function renderClips(indices) {
       if (!currentJobId) return;
+      const engine = document.getElementById("ttsEngine").value;
       const payload = {
         clip_indices: indices,
         aspect_ratio: document.getElementById("aspectRatio").value,
@@ -342,8 +366,10 @@
         burn_subtitles: document.getElementById("burnSubtitles").checked,
         use_translated_sub: true,
         enable_tts: document.getElementById("enableTts").checked,
+        tts_engine: engine,
         tts_voice: document.getElementById("ttsVoice").value,
-        use_elevenlabs: document.getElementById("useElevenlabs").checked,
+        elevenlabs_voice: document.getElementById("elevenlabsVoice").value.trim(),
+        use_elevenlabs: engine !== "edge_tts",
       };
       const res = await fetch(`/api/studio/jobs/${currentJobId}/render`, {
         method: "POST",
