@@ -1300,6 +1300,25 @@
     }
 
     /* ================= CAPCUT DRAG & DROP TIMELINE ================= */
+    function _tlKey(jobId) { return `fb_studio_tl_${jobId}`; }
+
+    function _saveTimelineState() {
+      if (!currentJobId) return;
+      try { localStorage.setItem(_tlKey(currentJobId), JSON.stringify(timelineOrder)); } catch (_) {}
+    }
+
+    function _loadTimelineState(jobId) {
+      try {
+        const raw = localStorage.getItem(_tlKey(jobId));
+        const arr = raw ? JSON.parse(raw) : [];
+        return Array.isArray(arr) ? arr : [];
+      } catch (_) {
+        return [];
+      }
+    }
+
+    let _tlLoadedForJob = null;
+
     function syncTimelineFromJob(job) {
       const sec = document.getElementById("timelineSection");
       const renderedClips = (job.clips || []).filter((c) => c.rendered);
@@ -1308,11 +1327,12 @@
         return;
       }
       sec.classList.remove("hidden");
+      if (_tlLoadedForJob !== job.job_id) {
+        timelineOrder = _loadTimelineState(job.job_id);
+        _tlLoadedForJob = job.job_id;
+      }
       const validIds = new Set(renderedClips.map((c) => c.index));
       timelineOrder = timelineOrder.filter((idx) => validIds.has(idx));
-      if (!timelineOrder.length && renderedClips.length) {
-        timelineOrder = renderedClips.map((c) => c.index);
-      }
       renderCapcutTrack(job);
       renderMergedVideos(job);
     }
@@ -1320,17 +1340,20 @@
     function loadAllRenderedToTimeline() {
       if (!currentJobData) return;
       timelineOrder = (currentJobData.clips || []).filter((c) => c.rendered).map((c) => c.index);
+      _saveTimelineState();
       renderCapcutTrack(currentJobData);
     }
 
     function clearTimeline() {
       timelineOrder = [];
+      _saveTimelineState();
       if (currentJobData) renderCapcutTrack(currentJobData);
     }
 
     function addClipToTimeline(clipIndex) {
       if (!currentJobData) return;
       timelineOrder.push(clipIndex);
+      _saveTimelineState();
       renderCapcutTrack(currentJobData);
       document.getElementById("timelineSection").scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
@@ -1339,11 +1362,13 @@
       if (toPos < 0 || toPos >= timelineOrder.length || fromPos === toPos) return;
       const [moved] = timelineOrder.splice(fromPos, 1);
       timelineOrder.splice(toPos, 0, moved);
+      _saveTimelineState();
       if (currentJobData) renderCapcutTrack(currentJobData);
     }
 
     function removeTimelinePos(pos) {
       timelineOrder.splice(pos, 1);
+      _saveTimelineState();
       if (currentJobData) renderCapcutTrack(currentJobData);
     }
 
