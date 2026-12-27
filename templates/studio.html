@@ -58,10 +58,10 @@
         <div class="grid grid-cols-2 gap-3">
           <div>
             <label class="text-xs text-slate-400 block mb-1">Cookie trình duyệt</label>
-            <select name="cookie_browser" class="w-full bg-slate-900 border border-white/10 rounded-lg px-2.5 py-2 text-xs">
-              <option value="">Không dùng</option>
-              <option value="chrome">Chrome</option>
-              <option value="edge">Edge</option>
+            <select id="cookieBrowser" name="cookie_browser" class="w-full bg-slate-900 border border-white/10 rounded-lg px-2.5 py-2 text-xs">
+              <option value="" {{ 'selected' if not cfg.cookie_browser else '' }}>Không dùng</option>
+              <option value="chrome" {{ 'selected' if cfg.cookie_browser == 'chrome' else '' }}>Chrome</option>
+              <option value="edge" {{ 'selected' if cfg.cookie_browser == 'edge' else '' }}>Edge</option>
             </select>
           </div>
           <div>
@@ -73,24 +73,24 @@
         <div class="grid grid-cols-2 gap-3">
           <div>
             <label class="text-xs text-slate-400 block mb-1">Model Whisper</label>
-            <select name="whisper_model" class="w-full bg-slate-900 border border-white/10 rounded-lg px-2.5 py-2 text-xs">
-              <option value="small" selected>small (nhanh)</option>
-              <option value="medium">medium (cân bằng)</option>
-              <option value="large-v3">large-v3 (chuẩn nhất)</option>
+            <select id="whisperModel" name="whisper_model" class="w-full bg-slate-900 border border-white/10 rounded-lg px-2.5 py-2 text-xs">
+              <option value="small" {{ 'selected' if cfg.whisper_model == 'small' else '' }}>small (nhanh)</option>
+              <option value="medium" {{ 'selected' if cfg.whisper_model == 'medium' else '' }}>medium (cân bằng)</option>
+              <option value="large-v3" {{ 'selected' if cfg.whisper_model == 'large-v3' else '' }}>large-v3 (chuẩn nhất)</option>
             </select>
           </div>
           <div>
             <label class="text-xs text-slate-400 block mb-1">Thời lượng cắt</label>
-            <select name="duration_preset" class="w-full bg-slate-900 border border-white/10 rounded-lg px-2.5 py-2 text-xs">
-              <option value="60-90" selected>60s – 90s (Reels)</option>
-              <option value="180-300">3 – 5 phút (Fanpage)</option>
+            <select id="durationPreset" name="duration_preset" class="w-full bg-slate-900 border border-white/10 rounded-lg px-2.5 py-2 text-xs">
+              <option value="60-90" {{ 'selected' if cfg.duration_preset == '60-90' else '' }}>60s – 90s (Reels)</option>
+              <option value="180-300" {{ 'selected' if cfg.duration_preset == '180-300' else '' }}>3 – 5 phút (Fanpage)</option>
             </select>
           </div>
         </div>
 
         <label class="flex items-center justify-between bg-slate-900/60 border border-white/10 rounded-xl px-3 py-2.5 cursor-pointer">
           <span class="text-xs">🤖 Dịch Vietsub &amp; viết lời lồng tiếng (Antigravity Bridge)</span>
-          <input type="checkbox" name="enable_translate" checked class="w-4 h-4 accent-violet-500" />
+          <input type="checkbox" id="enableTranslate" name="enable_translate" {{ 'checked' if cfg.enable_translate else '' }} class="w-4 h-4 accent-violet-500" />
         </label>
 
         <button type="submit" id="btnAnalyze"
@@ -101,22 +101,29 @@
 
       <!-- Cài đặt xuất video (Render) -->
       <div class="glass rounded-2xl p-5 space-y-4">
-        <h2 class="font-semibold text-base text-cyan-300">2. Cấu hình Xuất Clip (Render)</h2>
+        <div class="flex items-center justify-between">
+          <h2 class="font-semibold text-base text-cyan-300">2. Cấu hình Xuất Clip (Render)</h2>
+          <button type="button" onclick="saveStudioConfig()"
+                  class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] text-cyan-200 border border-white/10">
+            💾 Lưu vào config
+          </button>
+        </div>
+        <div class="text-[11px] text-slate-400">File cấu hình: <code>{{ config_file }}</code> (chỉ API Key nằm trong <code>.env</code>)</div>
         <div class="grid grid-cols-2 gap-3">
           <div>
             <label class="text-xs text-slate-400 block mb-1">Tỷ lệ khung hình</label>
             <select id="aspectRatio" class="w-full bg-slate-900 border border-white/10 rounded-lg px-2.5 py-2 text-xs">
-              <option value="9:16" selected>9:16 (Nền mờ Blur)</option>
-              <option value="original">Giữ nguyên gốc</option>
-              <option value="1:1">1:1 (Vuông Fanpage)</option>
-              <option value="16:9">16:9 (Ngang Full HD)</option>
+              <option value="9:16" {{ 'selected' if cfg.aspect_ratio == '9:16' else '' }}>9:16 (Nền mờ Blur)</option>
+              <option value="original" {{ 'selected' if cfg.aspect_ratio == 'original' else '' }}>Giữ nguyên gốc</option>
+              <option value="1:1" {{ 'selected' if cfg.aspect_ratio == '1:1' else '' }}>1:1 (Vuông Fanpage)</option>
+              <option value="16:9" {{ 'selected' if cfg.aspect_ratio == '16:9' else '' }}>16:9 (Ngang Full HD)</option>
             </select>
           </div>
           <div>
             <label class="text-xs text-slate-400 block mb-1">Style phụ đề .ASS</label>
             <select id="subStyle" class="w-full bg-slate-900 border border-white/10 rounded-lg px-2.5 py-2 text-xs">
               {% for k, st in sub_styles.items() %}
-              <option value="{{ k }}">{{ st.name }}</option>
+              <option value="{{ k }}" {{ 'selected' if cfg.sub_style == k else '' }}>{{ st.name }}</option>
               {% endfor %}
             </select>
           </div>
@@ -124,22 +131,22 @@
 
         <label class="flex items-center justify-between bg-slate-900/60 border border-white/10 rounded-xl px-3 py-2 cursor-pointer">
           <span class="text-xs">📝 Gắn cứng phụ đề (Hardsub .ASS)</span>
-          <input type="checkbox" id="burnSubtitles" checked class="w-4 h-4 accent-cyan-500" />
+          <input type="checkbox" id="burnSubtitles" {{ 'checked' if cfg.burn_subtitles else '' }} class="w-4 h-4 accent-cyan-500" />
         </label>
 
         <label class="flex items-center justify-between bg-slate-900/60 border border-white/10 rounded-xl px-3 py-2 cursor-pointer">
           <span class="text-xs">🎙️ Bật lồng tiếng / thuyết minh (TTS + Ducking)</span>
-          <input type="checkbox" id="enableTts" checked class="w-4 h-4 accent-cyan-500" />
+          <input type="checkbox" id="enableTts" {{ 'checked' if cfg.enable_tts else '' }} class="w-4 h-4 accent-cyan-500" />
         </label>
 
         <div class="space-y-2.5 bg-slate-900/40 border border-white/5 rounded-xl p-3">
           <div>
             <label class="text-xs text-slate-400 block mb-1">Công nghệ lồng tiếng (TTS Engine)</label>
             <select id="ttsEngine" onchange="toggleTtsFields()" class="w-full bg-slate-900 border border-white/10 rounded-lg px-2.5 py-2 text-xs">
-              <option value="elevenlabs_mcp">🤖 ElevenLabs MCP (qua Antigravity Bridge → fallback API/Edge)</option>
-              <option value="edge_tts" selected>⚡ Edge-TTS (Miễn phí, nhanh, giọng Việt chuẩn)</option>
-              <option value="elevenlabs_api">🔑 ElevenLabs REST API (dùng ELEVENLABS_API_KEY trong .env)</option>
-              <option value="auto">✨ Tự động (ElevenLabs MCP → API → Edge-TTS)</option>
+              <option value="elevenlabs_api" {{ 'selected' if cfg.tts_engine == 'elevenlabs_api' else '' }}>🔑 ElevenLabs REST API (dùng ELEVENLABS_API_KEY trong .env)</option>
+              <option value="elevenlabs_mcp" {{ 'selected' if cfg.tts_engine == 'elevenlabs_mcp' else '' }}>🤖 ElevenLabs MCP (qua Antigravity Bridge → fallback API/Edge)</option>
+              <option value="edge_tts" {{ 'selected' if cfg.tts_engine == 'edge_tts' else '' }}>⚡ Edge-TTS (Miễn phí, nhanh, giọng Việt chuẩn)</option>
+              <option value="auto" {{ 'selected' if cfg.tts_engine == 'auto' else '' }}>✨ Tự động (ElevenLabs MCP → API → Edge-TTS)</option>
             </select>
           </div>
 
@@ -147,13 +154,13 @@
             <div>
               <label class="text-xs text-slate-400 block mb-1">Giọng Edge-TTS (dùng chính hoặc fallback)</label>
               <select id="ttsVoice" class="w-full bg-slate-900 border border-white/10 rounded-lg px-2.5 py-2 text-xs">
-                <option value="vi-VN-HoaiMyNeural">Nữ — Hoài My (vi-VN-HoaiMyNeural)</option>
-                <option value="vi-VN-NamMinhNeural">Nam — Nam Minh (vi-VN-NamMinhNeural)</option>
+                <option value="vi-VN-HoaiMyNeural" {{ 'selected' if cfg.tts_voice == 'vi-VN-HoaiMyNeural' else '' }}>Nữ — Hoài My (vi-VN-HoaiMyNeural)</option>
+                <option value="vi-VN-NamMinhNeural" {{ 'selected' if cfg.tts_voice == 'vi-VN-NamMinhNeural' else '' }}>Nam — Nam Minh (vi-VN-NamMinhNeural)</option>
               </select>
             </div>
-            <div id="elevenlabsVoiceWrap" class="hidden">
-              <label class="text-xs text-slate-400 block mb-1">Giọng ElevenLabs (tên giọng hoặc Voice ID, để trống = mặc định)</label>
-              <input type="text" id="elevenlabsVoice" placeholder="VD: Rachel / Voice ID trong tài khoản ElevenLabs"
+            <div id="elevenlabsVoiceWrap" class="{{ 'hidden' if cfg.tts_engine == 'edge_tts' else '' }}">
+              <label class="text-xs text-slate-400 block mb-1">ElevenLabs Voice ID (lưu trong studio_config.json)</label>
+              <input type="text" id="elevenlabsVoice" value="{{ cfg.elevenlabs_voice_id }}" placeholder="VD: pNInz6obpgDQGcFmaJgB"
                      class="w-full bg-slate-900 border border-violet-400/30 rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:border-violet-400" />
             </div>
           </div>
@@ -354,6 +361,29 @@
       const eng = document.getElementById("ttsEngine").value;
       const wrap = document.getElementById("elevenlabsVoiceWrap");
       wrap.classList.toggle("hidden", eng === "edge_tts");
+    }
+
+    async function saveStudioConfig() {
+      const payload = {
+        cookie_browser: document.getElementById("cookieBrowser").value,
+        whisper_model: document.getElementById("whisperModel").value,
+        duration_preset: document.getElementById("durationPreset").value,
+        enable_translate: document.getElementById("enableTranslate").checked,
+        aspect_ratio: document.getElementById("aspectRatio").value,
+        sub_style: document.getElementById("subStyle").value,
+        burn_subtitles: document.getElementById("burnSubtitles").checked,
+        enable_tts: document.getElementById("enableTts").checked,
+        tts_engine: document.getElementById("ttsEngine").value,
+        tts_voice: document.getElementById("ttsVoice").value,
+        elevenlabs_voice_id: document.getElementById("elevenlabsVoice").value.trim(),
+      };
+      const res = await fetch("/api/studio/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": CSRF_TOKEN },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      alert(data.message || (res.ok ? "Đã lưu cấu hình!" : "Lỗi lưu cấu hình."));
     }
 
     async function renderClips(indices) {

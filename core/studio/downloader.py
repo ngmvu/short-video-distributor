@@ -103,7 +103,9 @@ def download_from_url(
         if log_cb:
             log_cb(f"Lấy cookie phiên từ trình duyệt: {cookie_browser}")
     else:
-        default_cookie = (os.getenv("DEFAULT_COOKIES_FILE") or os.getenv("YTDLP_COOKIES_FILE") or "").strip()
+        from core.studio.config import load_studio_config
+
+        default_cookie = str(load_studio_config().get("default_cookies_file") or "").strip()
         if default_cookie and Path(default_cookie).is_file():
             ydl_opts["cookiefile"] = default_cookie
 

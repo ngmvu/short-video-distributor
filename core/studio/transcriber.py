@@ -24,9 +24,11 @@ def _cuda_libs_available() -> bool:
         return False
 
 
-def detect_whisper_device(preferred: str = "auto") -> tuple[str, str]:
+def detect_whisper_device(preferred: str = "") -> tuple[str, str]:
     """Tự động phát hiện GPU CUDA (có đủ cublas64_12.dll); fallback CPU int8 nếu thiếu."""
-    pref = (preferred or os.getenv("WHISPER_DEVICE", "auto")).strip().lower()
+    from core.studio.config import load_studio_config
+
+    pref = (preferred or str(load_studio_config().get("whisper_device") or "auto")).strip().lower()
     if pref == "cpu":
         return "cpu", "int8"
     if pref == "cuda":
