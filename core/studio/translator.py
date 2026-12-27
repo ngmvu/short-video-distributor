@@ -136,8 +136,11 @@ def call_llm_json(
     for attempt in range(retries):
         try:
             if openai_key:
-                base_url = (os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
-                model = (os.getenv("OPENAI_MODEL") or "gpt-4o-mini").strip()
+                from core.studio.config import load_studio_config
+
+                cfg = load_studio_config()
+                base_url = str(cfg.get("openai_base_url") or "https://api.openai.com/v1").rstrip("/")
+                model = str(cfg.get("openai_model") or "gpt-4o-mini").strip()
                 with httpx.Client(timeout=90.0) as client:
                     resp = client.post(
                         f"{base_url}/chat/completions",

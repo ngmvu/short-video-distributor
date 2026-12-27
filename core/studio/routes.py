@@ -17,6 +17,7 @@ from flask import Blueprint, jsonify, render_template, request, send_file, sessi
 from core import antigravity_bridge as ag
 from core.config import STORAGE_DIR
 from core.studio.clip_planner import plan_clips
+from core.studio.config import STUDIO_CONFIG_FILE, load_studio_config, save_studio_config
 from core.studio.downloader import DownloadError, download_from_url, save_uploaded_file
 from core.studio.transcriber import detect_whisper_device, transcribe_video, write_srt
 from core.studio.translator import bridge_is_ready, llm_is_configured, translate_segments
@@ -217,7 +218,24 @@ def studio_page():
     if not csrf:
         csrf = secrets.token_urlsafe(32)
         session["_dashboard_csrf"] = csrf
-    return render_template("studio.html", env=check_environment(), sub_styles=SUB_STYLES, csrf_token=csrf)
+    return render_template(
+        "studio.html",
+        env=check_environment(),
+        cfg=load_studio_config(),
+        config_file=str(STUDIO_CONFIG_FILE.relative_to(STORAGE_DIR.parent)),
+        sub_styles=SUB_STYLES,
+        csrf_token=csrf,
+    )
+
+
+@studio_bp.route("/api/studio/config", methods=["GET", "POST"])
+def studio_config_api():
+    """Đọc hoặc lưu cấu hình vào storage/studio_config.json (chỉ API key nằm trong .env)."""
+    if request.method == "GET":
+        return jsonify({"ok": True, "config": load_studio_config()})
+    payload = request.get_json(silent=True) or {}
+    saved = save_studio_config(payload)
+    return jsonify({"ok": True, "config": saved, "message": "Đã lưu cấu hình vào storage/studio_config.json!"})
 
 
 @studio_bp.route("/api/studio/health")

@@ -12,6 +12,7 @@ from typing import Callable, Optional
 import edge_tts
 import httpx
 
+from core.studio.config import load_studio_config
 from core.studio.translator import bridge_is_ready, call_antigravity_json
 
 
@@ -27,13 +28,13 @@ def _probe_duration(path: Path) -> float:
         return 0.0
 
 
-def _synth_elevenlabs_api(text: str, dst_mp3: Path, api_key: str, voice_id: str) -> bool:
-    """Gọi ElevenLabs REST API trực tiếp (khi có ELEVENLABS_API_KEY trong .env) với retry."""
+def _synth_elevenlabs_api(text: str, dst_mp3: Path, api_key: str, voice_id: str, model_id: str = "eleven_multilingual_v2") -> bool:
+    """Gọi ElevenLabs REST API trực tiếp (API key từ .env, voice/model từ studio_config.json) với retry."""
     url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
     headers = {"xi-api-key": api_key, "Content-Type": "application/json"}
     payload = {
         "text": text,
-        "model_id": "eleven_multilingual_v2",
+        "model_id": model_id or "eleven_multilingual_v2",
         "voice_settings": {"stability": 0.45, "similarity_boost": 0.75},
     }
     for attempt in range(3):
@@ -118,10 +119,12 @@ def _synth_line_fallback(
     allow_elevenlabs_api: bool = False,
     elevenlabs_voice: str = "",
 ) -> Path:
+    cfg = load_studio_config()
     api_key = (os.getenv("ELEVENLABS_API_KEY") or "").strip()
-    voice_id = (elevenlabs_voice or os.getenv("ELEVENLABS_VOICE_ID") or "").strip()
+    voice_id = (elevenlabs_voice or str(cfg.get("elevenlabs_voice_id") or "")).strip()
+    model_id = str(cfg.get("elevenlabs_model_id") or "eleven_multilingual_v2").strip()
     if allow_elevenlabs_api and api_key and voice_id:
-        if _synth_elevenlabs_api(text, dst_mp3, api_key, voice_id):
+        if _synth_elevenlabs_api(text, dst_mp3, api_key, voice_id, model_id=model_id):
             return dst_mp3
     asyncio.run(_synth_edge_tts_async(text, dst_mp3, voice))
     return dst_mp3
