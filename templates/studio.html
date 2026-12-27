@@ -245,6 +245,66 @@
           </div>
         </div>
 
+        <!-- TIMELINE GHÉP TẬP KIỂU CAPCUT (KÉO THẢ SẮP XẾP THỨ TỰ) -->
+        <div id="timelineSection" class="hidden glass rounded-2xl p-5 space-y-4 border border-cyan-500/20">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 class="text-sm font-bold text-cyan-300 flex items-center gap-2">
+                🎞️ Timeline Ghép Tập (Kéo thả như CapCut)
+                <span id="tlSummaryBadge" class="text-[11px] font-normal px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-300">0 tập • 0s</span>
+              </h3>
+              <p class="text-[11px] text-slate-400">Kéo thả các khối tập sang trái/phải để đổi thứ tự nối liền, rồi bấm Ghép thành 1 video.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" onclick="loadAllRenderedToTimeline()"
+                      class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 border border-white/10">
+                ➕ Nạp tất cả tập đã xuất
+              </button>
+              <button type="button" onclick="clearTimeline()"
+                      class="px-3 py-1.5 rounded-xl bg-slate-800/70 hover:bg-slate-700 text-xs text-slate-400 border border-white/10">
+                🧹 Xóa track
+              </button>
+            </div>
+          </div>
+
+          <!-- Track kéo thả ngang kiểu CapCut -->
+          <div class="rounded-2xl bg-slate-950/90 border border-white/10 p-3 space-y-2">
+            <div class="flex items-center justify-between text-[10px] font-mono text-slate-500 px-1 border-b border-white/5 pb-1">
+              <span>00:00</span>
+              <span>VIDEO TRACK 1 (Kéo thả để sắp xếp thứ tự ghép)</span>
+              <span id="tlEndTime">00:00</span>
+            </div>
+            <div id="capcutTrack"
+                 class="flex items-stretch gap-2 min-h-[78px] overflow-x-auto pb-1 pt-1 px-1">
+              <div class="w-full flex items-center justify-center text-xs text-slate-500 border border-dashed border-white/10 rounded-xl">
+                Bấm "➕ Nạp tất cả tập đã xuất" hoặc kéo các tập đã xuất vào đây
+              </div>
+            </div>
+          </div>
+
+          <!-- Caption & nút xuất Timeline -->
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
+            <div class="lg:col-span-8">
+              <label class="text-[11px] text-slate-400 block mb-1">Caption cho video sau khi ghép (để trống = tự tạo Tập 1 + Tập 2...)</label>
+              <input type="text" id="tlCaptionInput" placeholder="VD: 🎬 Tập 1 + Tập 2 | Trọn bộ siêu hài..."
+                     class="w-full bg-slate-950/80 border border-white/10 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-cyan-400" />
+            </div>
+            <div class="lg:col-span-4 flex flex-col gap-2">
+              <label class="flex items-center gap-2 text-[11px] text-emerald-300 cursor-pointer">
+                <input type="checkbox" id="tlSendTelegram" checked class="w-3.5 h-3.5 accent-emerald-500" />
+                📨 Ghép xong gửi Tele duyệt đăng FB (nhãn AI)
+              </label>
+              <button type="button" id="btnMergeTimeline" onclick="runTimelineMerge()"
+                      class="w-full py-2 rounded-xl bg-gradient-to-r from-cyan-600 to-emerald-500 hover:opacity-95 disabled:opacity-40 text-xs font-bold text-white shadow">
+                🎬 Ghép Timeline thành 1 video (.mp4)
+              </button>
+            </div>
+          </div>
+
+          <!-- Danh sách video đã ghép từ Timeline -->
+          <div id="mergedVideosList" class="space-y-3"></div>
+        </div>
+
         <!-- Video gốc (Trước khi xuất) -->
         <div id="sourcePreviewCard" class="glass rounded-2xl p-5 space-y-3 hidden">
           <div class="flex items-center justify-between gap-2">
@@ -454,6 +514,8 @@
     let pollTimer = null;
     let currentJobData = null;
     let lastClipsRenderSig = "";
+    let timelineOrder = [];  // Danh sách clip_index theo thứ tự kéo thả kiểu CapCut
+    let dragFromPos = null;
     let currentSourcePreviewSrc = "";
 
     /* ================= TABS & NAVIGATION ================= */
@@ -957,6 +1019,7 @@
 
       if (job.clips && job.clips.length) {
         renderClipCards(job);
+        syncTimelineFromJob(job);
       } else if (job.status === "downloaded") {
         document.getElementById("clipsContainer").innerHTML = `
           <div class="glass rounded-2xl p-8 text-center space-y-3">
@@ -1032,9 +1095,13 @@
         }).join("");
 
         const dlBtn = c.rendered
-          ? `<button onclick="openMergeClipPrompt(${c.index})"
+          ? `<button onclick="addClipToTimeline(${c.index})"
+                class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold">
+                ➕ Vào Timeline
+             </button>
+             <button onclick="openMergeClipPrompt(${c.index})"
                 class="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-xs font-semibold">
-                🎞️ Ghép video
+                🎞️ Ghép file máy
              </button>
              <button onclick="sendClipTelegram(${c.index})"
                 class="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-xs font-semibold">
@@ -1199,6 +1266,165 @@
       if (res.ok) {
         document.getElementById("mergePosition").value = "none";
         document.getElementById("mergeVideoStatus").innerHTML = "<span>Chưa chọn video ghép mặc định</span>";
+      }
+    }
+
+    /* ================= CAPCUT DRAG & DROP TIMELINE ================= */
+    function syncTimelineFromJob(job) {
+      const sec = document.getElementById("timelineSection");
+      const renderedClips = (job.clips || []).filter((c) => c.rendered);
+      if (!renderedClips.length && !(job.merged_videos && job.merged_videos.length)) {
+        sec.classList.add("hidden");
+        return;
+      }
+      sec.classList.remove("hidden");
+      const validIds = new Set(renderedClips.map((c) => c.index));
+      timelineOrder = timelineOrder.filter((idx) => validIds.has(idx));
+      if (!timelineOrder.length && renderedClips.length) {
+        timelineOrder = renderedClips.map((c) => c.index);
+      }
+      renderCapcutTrack(job);
+      renderMergedVideos(job);
+    }
+
+    function loadAllRenderedToTimeline() {
+      if (!currentJobData) return;
+      timelineOrder = (currentJobData.clips || []).filter((c) => c.rendered).map((c) => c.index);
+      renderCapcutTrack(currentJobData);
+    }
+
+    function clearTimeline() {
+      timelineOrder = [];
+      if (currentJobData) renderCapcutTrack(currentJobData);
+    }
+
+    function addClipToTimeline(clipIndex) {
+      if (!currentJobData) return;
+      timelineOrder.push(clipIndex);
+      renderCapcutTrack(currentJobData);
+      document.getElementById("timelineSection").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+
+    function moveTimelinePos(fromPos, toPos) {
+      if (toPos < 0 || toPos >= timelineOrder.length || fromPos === toPos) return;
+      const [moved] = timelineOrder.splice(fromPos, 1);
+      timelineOrder.splice(toPos, 0, moved);
+      if (currentJobData) renderCapcutTrack(currentJobData);
+    }
+
+    function removeTimelinePos(pos) {
+      timelineOrder.splice(pos, 1);
+      if (currentJobData) renderCapcutTrack(currentJobData);
+    }
+
+    function fmtSec(s) {
+      const total = Math.max(0, Math.round(s || 0));
+      const m = Math.floor(total / 60);
+      const sec = total % 60;
+      return `${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+    }
+
+    function renderCapcutTrack(job) {
+      const track = document.getElementById("capcutTrack");
+      const byIdx = Object.fromEntries((job.clips || []).map((c) => [c.index, c]));
+      let totalDur = 0;
+      timelineOrder.forEach((idx) => { totalDur += Number((byIdx[idx] && byIdx[idx].duration) || 0); });
+      document.getElementById("tlSummaryBadge").textContent = `${timelineOrder.length} tập • ${fmtSec(totalDur)}`;
+      document.getElementById("tlEndTime").textContent = fmtSec(totalDur);
+      document.getElementById("btnMergeTimeline").disabled = timelineOrder.length < 2;
+
+      if (!timelineOrder.length) {
+        track.innerHTML = `<div class="w-full flex items-center justify-center text-xs text-slate-500 border border-dashed border-white/10 rounded-xl py-5">Bấm "➕ Nạp tất cả tập đã xuất" hoặc bấm "➕ Vào Timeline" trên từng tập</div>`;
+        return;
+      }
+
+      const colors = [
+        "from-violet-600/80 to-indigo-600/80 border-violet-400/50",
+        "from-cyan-600/80 to-sky-600/80 border-cyan-400/50",
+        "from-emerald-600/80 to-teal-600/80 border-emerald-400/50",
+        "from-amber-600/80 to-orange-600/80 border-amber-400/50",
+      ];
+
+      track.innerHTML = timelineOrder.map((idx, pos) => {
+        const c = byIdx[idx] || { index: idx, duration: 30, filename: `clip_${idx}.mp4`, size_mb: "?" };
+        const widthPx = Math.max(155, Math.min(320, Math.round((Number(c.duration) || 30) * 3.2)));
+        const palette = colors[pos % colors.length];
+        return `
+          <div draggable="true"
+               data-pos="${pos}"
+               ondragstart="dragFromPos=${pos}; this.classList.add('opacity-50')"
+               ondragend="this.classList.remove('opacity-50'); dragFromPos=null"
+               ondragover="event.preventDefault(); this.classList.add('ring-2','ring-cyan-300')"
+               ondragleave="this.classList.remove('ring-2','ring-cyan-300')"
+               ondrop="event.preventDefault(); this.classList.remove('ring-2','ring-cyan-300'); if(dragFromPos!==null) moveTimelinePos(dragFromPos, ${pos})"
+               style="min-width:${widthPx}px"
+               class="cursor-grab active:cursor-grabbing rounded-xl bg-gradient-to-br ${palette} border p-2.5 flex flex-col justify-between select-none transition shadow">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-bold text-white">☰ Tập ${c.index}</span>
+              <div class="flex items-center gap-1">
+                <button type="button" onclick="moveTimelinePos(${pos}, ${pos - 1})" class="px-1 rounded bg-black/30 hover:bg-black/50 text-[10px]" title="Sang trái">◀</button>
+                <button type="button" onclick="moveTimelinePos(${pos}, ${pos + 1})" class="px-1 rounded bg-black/30 hover:bg-black/50 text-[10px]" title="Sang phải">▶</button>
+                <button type="button" onclick="removeTimelinePos(${pos})" class="px-1 rounded bg-rose-500/40 hover:bg-rose-500/70 text-[10px]" title="Gỡ khỏi track">✕</button>
+              </div>
+            </div>
+            <div class="text-[11px] text-white/85 truncate">${escHtml(c.filename)}</div>
+            <div class="flex items-center justify-between text-[10px] text-white/75 font-mono">
+              <span>${c.duration}s</span>
+              <span>${c.size_mb || '?'} MB</span>
+            </div>
+          </div>`;
+      }).join("");
+    }
+
+    function renderMergedVideos(job) {
+      const box = document.getElementById("mergedVideosList");
+      const list = job.merged_videos || [];
+      if (!list.length) {
+        box.innerHTML = "";
+        return;
+      }
+      box.innerHTML = list.map((m) => `
+        <div class="rounded-2xl bg-slate-950/70 border border-emerald-500/30 p-3.5 flex flex-col md:flex-row items-center gap-4">
+          <video controls preload="metadata"
+                 src="/api/studio/jobs/${job.job_id}/preview/${m.filename}?t=${m.created_at || ''}"
+                 class="w-full md:w-56 h-44 rounded-xl bg-black border border-white/10 shrink-0"></video>
+          <div class="flex-1 min-w-0 space-y-2 w-full">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="font-bold text-sm text-emerald-300">🎞️ ${escHtml(m.filename)} (${m.size_mb} MB • ${fmtSec(m.duration)})</div>
+              <a href="/api/studio/jobs/${job.job_id}/download/${m.filename}"
+                 class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white">
+                ⬇️ Tải video đã ghép
+              </a>
+            </div>
+            <div class="text-xs text-slate-300">Thứ tự ghép: <b>${(m.clip_indices || []).map((i) => `Tập ${i}`).join(" → ")}</b></div>
+            <div class="text-[11px] text-slate-400 whitespace-pre-line line-clamp-3">${escHtml(m.caption || "")}</div>
+          </div>
+        </div>`).join("");
+    }
+
+    async function runTimelineMerge() {
+      if (!currentJobId || timelineOrder.length < 2) {
+        alert("Hãy kéo ít nhất 2 tập đã xuất vào Timeline trước!");
+        return;
+      }
+      const btn = document.getElementById("btnMergeTimeline");
+      btn.disabled = true;
+      try {
+        const res = await fetch(`/api/studio/jobs/${currentJobId}/merge-timeline`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-CSRF-Token": CSRF_TOKEN },
+          body: JSON.stringify({
+            clip_indices: timelineOrder,
+            caption: document.getElementById("tlCaptionInput").value.trim(),
+            send_telegram: document.getElementById("tlSendTelegram").checked,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Ghép Timeline thất bại");
+        startPolling();
+      } catch (err) {
+        alert(err.message);
+        btn.disabled = false;
       }
     }
 
