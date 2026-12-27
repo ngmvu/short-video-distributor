@@ -1,11 +1,8 @@
-"""Thuyết minh tiếng Việt đa nhân vật (Nam / Nữ / Trẻ nhỏ / Người già / Dẫn chuyện):
-- Hỗ trợ ElevenLabs API & MCP với model hỗ trợ tiếng Việt (`eleven_flash_v2_5` / `eleven_turbo_v2_5` + `language_code="vi"`)
-- Hỗ trợ Edge-TTS miễn phí chuẩn tiếng Việt (`vi-VN-HoaiMyNeural`, `vi-VN-NamMinhNeural` + pitch/rate theo vai)
-- Tự canh nhịp `atempo` + đổi cao độ nhẹ cho trẻ nhỏ / người già và ghép track khớp timestamp.
+"""Thuyết minh tiếng Việt 100% bằng ElevenLabs (API hoặc MCP), đa nhân vật (Nam / Nữ / Trẻ nhỏ / Người già / Dẫn chuyện).
+Không fallback sang Edge-TTS — báo lỗi rõ ràng nếu thiếu ELEVENLABS_API_KEY hoặc gọi API thất bại.
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import subprocess
@@ -14,23 +11,14 @@ from collections import Counter
 from pathlib import Path
 from typing import Callable, Optional
 
-import edge_tts
 import httpx
 
 from core.studio.config import DEFAULT_ELEVENLABS_VOICES, load_studio_config
 from core.studio.translator import bridge_is_ready, call_antigravity_json
 
-# Cấu hình Edge-TTS chuẩn tiếng Việt theo từng vai nhân vật
-EDGE_ROLE_PROFILES: dict[str, tuple[str, str, str]] = {
-    # role -> (voice_name, rate, pitch)
-    "male": ("vi-VN-NamMinhNeural", "+4%", "+0Hz"),
-    "female": ("vi-VN-HoaiMyNeural", "+4%", "+0Hz"),
-    "child": ("vi-VN-HoaiMyNeural", "+12%", "+26Hz"),
-    "elder": ("vi-VN-NamMinhNeural", "-6%", "-18Hz"),
-    "narrator": ("vi-VN-HoaiMyNeural", "+5%", "+0Hz"),
-}
+VALID_ROLES = {"male", "female", "child", "elder", "narrator"}
 
-# Hệ số đổi cao độ nhẹ cho ElevenLabs (chỉ áp dụng cho trẻ nhỏ / người già)
+# Hệ số đổi cao độ nhẹ cho trẻ nhỏ / người già
 ELEVENLABS_ROLE_PITCH: dict[str, float] = {
     "male": 1.0,
     "female": 1.0,
@@ -61,8 +49,8 @@ def _synth_elevenlabs_api(
     api_key: str,
     voice_id: str,
     model_id: str = "eleven_flash_v2_5",
-) -> bool:
-    """Gọi ElevenLabs REST API tiếng Việt (bắt buộc dùng model có has_vi=True như eleven_flash_v2_5)."""
+) -> Path:
+    """Gọi ElevenLabs REST API tiếng Việt (model có has_vi=True như eleven_flash_v2_5)."""
     use_model = (model_id or "eleven_flash_v2_5").strip()
     if use_model == "eleven_multilingual_v2":
         use_model = "eleven_flash_v2_5"
@@ -77,17 +65,20 @@ def _synth_elevenlabs_api(
     if use_model in _LANG_CODE_MODELS:
         payload["language_code"] = "vi"
 
+    last_err = ""
     for attempt in range(3):
         try:
             with httpx.Client(timeout=45.0) as client:
                 resp = client.post(url, headers=headers, json=payload)
                 if resp.status_code == 200 and resp.content:
                     dst_mp3.write_bytes(resp.content)
-                    return True
-        except Exception:
-            pass
-        time.sleep(1.5 * (attempt + 1))
-    return False
+                    return dst_mp3
+                last_err = f"HTTP {resp.status_code}: {resp.text[:200]}"
+        except Exception as exc:
+            last_err = str(exc)
+        if attempt < 2:
+            time.sleep(1.5 * (attempt + 1))
+    raise RuntimeError(f"ElevenLabs API lỗi (voice={voice_id}, model={use_model}): {last_err}")
 
 
 def _synth_clip_via_elevenlabs_mcp(
@@ -98,7 +89,9 @@ def _synth_clip_via_elevenlabs_mcp(
     log_cb: Optional[Callable[[str], None]] = None,
 ) -> dict[int, Path]:
     """Đẩy danh sách câu thoại (kèm role & voice_id) sang Antigravity Bridge để gọi ElevenLabs MCP."""
-    if not bridge_is_ready() or not lines_spec:
+    if not bridge_is_ready():
+        raise RuntimeError("Antigravity Bridge chưa kết nối để gọi ElevenLabs MCP.")
+    if not lines_spec:
         return {}
     if log_cb:
         log_cb(f"🤖 Đang gửi {len(lines_spec)} câu lồng tiếng sang Antigravity (ElevenLabs MCP, model={model_id})...")
@@ -113,17 +106,12 @@ def _synth_clip_via_elevenlabs_mcp(
         "Sau khi tạo xong, ghi kết quả JSON dạng:\n"
         '{"files": [{"idx": 1, "path": "<đường dẫn tuyệt đối tới file audio đã tạo>"}, ...]}'
     )
-    try:
-        parsed = call_antigravity_json(
-            title=f"ElevenLabs MCP TTS ({len(lines_spec)} câu)",
-            instruction=instruction,
-            timeout_seconds=300,
-            log_cb=log_cb,
-        )
-    except Exception as exc:
-        if log_cb:
-            log_cb(f"⚠️ ElevenLabs MCP qua Antigravity chưa phản hồi ({exc}) → chuyển sang fallback...")
-        return {}
+    parsed = call_antigravity_json(
+        title=f"ElevenLabs MCP TTS ({len(lines_spec)} câu)",
+        instruction=instruction,
+        timeout_seconds=300,
+        log_cb=log_cb,
+    )
 
     produced: dict[int, Path] = {}
     for row in parsed.get("files", []):
@@ -140,14 +128,9 @@ def _synth_clip_via_elevenlabs_mcp(
             p = Path(spec["output_path"])
             if p.is_file() and p.stat().st_size > 200:
                 produced[idx] = p
-    if log_cb and produced:
+    if log_cb:
         log_cb(f"✅ ElevenLabs MCP đã tạo {len(produced)}/{len(lines_spec)} câu lồng tiếng.")
     return produced
-
-
-async def _synth_edge_tts_async(text: str, dst_mp3: Path, voice: str, rate: str = "+5%", pitch: str = "+0Hz") -> None:
-    comm = edge_tts.Communicate(text=text, voice=voice, rate=rate, pitch=pitch)
-    await comm.save(str(dst_mp3))
 
 
 def _resolve_elevenlabs_voice(role: str, cfg: dict, override_voice: str, auto_role: bool) -> str:
@@ -159,16 +142,8 @@ def _resolve_elevenlabs_voice(role: str, cfg: dict, override_voice: str, auto_ro
     return (override_voice or str(cfg.get("elevenlabs_voice_id") or DEFAULT_ELEVENLABS_VOICES["female"])).strip()
 
 
-def _resolve_edge_profile(role: str, default_voice: str, auto_role: bool) -> tuple[str, str, str]:
-    if not auto_role:
-        return (default_voice or "vi-VN-HoaiMyNeural", "+5%", "+0Hz")
-    if role == "narrator":
-        return (default_voice or "vi-VN-HoaiMyNeural", "+5%", "+0Hz")
-    return EDGE_ROLE_PROFILES.get(role, (default_voice or "vi-VN-HoaiMyNeural", "+5%", "+0Hz"))
-
-
 def _fit_tempo_and_pitch(src_audio: Path, dst_wav: Path, target_dur: float, *, pitch_factor: float = 1.0) -> Path:
-    """Canh tốc độ giọng đọc (atempo) khớp độ dài câu + đổi cao độ nhẹ nếu là trẻ nhỏ/người già."""
+    """Canh tốc độ giọng đọc (atempo) khớp độ dài câu + đổi cao độ nhẹ cho trẻ nhỏ / người già."""
     actual = _probe_duration(src_audio)
     tempo = 1.0
     if actual > 0.1 and target_dur > 0.2 and actual > target_dur * 1.05:
@@ -199,15 +174,13 @@ def build_clip_voiceover(
     clip_duration: float,
     work_dir: Path,
     *,
-    voice: str = "vi-VN-HoaiMyNeural",
-    tts_engine: str = "edge_tts",
+    tts_engine: str = "elevenlabs_api",
     elevenlabs_voice: str = "",
     elevenlabs_model_id: str = "",
     auto_role_voices: Optional[bool] = None,
-    use_elevenlabs: bool = False,
     log_cb: Optional[Callable[[str], None]] = None,
 ) -> Optional[Path]:
-    """Tạo file voiceover tiếng Việt đa nhân vật (Nam / Nữ / Trẻ nhỏ / Người già / Dẫn chuyện)."""
+    """Tạo file voiceover tiếng Việt 100% bằng ElevenLabs (API hoặc MCP), đa nhân vật."""
     work_dir.mkdir(parents=True, exist_ok=True)
     cfg = load_studio_config()
     auto_role = bool(cfg.get("auto_role_voices", True)) if auto_role_voices is None else bool(auto_role_voices)
@@ -221,7 +194,7 @@ def build_clip_voiceover(
         if not txt:
             continue
         role = str(seg.get("role") or "narrator").strip().lower()
-        if role not in EDGE_ROLE_PROFILES:
+        if role not in VALID_ROLES:
             role = "narrator"
         start_s = max(0.0, float(seg["start"]))
         end_s = max(start_s + 0.3, float(seg["end"]))
@@ -230,18 +203,21 @@ def build_clip_voiceover(
     if not items:
         return None
 
-    if log_cb and auto_role:
+    engine = (tts_engine or "elevenlabs_api").strip().lower()
+    if engine not in ("elevenlabs_api", "elevenlabs_mcp"):
+        engine = "elevenlabs_api"
+
+    if log_cb:
         counts = Counter(r for _, _, _, _, r, _ in items)
         summary = ", ".join(f"{r}×{n}" for r, n in counts.most_common())
-        log_cb(f"🎭 Phân vai giọng đọc tự động: {summary} (model ElevenLabs: {model_id})")
+        log_cb(
+            f"🎙️ ElevenLabs [{engine} | {model_id}] — "
+            + (f"Phân vai: {summary}" if auto_role else f"1 giọng mặc định ({elevenlabs_voice or cfg.get('elevenlabs_voice_id')})")
+        )
 
-    engine = (tts_engine or ("elevenlabs_mcp" if use_elevenlabs else "edge_tts")).strip().lower()
-    want_mcp = engine in ("elevenlabs_mcp", "auto")
-    want_api = engine in ("elevenlabs_api", "elevenlabs_mcp", "auto")
     api_key = (os.getenv("ELEVENLABS_API_KEY") or "").strip()
-
     mcp_files: dict[int, Path] = {}
-    if want_mcp and bridge_is_ready():
+    if engine == "elevenlabs_mcp":
         spec = [
             {
                 "idx": idx,
@@ -253,34 +229,24 @@ def build_clip_voiceover(
             for idx, _s, _e, txt, role, raw_mp3 in items
         ]
         mcp_files = _synth_clip_via_elevenlabs_mcp(spec, work_dir, model_id=model_id, log_cb=log_cb)
-    elif want_mcp and log_cb:
-        log_cb("⚠️ Antigravity Bridge chưa kết nối → chuyển sang fallback ElevenLabs API / Edge-TTS...")
+        if not mcp_files:
+            raise RuntimeError("ElevenLabs MCP không tạo được file audio nào. Hãy kiểm tra kết nối MCP hoặc chuyển sang ElevenLabs REST API.")
+    elif not api_key:
+        raise RuntimeError("Thiếu ELEVENLABS_API_KEY trong file .env để chạy thuyết minh ElevenLabs.")
 
     rendered_lines: list[tuple[float, Path]] = []
     for idx, start_s, end_s, txt, role, raw_mp3 in items:
         fit_wav = work_dir / f"line_{idx:03d}.wav"
-        try:
-            used_elevenlabs = False
-            src_audio = mcp_files.get(idx)
-            if src_audio is not None:
-                used_elevenlabs = True
-            else:
-                el_vid = _resolve_elevenlabs_voice(role, cfg, elevenlabs_voice, auto_role)
-                if want_api and api_key and el_vid:
-                    if _synth_elevenlabs_api(txt, raw_mp3, api_key, el_vid, model_id=model_id):
-                        src_audio = raw_mp3
-                        used_elevenlabs = True
-                if src_audio is None:
-                    e_voice, e_rate, e_pitch = _resolve_edge_profile(role, voice, auto_role)
-                    asyncio.run(_synth_edge_tts_async(txt, raw_mp3, e_voice, rate=e_rate, pitch=e_pitch))
-                    src_audio = raw_mp3
+        src_audio = mcp_files.get(idx)
+        if src_audio is None:
+            if not api_key:
+                raise RuntimeError(f"Thiếu file audio câu #{idx} từ ElevenLabs MCP và không có ELEVENLABS_API_KEY.")
+            el_vid = _resolve_elevenlabs_voice(role, cfg, elevenlabs_voice, auto_role)
+            src_audio = _synth_elevenlabs_api(txt, raw_mp3, api_key, el_vid, model_id=model_id)
 
-            pitch_factor = ELEVENLABS_ROLE_PITCH.get(role, 1.0) if (used_elevenlabs and auto_role) else 1.0
-            _fit_tempo_and_pitch(src_audio, fit_wav, target_dur=end_s - start_s, pitch_factor=pitch_factor)
-            rendered_lines.append((start_s, fit_wav))
-        except Exception as exc:
-            if log_cb:
-                log_cb(f"⚠️ Bỏ qua câu TTS #{idx}: {exc}")
+        pitch_factor = ELEVENLABS_ROLE_PITCH.get(role, 1.0) if auto_role else 1.0
+        _fit_tempo_and_pitch(src_audio, fit_wav, target_dur=end_s - start_s, pitch_factor=pitch_factor)
+        rendered_lines.append((start_s, fit_wav))
 
     if not rendered_lines:
         return None
