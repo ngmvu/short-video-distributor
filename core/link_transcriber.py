@@ -206,6 +206,75 @@ VIDEO_FORMAT = (
 )
 
 
+def ensure_ios_compatible_mp4(path: Path) -> Path:
+    """Ensure an MP4 uses H.264 (yuv420p) + AAC + faststart so iPhone Photos can save it from Telegram.
+
+    Facebook Reels frequently serve VP9 or AV1 inside MP4, which Telegram can play in-app but iOS
+    Photos refuses to save. Already-compatible files (h264/yuv420p + aac) are returned untouched.
+    """
+    import json
+    import subprocess
+
+    path = Path(path)
+    if not path.is_file() or path.stat().st_size == 0:
+        return path
+    try:
+        probe = subprocess.run(
+            [
+                "ffprobe", "-v", "error",
+                "-show_entries", "stream=codec_type,codec_name,pix_fmt",
+                "-of", "json", str(path),
+            ],
+            capture_output=True, text=True, timeout=30,
+        )
+        if probe.returncode != 0:
+            return path
+        streams = json.loads(probe.stdout or "{}").get("streams") or []
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return path
+
+    v_stream = next((s for s in streams if s.get("codec_type") == "video"), None)
+    a_stream = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    if v_stream is None:
+        return path
+
+    v_codec = str(v_stream.get("codec_name") or "").lower()
+    pix_fmt = str(v_stream.get("pix_fmt") or "").lower()
+    a_codec = str(a_stream.get("codec_name") or "").lower() if a_stream else ""
+    v_ok = v_codec == "h264" and pix_fmt == "yuv420p"
+    a_ok = (a_stream is None) or (a_codec == "aac")
+    if v_ok and a_ok:
+        return path
+
+    tmp = path.with_name(f"{path.stem}.ios.part.mp4")
+    cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(path), "-map", "0:v:0", "-map", "0:a?"]
+    if v_ok:
+        cmd += ["-c:v", "copy"]
+    else:
+        cmd += ["-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p"]
+    if a_ok:
+        cmd += ["-c:a", "copy"]
+    else:
+        cmd += ["-c:a", "aac", "-b:a", "192k"]
+    cmd += ["-movflags", "+faststart", str(tmp)]
+    try:
+        LOGGER.info(
+            "Chuyển codec video %s (%s/%s, audio=%s) sang H.264/AAC để lưu được về iPhone…",
+            path.name, v_codec or "?", pix_fmt or "?", a_codec or "none",
+        )
+        proc = subprocess.run(cmd, capture_output=True, timeout=600)
+        if proc.returncode == 0 and tmp.is_file() and tmp.stat().st_size > 0:
+            tmp.replace(path)
+            LOGGER.info("Đã chuyển %s sang H.264/AAC thành công (%.1f MB).", path.name, path.stat().st_size / 1024 / 1024)
+        else:
+            LOGGER.warning("Chuyển H.264 cho %s thất bại: %s", path.name, proc.stderr.decode(errors="replace")[-250:])
+    except (OSError, subprocess.SubprocessError) as exc:
+        LOGGER.warning("Không chuyển được H.264 cho %s: %s", path.name, exc)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return path
+
+
 def download_video(url: str, download_dir: Path) -> tuple[Path, dict[str, Any]]:
     """Download the whole video (picture + sound) of a Reel / TikTok / Shorts link as .mp4.
     Returns (file path, yt-dlp info)."""
@@ -237,6 +306,7 @@ def download_video(url: str, download_dir: Path) -> tuple[Path, dict[str, Any]]:
         path = guess if guess.is_file() else None
     if path is None or path.stat().st_size == 0:
         raise TranscribeError("Video vượt giới hạn dung lượng (1 GB) hoặc tải về bị rỗng.")
+    path = ensure_ios_compatible_mp4(path)
     LOGGER.info(
         "Đã tải video %s: format=%s, %.1f MB → %s",
         url, info.get("format_id"), path.stat().st_size / 1024 / 1024, path.name,

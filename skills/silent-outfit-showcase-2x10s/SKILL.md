@@ -21,13 +21,26 @@ Create a 2-scene silent video script and Veo/Flow prompt set (10 seconds per sce
    - Default to a dignified, composed, non-comedic tone (calm, composed, polite, refined expression).
    - Default character handle is `@male` unless the user specifies another character/model.
    - Avoid sensitive ethnicity/region labels or heavy negation words like `NO`.
-3. **Structure 2 scenes of 10 seconds each** (`Scene 1` and `Scene 2`) with no spoken lines, using one clear movement/dance or lookbook style per request so the user can copy each scene cleanly into Flow or Veo:
-   - **Scene 1 (10 seconds)**: Opening rhythm, posture, or dance steps highlighting the exact garment silhouette, fabric texture, and natural movement.
-   - **Scene 2 (10 seconds)**: Continuation rhythm, angle shift, or hand/body accents highlighting the exact garment fit and natural motion, ending cleanly without spoken dialogue.
-4. **Write each prompt short & crisp in English (45–75 words) following the proven Veo-safe template** (avoiding public-figure/celebrity policy blocks):
+3. **Structure 2 scenes (8s or 10s each)** (`Scene 1` and `Scene 2`) with no spoken lines, following the selected style cleanly so the user can copy each scene directly into Flow or Veo:
+   - **Lookbook style (default)**:
+     - **Scene 1**: Opening steady steps and smooth pivot in a bright outdoor courtyard / sunlit hallway highlighting silhouette, fabric texture, and drape.
+     - **Scene 2**: Continuation angle shift and calm upright closing stance facing the camera.
+   - **TikTok Hand-Dance style (`dance` — standing indoor upper-body hand choreography)**:
+     - **Camera & Setting**: `Vertical 9:16 static eye-level medium shot from head to mid-thigh in a softly lit modern apartment entryway with warm indoor lighting, cream wall panels and a wooden door behind.` Subject stays centered in place facing the camera the whole time with a sweet, playful, confident smile and subtle hip/shoulder groove.
+     - **Scene 1 (Part 1 — Chest-Level Hand Groove)**:
+       - `[0s-half]`: Gentle hip sway and shoulder groove in place; rhythmic TikTok hand-dance at chest height—playful curled-wrist / cat-paw gestures, alternating one raised open palm and one curled hand across the chest with soft head tilts.
+       - `[half-dur]`: Crisp rhythmic palm-to-fist tap, smooth forearm crossover across the chest, opening both arms outward with relaxed dropping wrists, then a playful hand swipe near the chin with a light hip bounce.
+     - **Scene 2 (Part 2 — Continuation & Outfit-Pointing Finale)**:
+       - `[0s-half]`: Seamless continuation in the exact same spot; playful two-finger point near the shoulder, sweeping one open hand side-to-side with rhythmic finger-pointing gestures and gentle head tilts, then rolling shoulders and elbows outward with a subtle hip sway.
+       - `[half-dur]`: Pressing both open palms gently downward in front of the waist, rolling hands over each other in a smooth wrist-spin, opening both arms wide with playful open palms, then pointing both index fingers inward toward the outfit and finishing with a sweet hand-framing pose near the cheek and a bright smile.
+4. **Write each prompt crisp in English (55–85 words) following the proven Veo-safe template** (avoiding public-figure/celebrity policy blocks and audio errors):
    - NEVER include brand names/logos from screenshots, or words like `model`, `fashion model`, `celebrity`, `influencer`, or face descriptions of the person in the product photo. Anchor identity strictly to `@male` / `@female` and take ONLY the garment from the uploaded product images.
-   - Proven passing structure:
+   - Proven passing structure (Lookbook):
      `Vertical 9:16 fashion lookbook shot in a bright outdoor courtyard with stone pavement and green plants, keeping the exact same @male and the <exact garment color/cut/details> from the uploaded product images. [0s-4s]: @male takes steady steps forward and pivots smoothly to show the balanced silhouette and natural fabric movement of the <garment>. [4s-8s]: @male pauses in a neat upright stance facing the camera with a calm, composed expression. Clean image, no text, no watermarks.`
+   - Proven passing structure (TikTok Hand-Dance — Scene 1):
+     `Vertical 9:16 static eye-level medium shot from head to mid-thigh in a softly lit modern apartment entryway with warm indoor lighting, cream wall panels and a wooden door behind. @female wears the exact <garment color/cut/details> from the uploaded product images, standing centered facing the camera with a playful confident smile. [0s-4s]: @female sways hips gently in place, doing rhythmic TikTok hand-dance moves at chest height with curled-wrist gestures and alternating raised open palm and curled hand with soft head tilts. [4s-8s]: @female taps palm to fist cleanly, crosses forearms smoothly across the chest, opens both arms outward with relaxed wrists, and sweeps one hand playfully near the chin with a light hip bounce. Natural indoor lighting, smooth fabric motion, clean image, no text, no watermarks.`
+   - Proven passing structure (TikTok Hand-Dance — Scene 2):
+     `Vertical 9:16 static eye-level medium shot from head to mid-thigh in the same softly lit modern apartment entryway, continuing smoothly from Scene 1. @female wears the exact same <garment> from the uploaded product images, staying centered facing the camera with a bright playful smile. [0s-4s]: @female points two fingers playfully near the shoulder, sweeps one open hand side-to-side with rhythmic pointing gestures and gentle head tilts, then rolls shoulders and elbows outward with a subtle hip sway. [4s-8s]: @female presses both open palms downward at waist level, rolls hands in a smooth wrist-spin, opens both arms wide, points both index fingers inward toward the outfit, and finishes with a sweet hand-framing pose near the cheek. Natural indoor lighting, smooth fabric motion, clean image, no text, no watermarks.`
 5. **Output concise Vietnamese for TikTok** covering:
    - The 2-scene plan,
    - The two 10-second prompts inside copyable code blocks,
@@ -37,7 +50,9 @@ Create a 2-scene silent video script and Veo/Flow prompt set (10 seconds per sce
 
 ## Gotchas
 
-- **Vietnamese audio rule**: Whenever spoken dialogue or voiceover (lồng tiếng) is included or requested, ALL spoken lines MUST be natural **Vietnamese** and the prompt MUST explicitly include `Vietnamese language audio only, strictly no English speech`. When silent (default), specify `natural ambient sound only, no spoken English` so Veo never hallucinates English speech.
+- **Audio-safe rule (CRITICAL — prevent Flow/Veo audio errors)**:
+  - When silent (default): **NEVER** include any audio/speech keywords such as `sound`, `words`, `natural ambient sound only`, `no spoken words`, `no spoken English`, `audio`, `voice`, `speech`, `dialogue`, or `music` — Flow/Veo's audio generator often stalls or errors when encountering `sound` / `words`. Describe only visual motion and end cleanly with `Clean image, no text, no watermarks.`
+  - Whenever spoken dialogue or voiceover (lồng tiếng) is explicitly requested by the user, ALL spoken lines MUST be natural **Vietnamese** and the prompt MUST state `Vietnamese language dialogue`.
 - Avoid background music, slapstick comedy, or wild laughter unless explicitly requested.
 - Avoid YouTube outro lines when the user asks for TikTok only.
 - Avoid ethnicity/region terms or rigid `NO` phrasing that can trigger safety filters.

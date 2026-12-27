@@ -774,17 +774,31 @@ def build_showcase_script_prompt(
     elif style == showcase.STYLE_LOOKBOOK:
         style_desc = "Phong thái lịch lãm, điềm đạm, không hài (Lookbook thời trang TikTok)."
     else:
-        style_desc = "Nhịp chuyển động / nhảy nhẹ vui tươi, tự nhiên (TikTok Lookbook Dance, không hài lố)."
+        style_desc = (
+            "Nhảy tay TikTok tại chỗ trong nhà (góc máy cố định ngang tầm mắt từ đầu tới giữa đùi trong căn hộ sáng ấm; "
+            "đứng giữa khung nhìn camera mỉm cười cuốn hút, lắc hông nhẹ và nhảy chuỗi động tác tay bắt nhịp: "
+            "Cảnh 1 cuộn cổ tay kiểu mèo, giơ lòng bàn tay xen kẽ, chạm tay chéo ngực, mở tay rũ cổ tay, vuốt nhẹ gần cằm; "
+            "Cảnh 2 chỉ 2 ngón tay, lướt tay ngang nhịp nhàng, xoay vai khuỷu tay, ấn lòng bàn tay trước eo, cuộn hai tay, "
+            "dang tay rồi chỉ 2 ngón trỏ vào trang phục và kết bằng dáng đặt tay gần má mỉm cười)."
+        )
     img_lines = "\n".join(f"   - `{Path(p).resolve()}`" for p in image_paths if Path(p).is_file())
     note_line = f"   Ghi chú thêm của người dùng: {extra_note.strip()}\n" if (extra_note or "").strip() else ""
 
     if is_ugc:
         identity_rules = (
             f"   - Nhân vật: `{character}` (LUÔN ghi rõ `{character}` trong cả Cảnh 1 và Cảnh 2 để đồng bộ vóc dáng/làn da), "
-            f"nhưng khung hình KHÔNG LỘ MẶT (`chin-down framing with face cropped out above the chin`).\n"
+            f"khung hình gọn từ cổ trở xuống (`close-up from neck to waist` ở Cảnh 1, `medium shot from neck to mid-thigh` ở Cảnh 2 — KHÔNG viết dài dòng kiểu `chin-down framing with face cropped out above the chin` hay `wristwatch hand`).\n"
             f"   - TUYỆT ĐỐI KHÔNG nhắc tên thương hiệu/logo trên ảnh (SEIXIDO, ZONEF...), KHÔNG dùng từ `model`, `celebrity`, `influencer`.\n"
-            f"   - Cấu trúc chuẩn 55–80 từ tiếng Anh mỗi cảnh:\n"
-            f"     `Vertical 9:16 candid handheld smartphone shot, chin-down framing with face cropped out above the chin, in a softly lit modern elevator lobby with warm overhead lighting. Keeping the exact {character} wearing the exact <chất vải + màu + cổ áo + chi tiết> from the uploaded product images, paired with dark trousers and a subtle wristwatch. [0s-{half}s]: {character} ... [{half}s-{dur}s]: {character} ... Natural handheld motion, natural ambient sound only, no spoken words. Clean image, no text, no watermarks.`\n"
+            f"   - Cấu trúc chuẩn 50–75 từ tiếng Anh mỗi cảnh:\n"
+            f"     `Vertical 9:16 candid handheld smartphone shot, slightly high-angle close-up from neck to waist in a softly lit modern elevator lobby with warm overhead lighting. {character} wears the exact <chất vải + màu + cổ áo + chi tiết> from the uploaded product images, paired with dark trousers. [0s-{half}s]: {character} ... [{half}s-{dur}s]: {character} ... Natural handheld motion, clean image, no text, no watermarks.`\n"
+        )
+    elif style == showcase.STYLE_DANCE:
+        identity_rules = (
+            f"   - Nhân vật: `{character}` (luôn ghi rõ `{character}` trong cả Cảnh 1 và Cảnh 2, đứng chính giữa khung hình nhìn camera, KHÔNG đi ra khỏi khung).\n"
+            f"   - TUYỆT ĐỐI KHÔNG nhắc tên thương hiệu/logo trên ảnh (SEIXIDO, ZONEF...), KHÔNG dùng từ `model`, `fashion model`, `influencer`, `celebrity`, `person in the photo` hay mô tả khuôn mặt người trong ảnh sản phẩm.\n"
+            f"   - Cấu trúc chuẩn TikTok Hand-Dance (60–85 từ tiếng Anh mỗi cảnh, góc máy cố định ngang tầm mắt từ đầu đến giữa đùi trong căn hộ hiện đại ánh đèn ấm):\n"
+            f"     • Cảnh 1: `Vertical 9:16 static eye-level medium shot from head to mid-thigh in a softly lit modern apartment entryway with warm indoor lighting, cream wall panels and a wooden door behind. {character} wears the exact <mô tả đúng trang phục/màu sắc/chất liệu> from the uploaded product images, standing centered facing the camera with a playful confident smile. [0s-{half}s]: {character} sways hips gently in place, doing rhythmic TikTok hand-dance moves at chest height with curled-wrist gestures and alternating raised open palm and curled hand with soft head tilts. [{half}s-{dur}s]: {character} taps palm to fist cleanly, crosses forearms smoothly across the chest, opens both arms outward with relaxed wrists, and sweeps one hand playfully near the chin with a light hip bounce. Natural indoor lighting, smooth fabric motion, clean image, no text, no watermarks.`\n"
+            f"     • Cảnh 2: `Vertical 9:16 static eye-level medium shot from head to mid-thigh in the same softly lit modern apartment entryway, continuing smoothly from Scene 1. {character} wears the exact same <trang phục> from the uploaded product images, staying centered facing the camera with a bright playful smile. [0s-{half}s]: {character} points two fingers playfully near the shoulder, sweeps one open hand side-to-side with rhythmic pointing gestures and gentle head tilts, then rolls shoulders and elbows outward with a subtle hip sway. [{half}s-{dur}s]: {character} presses both open palms downward at waist level, rolls hands in a smooth wrist-spin, opens both arms wide, points both index fingers inward toward the outfit, and finishes with a sweet hand-framing pose near the cheek. Natural indoor lighting, smooth fabric motion, clean image, no text, no watermarks.`\n"
         )
     else:
         identity_rules = (
@@ -804,9 +818,9 @@ def build_showcase_script_prompt(
         f"   - Phong cách: {style_desc}\n"
         f"   - Độ dài: 2 cảnh × {dur} giây (tổng {dur * 2} giây), chia mốc `[0s-{half}s]: ... [{half}s-{dur}s]: ...`.\n"
         f"{identity_rules}"
-        f"   - **ÂM THANH / THOẠI / LỒNG TIẾNG**:\n"
-        f"     • Nếu có lời thoại hoặc lồng tiếng (voiceover) theo ghi chú người dùng: BẮT BUỘC toàn bộ thoại/lồng tiếng là **tiếng Việt tự nhiên** (đặt trong ngoặc kép `\"...\"`) và ghi rõ `Vietnamese language audio only, strictly no English speech` trong prompt — tuyệt đối không nói tiếng Anh.\n"
-        f"     • Nếu không yêu cầu thoại/lồng tiếng (lookbook im lặng mặc định): giữ âm thanh môi trường tự nhiên nhẹ, không thoại, không nhạc nền (`natural ambient sound only, no spoken English`).\n"
+        f"   - **TRÁNH LỖI ÂM THANH TRÊN FLOW / VEO (BẮT BUỘC)**:\n"
+        f"     • Nếu có lời thoại hoặc lồng tiếng theo ghi chú người dùng: BẮT BUỘC toàn bộ thoại là **tiếng Việt tự nhiên** (đặt trong ngoặc kép `\"...\"`) và ghi rõ `Vietnamese language dialogue`.\n"
+        f"     • Nếu không yêu cầu thoại (mặc định không thoại): TUYỆT ĐỐI KHÔNG viết bất kỳ từ khóa âm thanh nào vào prompt (`sound`, `words`, `natural ambient sound only`, `no spoken words`, `no spoken English`, `audio`, `voice`, `speech`, `music`) vì bộ tạo âm thanh Flow/Veo rất dễ báo lỗi khi gặp các từ này. Chỉ mô tả hình ảnh và kết thúc bằng `Clean image, no text, no watermarks.`.\n"
         f"   - KHÔNG chữ trên màn hình, KHÔNG watermark, KHÔNG outro YouTube.\n"
         f"   - Tránh từ khóa vùng miền/sắc tộc nhạy cảm và tránh từ phủ định cứng `NO`; kết thúc bằng `Clean image, no text, no watermarks.`.\n"
         f"   - Giữ ĐÚNG 100% kiểu dáng, màu sắc, chất liệu trang phục/sản phẩm trong ảnh đã gửi ở cả 2 cảnh.\n"

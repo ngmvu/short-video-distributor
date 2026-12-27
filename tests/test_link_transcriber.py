@@ -135,6 +135,58 @@ class FormatTests(unittest.TestCase):
         bad = TranscriptResult(video=VideoInfo("tiktok", "https://b"), error="x")
         self.assertIn("1/2", build_telegram_messages([ok, bad])[-1])
 
+    def test_ensure_ios_compatible_mp4_transcodes_av1_and_skips_h264(self) -> None:
+        import json
+        import subprocess
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            clip = Path(tmp) / "link_Facebook_123.mp4"
+            clip.write_bytes(b"av1-video")
+
+            # Already h264/yuv420p + aac -> no ffmpeg transcode
+            h264_probe = Mock(
+                returncode=0,
+                stdout=json.dumps({
+                    "streams": [
+                        {"codec_type": "video", "codec_name": "h264", "pix_fmt": "yuv420p"},
+                        {"codec_type": "audio", "codec_name": "aac"},
+                    ]
+                }),
+            )
+            with patch.object(subprocess, "run", return_value=h264_probe) as run_mock:
+                link_transcriber.ensure_ios_compatible_mp4(clip)
+            self.assertEqual(run_mock.call_count, 1)
+
+            # AV1 + aac -> transcodes video to libx264/yuv420p and copies audio
+            av1_probe = Mock(
+                returncode=0,
+                stdout=json.dumps({
+                    "streams": [
+                        {"codec_type": "video", "codec_name": "av1", "pix_fmt": "yuv420p"},
+                        {"codec_type": "audio", "codec_name": "aac"},
+                    ]
+                }),
+            )
+            captured = []
+
+            def fake_run(cmd, **_kwargs):
+                captured.append(cmd)
+                if cmd[0] == "ffprobe":
+                    return av1_probe
+                Path(cmd[-1]).write_bytes(b"h264-video")
+                return Mock(returncode=0, stderr=b"")
+
+            with patch.object(subprocess, "run", side_effect=fake_run):
+                out = link_transcriber.ensure_ios_compatible_mp4(clip)
+            self.assertEqual(out, clip)
+            self.assertEqual(clip.read_bytes(), b"h264-video")
+            ffmpeg_cmd = captured[1]
+            self.assertIn("libx264", ffmpeg_cmd)
+            self.assertIn("yuv420p", ffmpeg_cmd)
+            self.assertIn("+faststart", ffmpeg_cmd)
+            self.assertEqual(ffmpeg_cmd[ffmpeg_cmd.index("-c:a") + 1], "copy")
+
 
 if __name__ == "__main__":
     unittest.main()

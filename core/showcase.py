@@ -185,6 +185,26 @@ def _parse_json_object(raw_text: str) -> dict[str, Any]:
     return data
 
 
+_SILENT_AUDIO_PHRASE_RE = re.compile(
+    r",?\s*(?:natural\s+ambient\s+sound(?:\s+only)?|ambient\s+sound(?:\s+only)?|"
+    r"no\s+spoken\s+(?:words|english|dialogue|speech)|"
+    r"zero\s+background\s+music|no\s+background\s+music|no\s+music|no\s+audio|no\s+voiceover|no\s+speech)\b",
+    re.IGNORECASE,
+)
+
+
+def sanitize_silent_showcase_prompt(prompt: str) -> str:
+    """Strip audio/sound/words phrases from silent showcase prompts so Flow/Veo audio generation doesn't fail."""
+    text = (prompt or "").strip()
+    if not text or '"' in text:  # keep prompts that explicitly contain quoted dialogue
+        return text
+    cleaned = _SILENT_AUDIO_PHRASE_RE.sub("", text)
+    cleaned = re.sub(r"\s*,\s*\.", ".", cleaned)
+    cleaned = re.sub(r"\.\s*\.", ".", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    return cleaned
+
+
 def build_showcase_idea_dict(
     parsed: dict[str, Any],
     *,
@@ -221,6 +241,8 @@ def build_showcase_idea_dict(
 
     if not p1 or not p2:
         raise RuntimeError("Thiếu prompt Cảnh 1 hoặc Cảnh 2 trong kịch bản quảng cáo.")
+    p1 = sanitize_silent_showcase_prompt(p1)
+    p2 = sanitize_silent_showcase_prompt(p2)
 
     caption = str(parsed.get("tiktok_caption") or "").strip()
     hashtags = str(parsed.get("hashtags") or "#tiktokshop").strip()
@@ -294,9 +316,9 @@ def generate_showcase_idea_from_images(
 
     if use_style == STYLE_UGC_NECKDOWN:
         style_guidance = (
-            "Candid handheld smartphone POV, chin-down / neck-down framing (face cropped out above the chin), "
-            "soft warm indoor lighting (elevator lobby / hallway / dressing room) highlighting real fabric weave, "
-            "collar, buttons, and hem drape naturally."
+            "Candid handheld smartphone POV, neck-down framing (close-up from neck to waist in Scene 1, "
+            "medium shot from neck to mid-thigh in Scene 2), soft warm indoor lighting "
+            "(elevator lobby / hallway / dressing room) highlighting real fabric texture, collar, buttons, and hem drape."
         )
     elif use_style == STYLE_LOOKBOOK:
         style_guidance = (
@@ -305,8 +327,14 @@ def generate_showcase_idea_from_images(
         )
     else:
         style_guidance = (
-            "Smooth, cheerful rhythmic TikTok dance/lookbook movement (light hand framing, gentle bounce, "
-            "natural garment motion, warm bright smile, zero slapstick)."
+            "Standing indoor TikTok hand-dance routine: static eye-level medium shot from head to mid-thigh in a "
+            "softly lit modern apartment entryway with warm indoor lighting. Stay centered facing the camera with "
+            "a playful confident smile and gentle hip sway. Scene 1: curled-wrist / cat-paw chest-level hand moves, "
+            "alternating raised open palm and curled hand with soft head tilts, crisp palm-to-fist tap, smooth forearm "
+            "crossover across the chest, opening arms outward with relaxed wrists, playful chin swipe. Scene 2: "
+            "two-finger point near shoulder, side-to-side open-hand sweeps and pointing gestures, outward shoulder/elbow "
+            "roll, pressing open palms downward at waist, smooth hand wrist-spin, opening arms wide, pointing both "
+            "index fingers inward toward the outfit, finishing with a sweet hand-framing pose near the cheek."
         )
     char_desc = (
         f"male fashion model referenced as {char_tag}"
@@ -328,14 +356,15 @@ Create a 2-scene SILENT vertical 9:16 video script for Google Flow / Veo ({dur} 
 - User extra note (if any): {extra_note or "None"}
 - STRICT RULES (CRITICAL — AVOID VEO PUBLIC-FIGURE / CELEBRITY POLICY BLOCKS):
   1. NEVER mention any brand name/logo visible in screenshots (e.g. SEIXIDO, ZONEF), NEVER use words like "model", "fashion model", "celebrity", "influencer", or describe the face/identity of any person in the product photo. Only take the GARMENT/PRODUCT from the uploaded images, and always anchor the person strictly to `{char_tag}`.
-  2. AUDIO / DIALOGUE / VOICEOVER RULE:
-     - If the user note requests spoken dialogue or voiceover (lồng tiếng), ALL spoken lines MUST be in natural Vietnamese (in quotes `"..."`) and the prompt MUST explicitly state `Vietnamese language audio only, strictly no English speech`.
-     - If no dialogue/voiceover is requested (default silent lookbook), keep `natural ambient sound only, no spoken English`, zero background music, zero subtitles, zero on-screen text, zero watermarks.
+  2. AUDIO-SAFE RULE (CRITICAL — PREVENT FLOW/VEO AUDIO ERRORS):
+     - If the user note requests spoken dialogue or voiceover (lồng tiếng), ALL spoken lines MUST be in natural Vietnamese (in quotes `"..."`) with `Vietnamese language dialogue`.
+     - If no dialogue/voiceover is requested (default silent lookbook/UGC), NEVER mention `sound`, `words`, `natural ambient sound only`, `no spoken words`, `no spoken English`, `audio`, `voice`, `speech`, or `music` in the prompts (Flow/Veo audio generation often errors when seeing `sound` or `words`). Describe visuals only and end with `Clean image, no text, no watermarks.`
   3. Avoid sensitive ethnicity/region labels and avoid rigid uppercase "NO" phrasing.
-  4. FOLLOW THIS PROVEN PASSING TEMPLATE (45–75 English words per scene):
-     `Vertical 9:16 fashion lookbook shot in a bright outdoor courtyard with stone pavement and green plants, keeping the exact same {char_tag} and the <exact garment color/cut/details> from the uploaded product images. [0s-{half}s]: {char_tag} takes steady steps forward and pivots smoothly to show the balanced silhouette and natural fabric movement of the <garment>. [{half}s-{dur}s]: {char_tag} pauses in a neat upright stance facing the camera with a calm, composed expression. Clean image, no text, no watermarks.`
-  5. Scene 1 ({dur}s): split into `[0s-{half}s]: ...` and `[{half}s-{dur}s]: ...` using the clean bright outdoor/architectural lookbook template above.
-  6. Scene 2 ({dur}s): seamless continuation of Scene 1 in the same bright setting, split into `[0s-{half}s]: ...` and `[{half}s-{dur}s]: ...`, highlighting garment fit, gentle turn, and a calm upright closing stance. End with `Clean image, no text, no watermarks.`
+  4. FOLLOW THE PROVEN PASSING TEMPLATE FOR THE SELECTED STYLE (50–85 English words per scene):
+     - If style is Lookbook: `Vertical 9:16 fashion lookbook shot in a bright outdoor courtyard with stone pavement and green plants, keeping the exact same {char_tag} and the <exact garment color/cut/details> from the uploaded product images. [0s-{half}s]: {char_tag} takes steady steps forward and pivots smoothly to show the balanced silhouette and natural fabric movement of the <garment>. [{half}s-{dur}s]: {char_tag} pauses in a neat upright stance facing the camera with a calm, composed expression. Clean image, no text, no watermarks.`
+     - If style is Dance: `Vertical 9:16 static eye-level medium shot from head to mid-thigh in a softly lit modern apartment entryway with warm indoor lighting, cream wall panels and a wooden door behind. {char_tag} wears the exact <garment color/cut/details> from the uploaded product images, standing centered facing the camera with a playful confident smile. [0s-{half}s]: ... [{half}s-{dur}s]: ... Natural indoor lighting, smooth fabric motion, clean image, no text, no watermarks.`
+  5. Scene 1 ({dur}s): split into `[0s-{half}s]: ...` and `[{half}s-{dur}s]: ...` matching the style guidance above.
+  6. Scene 2 ({dur}s): seamless continuation of Scene 1 in the exact same setting, split into `[0s-{half}s]: ...` and `[{half}s-{dur}s]: ...`. End with `Clean image, no text, no watermarks.`
   7. Write `title`, `product_summary`, `tiktok_caption`, `hashtags`, and `comment_hook` in concise, natural Vietnamese tailored for TikTok Shop (no YouTube subscribe outro).
 
 Return ONLY a valid JSON object with this exact schema:
