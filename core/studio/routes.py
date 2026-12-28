@@ -1156,3 +1156,201 @@ def studio_download_output(job_id: str, filename: str):
     if target.parent != (OUTPUT_DIR / job_id).resolve() or not target.is_file():
         return jsonify({"detail": "File chưa tồn tại."}), 404
     return send_file(str(target), as_attachment=True, download_name=safe_name)
+
+
+# =============================================================================
+# Reusable synchronous helpers for Telegram bot (core/tele/studio_tele_bot.py)
+# =============================================================================
+
+def create_and_run_episode1_sync(
+    video_url: str,
+    *,
+    project_name: str = "",
+    status_cb: Optional[Any] = None,
+) -> dict[str, Any]:
+    """Tạo 1 project mới từ link và chạy liền Full 4 bước (KHÔNG tự gửi video lên Telegram)."""
+    _load_projects()
+    saved_cfg = load_studio_config()
+    whisper_model = str(saved_cfg.get("whisper_model") or "small")
+    duration_preset = str(saved_cfg.get("duration_preset") or "60-90")
+    cookie_browser = str(saved_cfg.get("cookie_browser") or "")
+    target_min, target_max = (180.0, 300.0) if duration_preset == "180-300" else (60.0, 90.0)
+
+    job_id = uuid.uuid4().hex[:10]
+    (TEMP_DIR / job_id).mkdir(parents=True, exist_ok=True)
+    now_ts = int(time.time())
+    clean_name = (project_name or "").strip()[:150]
+
+    with _JOBS_LOCK:
+        _JOBS[job_id] = {
+            "job_id": job_id,
+            "title": clean_name or video_url[:80],
+            "custom_title": bool(clean_name),
+            "created_at": now_ts,
+            "updated_at": now_ts,
+            "status": "queued",
+            "current_step": 1,
+            "stages": {
+                "download": "pending",
+                "select_clips": "pending",
+                "vietsub": "pending",
+                "dub_export": "pending",
+            },
+            "progress": 5,
+            "error": "",
+            "source_video": "",
+            "video_info": {},
+            "clips": [],
+            "merged_videos": [],
+            "logs": [f"[{time.strftime('%H:%M:%S')}] [Telegram] Khởi tạo project {job_id}."],
+            "config": {
+                "video_url": video_url.strip(),
+                "cookie_browser": cookie_browser,
+                "cookies_file": "",
+                "whisper_model": whisper_model,
+                "duration_preset": duration_preset,
+                "target_min": target_min,
+                "target_max": target_max,
+                "enable_translate": True,
+            },
+        }
+        _save_projects_unlocked()
+
+    if status_cb:
+        status_cb("⏳ [1/4] Đang tải video Tập 1...")
+    _run_step1_download(job_id)
+    with _JOBS_LOCK:
+        if _JOBS[job_id].get("status") == "error":
+            raise RuntimeError(_JOBS[job_id].get("error") or "Lỗi Bước 1 (Tải video)")
+
+    if status_cb:
+        status_cb("⏳ [2/4] Đang tách thoại Whisper & chọn phân đoạn hay nhất...")
+    _run_step2_select_clips(job_id, whisper_model, duration_preset)
+    with _JOBS_LOCK:
+        if _JOBS[job_id].get("status") == "error":
+            raise RuntimeError(_JOBS[job_id].get("error") or "Lỗi Bước 2 (Chọn đoạn)")
+
+    if status_cb:
+        status_cb("⏳ [3/4] Đang dịch Vietsub & phân vai lồng tiếng (Antigravity Bridge)...")
+    _run_step3_vietsub(job_id, [])
+    with _JOBS_LOCK:
+        if _JOBS[job_id].get("status") == "error":
+            raise RuntimeError(_JOBS[job_id].get("error") or "Lỗi Bước 3 (Vietsub)")
+
+    if status_cb:
+        status_cb("⏳ [4/4] Đang thuyết minh ElevenLabs & render Karaoke Vietsub...")
+    render_cfg = {
+        "aspect_ratio": saved_cfg.get("aspect_ratio", "9:16"),
+        "sub_style": saved_cfg.get("sub_style", "fb_bold_outline"),
+        "burn_subtitles": saved_cfg.get("burn_subtitles", True),
+        "use_translated_sub": True,
+        "enable_tts": saved_cfg.get("enable_tts", True),
+        "tts_engine": saved_cfg.get("tts_engine", "elevenlabs_api"),
+        "elevenlabs_voice": saved_cfg.get("elevenlabs_voice_id", ""),
+        "elevenlabs_model_id": saved_cfg.get("elevenlabs_model_id", "eleven_flash_v2_5"),
+        "auto_role_voices": saved_cfg.get("auto_role_voices", True),
+        "auto_send_telegram_approve": False,  # Khoan gửi — để Telegram hỏi dừng hay làm tiếp
+        "merge_position": saved_cfg.get("merge_position", "none"),
+        "merge_video_path": saved_cfg.get("merge_video_path", ""),
+    }
+    _run_render_pipeline(job_id, [], render_cfg)
+    with _JOBS_LOCK:
+        if _JOBS[job_id].get("status") == "error":
+            raise RuntimeError(_JOBS[job_id].get("error") or "Lỗi Bước 4 (Thuyết minh & Render)")
+        return dict(_JOBS[job_id])
+
+
+def add_and_run_next_episode_sync(
+    job_id: str,
+    video_url: str,
+    *,
+    status_cb: Optional[Any] = None,
+) -> dict[str, Any]:
+    """Thêm Tập tiếp theo vào project đang làm và chạy liền 4 bước (KHÔNG tự gửi video lên Telegram)."""
+    _load_projects()
+    saved_cfg = load_studio_config()
+    with _JOBS_LOCK:
+        if job_id not in _JOBS:
+            raise RuntimeError(f"Không tìm thấy project {job_id}.")
+        next_idx = max([int(c.get("index", 0)) for c in _JOBS[job_id].get("clips", [])], default=0) + 1
+
+    if status_cb:
+        status_cb(f"⏳ [Tập {next_idx}] Đang chạy 4 bước (Tải → Whisper → Vietsub → ElevenLabs + Karaoke)...")
+
+    # Đảm bảo không tự gửi Telegram giữa chừng
+    _run_add_episode_pipeline(job_id, video_url=video_url.strip(), run_all_steps=True)
+    with _JOBS_LOCK:
+        if _JOBS[job_id].get("status") == "error":
+            raise RuntimeError(_JOBS[job_id].get("error") or f"Lỗi xử lý Tập {next_idx}")
+        return dict(_JOBS[job_id])
+
+
+def merge_all_rendered_clips_sync(job_id: str) -> tuple[Path, dict[str, Any]]:
+    """Ghép toàn bộ các tập đã xuất trong project thành 1 video duy nhất để gửi duyệt đăng Fanpage."""
+    _load_projects()
+    with _JOBS_LOCK:
+        job = _JOBS.get(job_id)
+        if not job:
+            raise RuntimeError(f"Không tìm thấy project {job_id}.")
+        rendered = [dict(c) for c in job.get("clips", []) if c.get("rendered")]
+        job_title = str(job.get("title") or job_id)
+
+    if len(rendered) < 2:
+        raise RuntimeError("Cần ít nhất 2 tập đã xuất để ghép.")
+
+    indices = [int(c["index"]) for c in rendered]
+    src_paths: list[Path] = []
+    total_dur = 0.0
+    for c in rendered:
+        p = OUTPUT_DIR / job_id / str(c.get("filename") or f"clip_{int(c['index']):02d}.mp4")
+        if not p.is_file():
+            raise RuntimeError(f"Thiếu file {p.name}.")
+        src_paths.append(p)
+        total_dur += float(c.get("duration") or 0.0)
+
+    tag = "_".join(str(i) for i in indices)
+    out_name = f"merged_tap_{tag}.mp4"
+    out_mp4 = OUTPUT_DIR / job_id / out_name
+    ep_label = " + ".join(f"Tập {i}" for i in indices)
+    caption = (
+        f"🎬 {ep_label} | {job_title}\n\n"
+        "Trọn bộ các tập nối tiếp siêu cuốn — follow trang để đón xem tập tiếp theo nhé 👇\n\n"
+        "#hoathinhhai #haihuoc #videogiaitri #reelsfb #fanpage"
+    )
+
+    from core.video_merger import merge_videos
+
+    merge_videos(src_paths, dst=out_mp4, crop_veo=False)
+    size_mb = round(out_mp4.stat().st_size / 1024 / 1024, 2)
+    record = {
+        "filename": out_name,
+        "clip_indices": indices,
+        "duration": round(total_dur, 1),
+        "size_mb": size_mb,
+        "caption": caption,
+        "created_at": int(time.time()),
+    }
+    with _JOBS_LOCK:
+        merged_list = list(_JOBS[job_id].get("merged_videos") or [])
+        merged_list = [m for m in merged_list if m.get("filename") != out_name]
+        merged_list.insert(0, record)
+        _JOBS[job_id]["merged_videos"] = merged_list[:10]
+        _save_projects_unlocked()
+    return out_mp4, record
+
+
+def rename_project_sync(job_id: str, new_title: str) -> str:
+    """Đổi tên phim / dự án từ Telegram."""
+    _load_projects()
+    clean = (new_title or "").strip()[:150]
+    if not clean:
+        raise ValueError("Tên phim không được trống.")
+    with _JOBS_LOCK:
+        job = _JOBS.get(job_id)
+        if not job:
+            raise RuntimeError(f"Không tìm thấy project {job_id}.")
+        job["title"] = clean
+        job["custom_title"] = True
+        job["updated_at"] = int(time.time())
+        _save_projects_unlocked()
+    return clean
