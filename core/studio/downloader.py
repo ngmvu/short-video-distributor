@@ -7,8 +7,32 @@ import shutil
 import uuid
 from pathlib import Path
 from typing import Callable, Optional
+from urllib.parse import parse_qs, urlparse
 
 import yt_dlp
+
+
+def normalize_video_url(url: str) -> str:
+    """Chuẩn hóa link mobile (vd: m.v.qq.com/x/m/play?vid=...&cid=...) sang link desktop mà yt-dlp hỗ trợ."""
+    raw = (url or "").strip()
+    if not raw:
+        return raw
+    try:
+        parsed = urlparse(raw)
+        host = (parsed.netloc or "").lower()
+        if host in ("m.v.qq.com", "v.qq.com") and ("/x/m/play" in parsed.path or "/play.html" in parsed.path or host == "m.v.qq.com"):
+            qs = parse_qs(parsed.query)
+            vid = (qs.get("vid") or [""])[0].strip()
+            cid = (qs.get("cid") or [""])[0].strip()
+            if cid and vid:
+                return f"https://v.qq.com/x/cover/{cid}/{vid}.html"
+            if vid:
+                return f"https://v.qq.com/x/page/{vid}.html"
+            if host == "m.v.qq.com" and parsed.path.startswith("/x/cover/"):
+                return f"https://v.qq.com{parsed.path}"
+    except Exception:
+        pass
+    return raw
 
 
 class DownloadError(RuntimeError):
@@ -63,7 +87,7 @@ def download_from_url(
     log_cb: Optional[Callable[[str], None]] = None,
 ) -> tuple[Path, dict]:
     """Tải video qua yt-dlp với tùy chọn cookie từ Chrome/Edge hoặc cookies.txt."""
-    url = (url or "").strip()
+    url = normalize_video_url(url)
     if not url:
         raise DownloadError("Chưa nhập link video.")
 
