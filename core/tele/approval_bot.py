@@ -47,6 +47,7 @@ from core.tele import (
     showcase_bot,
     skill_bot,
     studio_approve_bot,
+    studio_tele_bot,
     system_bot,
     transcribe_bot,
     vibe_bot,
@@ -206,6 +207,7 @@ TELEGRAM_BOT_COMMANDS = [
     BotCommand("quet", "Menu quét video hay nhất từ Facebook / TikTok / YouTube → tạo prompt"),
     BotCommand("kids", "🧒 Video thiếu nhi @baby (chỉ Flow): /kids · /kids en (tiếng Anh) · /kids <chủ đề>"),
     BotCommand("sanpham", "🛍 Quảng cáo sản phẩm TikTok (@male / @female, gửi ảnh sản phẩm)"),
+    BotCommand("phim", "🎬 Làm phim nhiều tập (4 bước): dán link → ghép tập → duyệt đăng FB (nhãn AI)"),
     BotCommand("agent", "Flow Agent: dán lời thoại → 1 prompt tạo N đoạn, tải & ghép"),
     BotCommand("skill", "Skill viết kịch bản: xem phiên bản, import SKILL.md mới"),
     BotCommand("import", "Import video / link Reel FB·TikTok·Shorts → caption, đăng MXH"),
@@ -1587,12 +1589,12 @@ async def _send_choice_menu(message: Any) -> None:
 
 # Persistent bottom keyboard (like other bots). Button text -> menu action.
 MENU_BUTTONS: tuple[tuple[tuple[str, str], ...], ...] = (
-    (("🛍 Quảng cáo SP", "showcase_menu"), ("🧒 Video thiếu nhi", "kids_menu"), ("🎭 Kho meme", "meme_library")),
-    (("⚡ Prompt Flow", "direct_prompt"), ("🤖 Agent", "agent_prompt"), ("Quét idea from social", "idea_bank")),
-    (("📋 Hàng đợi", "view_queue"), ("🗓 Lịch khỉ & người", "publish_schedule"), ("🧒 Lịch thiếu nhi", "kids_schedule")),
-    (("⚙️ Cấu hình", "flow_settings"), ("👤 Tài khoản Flow", "flow_accounts"), ("🖥 Server", "server_control")),
+    (("🎬 Làm Phim (4 bước)", "studio_movie"), ("🛍 Quảng cáo SP", "showcase_menu"), ("🧒 Video thiếu nhi", "kids_menu")),
+    (("🎭 Kho meme", "meme_library"), ("⚡ Prompt Flow", "direct_prompt"), ("🤖 Agent", "agent_prompt")),
+    (("Quét idea from social", "idea_bank"), ("📋 Hàng đợi", "view_queue"), ("🗓 Lịch khỉ & người", "publish_schedule")),
+    (("🧒 Lịch thiếu nhi", "kids_schedule"), ("⚙️ Cấu hình", "flow_settings"), ("👤 Tài khoản Flow", "flow_accounts")),
     (("🧽 Xóa logo ✦", "remove_watermark"), ("🎞 Ghép video", "merge_videos"), ("🔄 Đổi 16:9↔9:16", "flip_aspect")),
-    (("🎵 Bóc thoại TikTok", "tiktok_transcribe"), ("📜 Log", "view_logs"), ("❌ Hủy", "cancel")),
+    (("🎵 Bóc thoại TikTok", "tiktok_transcribe"), ("🖥 Server", "server_control"), ("❌ Hủy", "cancel")),
 )
 MENU_BUTTON_ACTIONS: dict[str, str] = {
     # old keyboards still on phones until the new one arrives
@@ -1617,7 +1619,7 @@ def main_menu_keyboard() -> ReplyKeyboardMarkup:
 
 
 # Bump when MENU_BUTTONS changes so the new bottom keyboard is pushed once automatically.
-MENU_KEYBOARD_VERSION = "22"
+MENU_KEYBOARD_VERSION = "23"
 MENU_VERSION_FILE = STORAGE_DIR / "telegram_menu_version.txt"
 
 
@@ -1745,6 +1747,9 @@ async def _run_menu_action(message: Any, action: str) -> None:
         return
     if action == "flip_aspect":
         await watermark_bot.start_mode(message, mode="flip_aspect")
+        return
+    if action == "studio_movie":
+        await studio_tele_bot.start_mode(message)
         return
     if action == "merge_videos":
         await merge_bot.start_mode(message)
@@ -2143,7 +2148,9 @@ async def handle_text_message(
         return
     if text not in MENU_BUTTON_ACTIONS and await agent_bot.handle_text(message, text):
         return
-    # 📥 Import & watermark/aspect modes before /thoai so pasted FB/TT/YT links stay in the active mode.
+    # 📥 Import, studio_movie & watermark/aspect modes before /thoai so pasted links stay in active mode.
+    if text not in MENU_BUTTON_ACTIONS and await studio_tele_bot.handle_text(message, text):
+        return
     if text not in MENU_BUTTON_ACTIONS and await import_bot.handle_text(message, text):
         return
     if text not in MENU_BUTTON_ACTIONS and await watermark_bot.handle_text(message, text):
@@ -2418,7 +2425,21 @@ async def handle_flip_aspect_command(update: Update, context: ContextTypes.DEFAU
     import_bot.cancel(message.chat_id)
     merge_bot.cancel(message.chat_id)
     post_video_bot.cancel(message.chat_id)
+    studio_tele_bot.cancel(message.chat_id)
     await watermark_bot.handle_command(message, list(context.args or []), mode="flip_aspect")
+
+
+async def handle_studio_movie_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.message
+    if message is None or not _is_authorized_chat(message.chat_id):
+        return
+    _reset_session(message.chat_id)
+    transcribe_bot.cancel(message.chat_id)
+    import_bot.cancel(message.chat_id)
+    merge_bot.cancel(message.chat_id)
+    post_video_bot.cancel(message.chat_id)
+    watermark_bot.cancel(message.chat_id)
+    await studio_tele_bot.handle_command(message, list(context.args or []))
 
 
 async def handle_schedule_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -2766,6 +2787,7 @@ def register_approval_handler(application: Any) -> None:
     application.add_handler(CommandHandler(watermark_bot.TO_916_COMMANDS, handle_aspect_916_command))
     application.add_handler(CommandHandler(watermark_bot.TO_169_COMMANDS, handle_aspect_169_command))
     application.add_handler(CommandHandler(watermark_bot.FLIP_ASPECT_COMMANDS, handle_flip_aspect_command))
+    application.add_handler(CommandHandler(studio_tele_bot.COMMANDS, handle_studio_movie_command))
     application.add_handler(CommandHandler(import_bot.COMMANDS, handle_import_command))
     application.add_handler(CommandHandler(post_video_bot.COMMANDS, handle_post_video_command))
     application.add_handler(
@@ -2818,6 +2840,12 @@ def register_approval_handler(application: Any) -> None:
         CallbackQueryHandler(
             lambda update, context: studio_approve_bot.handle_callback(update.callback_query),
             pattern=rf"^{studio_approve_bot.CALLBACK_PREFIX}",
+        )
+    )
+    application.add_handler(
+        CallbackQueryHandler(
+            lambda update, context: studio_tele_bot.handle_callback(update.callback_query),
+            pattern=rf"^{studio_tele_bot.CALLBACK_PREFIX}",
         )
     )
     application.add_handler(
